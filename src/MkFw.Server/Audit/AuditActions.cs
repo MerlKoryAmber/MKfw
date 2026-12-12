@@ -24,6 +24,9 @@ public static class AuditActions
     public const string EnrollTokenCreate = "enroll_token.create";
     public const string EnrollTokenRevoke = "enroll_token.revoke";
     public const string AgentCertRenew = "agent.cert_renew";
+    public const string HostRulesReceived = "host.rules_received";
+    public const string HostRulesChanged = "host.rules_changed";
+    public const string HostNetStatsOverride = "host.netstats_override";
 
     private static readonly IReadOnlyDictionary<string, string> DisplayNamesRu =
         new Dictionary<string, string>(StringComparer.Ordinal)
@@ -50,6 +53,9 @@ public static class AuditActions
             [EnrollTokenCreate] = "Создание токена регистрации",
             [EnrollTokenRevoke] = "Отзыв токена регистрации",
             [AgentCertRenew] = "Обновление сертификата агента",
+            [HostRulesReceived] = "Получены правила хоста",
+            [HostRulesChanged] = "Правила хоста изменились",
+            [HostNetStatsOverride] = "Переопределение статистики сети хоста",
         };
 
     public static IReadOnlyList<(string Code, string DisplayNameRu)> AllForFilter { get; } =

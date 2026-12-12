@@ -72,30 +72,12 @@
 
 @if (_selected is not null)
 {
-    <div class="panel-card">
-        <h2>Карточка — @_selected.Hostname</h2>
-        <div class="stat-grid">
-            <div class="stat-item"><span class="label">ID хоста</span><span class="value">@_selected.Id</span></div>
-            <div class="stat-item"><span class="label">ID машины</span><span class="value">@_selected.MachineId</span></div>
-            <div class="stat-item"><span class="label">ОС</span><span class="value">@OsLabel(_selected)</span></div>
-            <div class="stat-item"><span class="label">Режим</span><span class="value">@ModeLabel(_selected.Mode)</span></div>
-            <div class="stat-item"><span class="label">Состояние</span><span class="value">@StatusLabel(_selected)</span></div>
-            <div class="stat-item"><span class="label">Зарегистрирован</span><span class="value">@FormatMsk(_selected.EnrolledAtUtc)</span></div>
-        </div>
-        @if (_isAdmin)
-        {
-            <div class="form-actions" style="margin-top:16px;">
-                @if (_selected.Status != HostConnectionStatus.Revoked)
-                {
-                    <button type="button" class="btn btn-danger" @onclick="ConfirmRevoke">Отозвать</button>
-                }
-                else
-                {
-                    <button type="button" class="btn btn-danger" @onclick="ConfirmDelete">Удалить</button>
-                }
-            </div>
-        }
-    </div>
+    <HostDetail Host="_selected"
+                IsAdmin="_isAdmin"
+                Actor="@_actor"
+                OnRevoke="ConfirmRevoke"
+                OnDelete="ConfirmDelete"
+                OnChanged="ReloadAsync" />
 }
 
 <ConfirmDialog @ref="_confirm" Completed="() => { }" />

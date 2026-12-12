@@ -192,6 +192,20 @@ namespace MkFw.Server.Data.Migrations
                         .HasMaxLength(32)
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("NetStatsOverride")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("NetStatsStatus")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("NetStatsStatusReason")
+                        .HasMaxLength(512)
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("OsFamily")
                         .IsRequired()
                         .HasMaxLength(32)
@@ -220,6 +234,99 @@ namespace MkFw.Server.Data.Migrations
                         .IsUnique();
 
                     b.ToTable("hosts", (string)null);
+                });
+
+            modelBuilder.Entity("MkFw.Server.Data.Entities.HostState", b =>
+                {
+                    b.Property<Guid>("HostId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Backend")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<long>("CollectedAtUtc")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("PortsHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("PortsJson")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<long>("ReceivedAtUtc")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("RulesHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("RulesJson")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("HostId");
+
+                    b.ToTable("host_states", (string)null);
+                });
+
+            modelBuilder.Entity("MkFw.Server.Data.Entities.NetConnection", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long>("ConnCount")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Direction")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("TEXT");
+
+                    b.Property<long>("FirstSeenUtc")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<Guid>("HostId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<long>("LastSeenUtc")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("LocalPort")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Process")
+                        .IsRequired()
+                        .HasMaxLength(512)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Protocol")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("RemoteAddress")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("RemotePort")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("LastSeenUtc");
+
+                    b.HasIndex("HostId", "Direction", "Protocol", "LocalPort", "RemoteAddress", "RemotePort", "Process")
+                        .IsUnique();
+
+                    b.ToTable("net_connections", (string)null);
                 });
 
             modelBuilder.Entity("MkFw.Server.Data.Entities.Setting", b =>
@@ -310,9 +417,35 @@ namespace MkFw.Server.Data.Migrations
                     b.Navigation("Host");
                 });
 
+            modelBuilder.Entity("MkFw.Server.Data.Entities.HostState", b =>
+                {
+                    b.HasOne("MkFw.Server.Data.Entities.Host", "Host")
+                        .WithOne("State")
+                        .HasForeignKey("MkFw.Server.Data.Entities.HostState", "HostId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Host");
+                });
+
+            modelBuilder.Entity("MkFw.Server.Data.Entities.NetConnection", b =>
+                {
+                    b.HasOne("MkFw.Server.Data.Entities.Host", "Host")
+                        .WithMany("NetConnections")
+                        .HasForeignKey("HostId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Host");
+                });
+
             modelBuilder.Entity("MkFw.Server.Data.Entities.Host", b =>
                 {
                     b.Navigation("Certificates");
+
+                    b.Navigation("NetConnections");
+
+                    b.Navigation("State");
                 });
 #pragma warning restore 612, 618
         }

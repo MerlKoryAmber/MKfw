@@ -47,6 +47,12 @@ public sealed class AuditService(MkFwDbContext db, IServiceScopeFactory scopeFac
             q = q.Where(x => x.Action == query.Action);
         }
 
+        if (!string.IsNullOrWhiteSpace(query.Target))
+        {
+            var target = query.Target.Trim();
+            q = q.Where(x => x.Target == target);
+        }
+
         if (query.FromUtc is not null)
         {
             q = q.Where(x => x.TimeUtc >= query.FromUtc);

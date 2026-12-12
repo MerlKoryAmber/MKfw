@@ -22,6 +22,9 @@ public sealed class AuditQuery
 
     public string? Action { get; init; }
 
+    /// <summary>Точное совпадение Target (например GUID хоста).</summary>
+    public string? Target { get; init; }
+
     public DateTimeOffset? FromUtc { get; init; }
 
     public DateTimeOffset? ToUtc { get; init; }

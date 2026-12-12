@@ -9,6 +9,9 @@
     <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.16" />
     <PackageReference Include="Microsoft.Extensions.Hosting.Systemd" Version="10.0.16" />
     <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="10.0.16" />
+    <PackageReference Include="Tmds.DBus.Protocol" Version="0.95.0" />
+    <PackageReference Include="Microsoft.Diagnostics.Tracing.TraceEvent" Version="3.1.28" />
+    <PackageReference Include="System.Management" Version="10.0.16" />
   </ItemGroup>
 
   <ItemGroup>

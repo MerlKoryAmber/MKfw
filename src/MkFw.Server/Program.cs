@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Server.Kestrel.Https;
 using Microsoft.EntityFrameworkCore;
 using MkFw.Contracts;
 using MkFw.Server.Agents;
+using MkFw.Server.Agents.Monitoring;
 using MkFw.Server.Audit;
 using MkFw.Server.Auth;
 using MkFw.Server.Components;
@@ -66,7 +67,10 @@ builder.Services.AddScoped<EnrollService>();
 builder.Services.AddScoped<PollService>();
 builder.Services.AddScoped<EnrollTokenService>();
 builder.Services.AddScoped<HostAdminService>();
+builder.Services.AddScoped<HostStateService>();
+builder.Services.AddScoped<NetStatsService>();
 builder.Services.AddHostedService<LastSeenFlushWorker>();
+builder.Services.AddHostedService<NetStatsRetentionWorker>();
 
 builder.Services
     .AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)

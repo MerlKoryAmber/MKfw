@@ -214,7 +214,10 @@ public sealed class HostAdminService(
             CertNotAfterUtc: activeCert?.NotAfterUtc,
             Comment: host.Comment,
             EnrolledAtUtc: host.EnrolledAtUtc,
-            MachineId: host.MachineId);
+            MachineId: host.MachineId,
+            NetStatsOverride: host.NetStatsOverride,
+            NetStatsStatus: host.NetStatsStatus,
+            NetStatsStatusReason: host.NetStatsStatusReason);
     }
 }
 
@@ -241,6 +244,9 @@ public sealed record HostListItem(
     DateTimeOffset? CertNotAfterUtc,
     string? Comment,
     DateTimeOffset EnrolledAtUtc,
-    string MachineId);
+    string MachineId,
+    NetStatsOverride NetStatsOverride,
+    NetStatsCollectorStatus NetStatsStatus,
+    string? NetStatsStatusReason);
 
 public sealed record HostDashboardStats(int Online, int Offline, int Revoked);

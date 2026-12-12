@@ -1,5 +1,6 @@
 using System.Text.Json;
 using MkFw.Contracts.Agent;
+using MkFw.Server.Agents.Monitoring;
 
 namespace MkFw.Server.Agents;
 
@@ -126,6 +127,90 @@ public static class AgentEndpointMapper
             {
                 var result = await poll.RenewAsync(hostId, renewThumb, body, ct).ConfigureAwait(false);
                 return Results.Json(result, JsonOptions);
+            }
+            catch (AgentProtocolException ex)
+            {
+                return Results.Json(new { error = ex.Message }, JsonOptions, statusCode: ex.StatusCode);
+            }
+        });
+
+        group.MapPost("/state", async (
+            HttpContext http,
+            HostStateService states,
+            CancellationToken ct) =>
+        {
+            if (!TryGetMtls(http, out var hostId, out _))
+            {
+                return Results.Unauthorized();
+            }
+
+            var (body, tooLarge, badJson) = await LimitedRequestBody.ReadJsonAsync<AgentStateRequest>(
+                    http.Request, HostStateService.MaxBodyBytes, JsonOptions, ct)
+                .ConfigureAwait(false);
+            if (tooLarge)
+            {
+                return Results.Json(
+                    new { error = "Снимок больше 4 МБ." },
+                    JsonOptions,
+                    statusCode: StatusCodes.Status413PayloadTooLarge);
+            }
+
+            if (badJson)
+            {
+                return Results.BadRequest(new { error = "Некорректный JSON." });
+            }
+
+            if (body is null)
+            {
+                return Results.BadRequest(new { error = "Пустое тело." });
+            }
+
+            try
+            {
+                await states.AcceptAsync(hostId, body, ct).ConfigureAwait(false);
+                return Results.Ok();
+            }
+            catch (AgentProtocolException ex)
+            {
+                return Results.Json(new { error = ex.Message }, JsonOptions, statusCode: ex.StatusCode);
+            }
+        });
+
+        group.MapPost("/netstats", async (
+            HttpContext http,
+            NetStatsService netStats,
+            CancellationToken ct) =>
+        {
+            if (!TryGetMtls(http, out var hostId, out _))
+            {
+                return Results.Unauthorized();
+            }
+
+            var (body, tooLarge, badJson) = await LimitedRequestBody.ReadJsonAsync<NetStatsBatchRequest>(
+                    http.Request, NetStatsService.MaxBodyBytes, JsonOptions, ct)
+                .ConfigureAwait(false);
+            if (tooLarge)
+            {
+                return Results.Json(
+                    new { error = "Пачка статистики больше 8 МБ." },
+                    JsonOptions,
+                    statusCode: StatusCodes.Status413PayloadTooLarge);
+            }
+
+            if (badJson)
+            {
+                return Results.BadRequest(new { error = "Некорректный JSON." });
+            }
+
+            if (body is null)
+            {
+                return Results.BadRequest(new { error = "Пустое тело." });
+            }
+
+            try
+            {
+                await netStats.AcceptBatchAsync(hostId, body, ct).ConfigureAwait(false);
+                return Results.Ok();
             }
             catch (AgentProtocolException ex)
             {

@@ -1,0 +1,460 @@
+@using System.Globalization
+@using System.Text.Json
+@using MkFw.Contracts.Agent
+@using MkFw.Server.Agents
+@using MkFw.Server.Agents.Monitoring
+@using MkFw.Server.Audit
+@using MkFw.Server.Data.Entities
+@using MkFw.Server.Users
+@inject HostStateService HostStates
+@inject NetStatsService NetStats
+@inject IAuditService Audit
+
+@if (Host is null)
+{
+    return;
+}
+
+<div class="panel-card">
+    <h2>Карточка — @Host.Hostname</h2>
+    <div class="tabs" style="display:flex;gap:8px;flex-wrap:wrap;margin:12px 0;">
+        @foreach (var t in Tabs)
+        {
+            <button type="button" class="btn btn-sm @(_tab == t.Key ? "btn-primary" : "btn-secondary")" @onclick="() => SwitchTab(t.Key)">@t.Label</button>
+        }
+    </div>
+
+    @if (_tab == "summary")
+    {
+        <div class="stat-grid">
+            <div class="stat-item"><span class="label">ID хоста</span><span class="value">@Host.Id</span></div>
+            <div class="stat-item"><span class="label">ID машины</span><span class="value">@Host.MachineId</span></div>
+            <div class="stat-item"><span class="label">ОС</span><span class="value">@OsLabel(Host)</span></div>
+            <div class="stat-item"><span class="label">Режим</span><span class="value">@ModeLabel(Host.Mode)</span></div>
+            <div class="stat-item"><span class="label">Состояние</span><span class="value">@StatusLabel(Host)</span></div>
+            <div class="stat-item"><span class="label">Зарегистрирован</span><span class="value">@FormatMsk(Host.EnrolledAtUtc)</span></div>
+        </div>
+        <div class="field" style="margin-top:16px;">
+            <span class="label">Статистика сети на этом хосте</span>
+            @if (IsAdmin)
+            {
+                <div class="field-check" style="display:flex;flex-direction:column;gap:6px;margin-top:8px;">
+                    <label><input type="radio" name="nso" checked="@(_override == NetStatsOverride.Inherit)" @onchange="() => SetOverrideAsync(NetStatsOverride.Inherit)" /> Как в настройках</label>
+                    <label><input type="radio" name="nso" checked="@(_override == NetStatsOverride.Enabled)" @onchange="() => SetOverrideAsync(NetStatsOverride.Enabled)" /> Включено</label>
+                    <label><input type="radio" name="nso" checked="@(_override == NetStatsOverride.Disabled)" @onchange="() => SetOverrideAsync(NetStatsOverride.Disabled)" /> Выключено</label>
+                </div>
+                <p class="field-hint">Переопределяет общий переключатель из «Настройки → Статистика сети».</p>
+            }
+            else
+            {
+                <p>@OverrideLabel(_override)</p>
+            }
+            @if (!string.IsNullOrEmpty(_overrideError))
+            {
+                <p class="form-error">@_overrideError</p>
+            }
+            @if (!string.IsNullOrEmpty(_overrideOk))
+            {
+                <p class="form-ok">@_overrideOk</p>
+            }
+        </div>
+        @if (IsAdmin)
+        {
+            <div class="form-actions" style="margin-top:16px;">
+                @if (Host.Status != HostConnectionStatus.Revoked)
+                {
+                    <button type="button" class="btn btn-danger" @onclick="OnRevoke">Отозвать</button>
+                }
+                else
+                {
+                    <button type="button" class="btn btn-danger" @onclick="OnDelete">Удалить</button>
+                }
+            </div>
+        }
+    }
+    else if (_tab == "rules")
+    {
+        <p class="muted">Снимок: @FormatMsk(_state?.CollectedAtUtc) · бэкенд: @(_state?.Backend ?? "—")</p>
+        @if (_rules.Count == 0 && string.IsNullOrWhiteSpace(_rawRules))
+        {
+            <p class="muted">Правил пока нет — агент ещё не прислал снимок.</p>
+        }
+        else
+        {
+            <div class="field" style="margin-bottom:12px;">
+                <label for="rules-filter">Фильтр</label>
+                <input id="rules-filter" class="input" @bind="_rulesFilter" @bind:event="oninput" />
+                <p class="field-hint">Подстрока по имени, портам, приложению, зоне.</p>
+            </div>
+            @if (!string.IsNullOrWhiteSpace(_rawRules) && _rules.Count == 0)
+            {
+                <pre class="code-block" style="white-space:pre-wrap;font-family:ui-monospace,monospace;font-size:12px;max-height:480px;overflow:auto;">@_rawRules</pre>
+            }
+            else
+            {
+                <div class="table-wrap">
+                    <table class="data-table">
+                        <thead>
+                            <tr>
+                                <th>Имя</th>
+                                <th>Направление</th>
+                                <th>Действие</th>
+                                <th>Протокол</th>
+                                <th>Порты</th>
+                                <th>Адреса</th>
+                                <th>Приложение / служба</th>
+                                <th>Профиль / зона</th>
+                                <th>Источник</th>
+                                <th>Вкл</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                        @foreach (var r in FilteredRules())
+                        {
+                            <tr>
+                                <td>@(r.Name ?? "—")</td>
+                                <td>@DirRu(r.Direction)</td>
+                                <td>@ActRu(r.Action)</td>
+                                <td>@(r.Protocol ?? "—")</td>
+                                <td>@(r.LocalPorts ?? "—")</td>
+                                <td>@(r.RemoteAddresses ?? r.LocalAddresses ?? "—")</td>
+                                <td>@(r.Application ?? r.Service ?? "—")</td>
+                                <td>@(r.ProfileOrZone ?? "—")</td>
+                                <td>@SourceRu(r.Source)</td>
+                                <td>@(r.Enabled ? "да" : "нет")</td>
+                            </tr>
+                        }
+                        </tbody>
+                    </table>
+                </div>
+                @if (!string.IsNullOrWhiteSpace(_rawRules))
+                {
+                    <details style="margin-top:12px;">
+                        <summary>Исходный текст</summary>
+                        <pre class="code-block" style="white-space:pre-wrap;font-family:ui-monospace,monospace;font-size:12px;">@_rawRules</pre>
+                    </details>
+                }
+            }
+        }
+    }
+    else if (_tab == "ports")
+    {
+        <p class="muted">Снимок: @FormatMsk(_state?.CollectedAtUtc)</p>
+        <div class="table-wrap">
+            <table class="data-table">
+                <thead>
+                    <tr>
+                        <th>Протокол</th>
+                        <th>Адрес</th>
+                        <th>Порт</th>
+                        <th>Процесс</th>
+                        <th>Служба</th>
+                    </tr>
+                </thead>
+                <tbody>
+                @if (_ports.Count == 0)
+                {
+                    <tr><td colspan="5" class="muted">Портов пока нет.</td></tr>
+                }
+                else
+                {
+                    @foreach (var p in _ports)
+                    {
+                        <tr>
+                            <td>@p.Protocol</td>
+                            <td>@p.Address</td>
+                            <td>@p.Port</td>
+                            <td>@(p.ProcessPath ?? p.ProcessName ?? "—")</td>
+                            <td>@(p.Service ?? "—")</td>
+                        </tr>
+                    }
+                }
+                </tbody>
+            </table>
+        </div>
+    }
+    else if (_tab == "netstats")
+    {
+        <div class="table-wrap">
+            <table class="data-table">
+                <thead>
+                    <tr>
+                        <th>Направление</th>
+                        <th>Протокол</th>
+                        <th>Лок. порт</th>
+                        <th>Удалённый</th>
+                        <th>Процесс</th>
+                        <th>Соединений</th>
+                        <th>Первое</th>
+                        <th>Последнее</th>
+                    </tr>
+                </thead>
+                <tbody>
+                @if (_hostConns is null)
+                {
+                    <tr><td colspan="8" class="muted">Загрузка…</td></tr>
+                }
+                else if (_hostConns.Items.Count == 0)
+                {
+                    <tr><td colspan="8" class="muted">Связей нет.</td></tr>
+                }
+                else
+                {
+                    @foreach (var c in _hostConns.Items)
+                    {
+                        <tr>
+                            <td>@DirRu(c.Direction)</td>
+                            <td>@c.Protocol</td>
+                            <td>@LocalPortLabel(c.LocalPort)</td>
+                            <td>@RemoteLabel(c.RemoteAddress, c.RemotePort)</td>
+                            <td>@ProcessLabel(c.Process)</td>
+                            <td>@c.ConnCount</td>
+                            <td>@FormatMsk(c.FirstSeenUtc)</td>
+                            <td>@FormatMsk(c.LastSeenUtc)</td>
+                        </tr>
+                    }
+                }
+                </tbody>
+            </table>
+        </div>
+    }
+    else if (_tab == "audit")
+    {
+        <div class="table-wrap">
+            <table class="data-table">
+                <thead>
+                    <tr>
+                        <th>Время (МСК)</th>
+                        <th>Кто</th>
+                        <th>Действие</th>
+                        <th>Было</th>
+                        <th>Стало</th>
+                    </tr>
+                </thead>
+                <tbody>
+                @if (_audit is null)
+                {
+                    <tr><td colspan="5" class="muted">Загрузка…</td></tr>
+                }
+                else if (_audit.Items.Count == 0)
+                {
+                    <tr><td colspan="5" class="muted">Записей нет.</td></tr>
+                }
+                else
+                {
+                    @foreach (var row in _audit.Items)
+                    {
+                        <tr>
+                            <td>@FormatMsk(row.TimeUtc)</td>
+                            <td>@row.Actor</td>
+                            <td>@AuditActions.ToDisplayNameRu(row.Action)</td>
+                            <td class="cell-wrap">@(row.Before ?? "—")</td>
+                            <td class="cell-wrap">@(row.After ?? "—")</td>
+                        </tr>
+                    }
+                }
+                </tbody>
+            </table>
+        </div>
+    }
+</div>
+
+@code {
+    [Parameter] public HostListItem? Host { get; set; }
+    [Parameter] public bool IsAdmin { get; set; }
+    [Parameter] public string Actor { get; set; } = "";
+    [Parameter] public EventCallback OnRevoke { get; set; }
+    [Parameter] public EventCallback OnDelete { get; set; }
+    [Parameter] public EventCallback OnChanged { get; set; }
+
+    private static readonly (string Key, string Label)[] Tabs =
+    [
+        ("summary", "Сводка"),
+        ("rules", "Правила"),
+        ("ports", "Порты"),
+        ("netstats", "Статистика сети"),
+        ("audit", "Журнал"),
+    ];
+
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        PropertyNameCaseInsensitive = true,
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+    };
+
+    private string _tab = "summary";
+    private HostState? _state;
+    private List<FirewallRuleDto> _rules = [];
+    private List<ListeningPortDto> _ports = [];
+    private string? _rawRules;
+    private string _rulesFilter = "";
+    private NetConnectionsPage? _hostConns;
+    private AuditQueryResult? _audit;
+    private NetStatsOverride _override;
+    private string? _overrideError;
+    private string? _overrideOk;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (Host is null) return;
+        _override = Host.NetStatsOverride;
+        await LoadTabDataAsync();
+    }
+
+    private async Task SwitchTab(string tab)
+    {
+        _tab = tab;
+        await LoadTabDataAsync();
+    }
+
+    private async Task LoadTabDataAsync()
+    {
+        if (Host is null) return;
+        if (_tab is "rules" or "ports")
+        {
+            _state = await HostStates.GetAsync(Host.Id);
+            _rules = [];
+            _ports = [];
+            _rawRules = null;
+            if (_state is not null)
+            {
+                try
+                {
+                    var fw = JsonSerializer.Deserialize<FirewallPayload>(_state.RulesJson, JsonOptions);
+                    _rules = fw?.Rules?.ToList() ?? [];
+                    _rawRules = fw?.RawText;
+                }
+                catch { /* */ }
+
+                try
+                {
+                    _ports = JsonSerializer.Deserialize<List<ListeningPortDto>>(_state.PortsJson, JsonOptions) ?? [];
+                }
+                catch { _ports = []; }
+            }
+        }
+        else if (_tab == "netstats")
+        {
+            _hostConns = await NetStats.QueryAsync(new NetConnectionsQuery(
+                Host.Id, null, null, null, null, null, null, "lastseen", true, 1));
+        }
+        else if (_tab == "audit")
+        {
+            _audit = await Audit.QueryAsync(new AuditQuery
+            {
+                Target = Host.Id.ToString("D"),
+                Page = 1,
+                PageSize = 50,
+            });
+        }
+    }
+
+    private async Task SetOverrideAsync(NetStatsOverride value)
+    {
+        if (Host is null) return;
+        try
+        {
+            await NetStats.SetOverrideAsync(Host.Id, value, Actor, UserRole.Admin);
+            _override = value;
+            _overrideOk = "Сохранено.";
+            _overrideError = null;
+            await OnChanged.InvokeAsync();
+        }
+        catch (Exception ex)
+        {
+            _overrideError = ex.Message;
+            _overrideOk = null;
+        }
+    }
+
+    private IEnumerable<FirewallRuleDto> FilteredRules()
+    {
+        if (string.IsNullOrWhiteSpace(_rulesFilter))
+        {
+            return _rules;
+        }
+
+        var f = _rulesFilter.Trim();
+        return _rules.Where(r =>
+            Contains(r.Name, f) || Contains(r.LocalPorts, f) || Contains(r.RemotePorts, f)
+            || Contains(r.Application, f) || Contains(r.Service, f) || Contains(r.ProfileOrZone, f)
+            || Contains(r.Extra, f));
+    }
+
+    private static bool Contains(string? value, string needle) =>
+        value is not null && value.Contains(needle, StringComparison.OrdinalIgnoreCase);
+
+    private static string OverrideLabel(NetStatsOverride v) => v switch
+    {
+        NetStatsOverride.Enabled => "Включено",
+        NetStatsOverride.Disabled => "Выключено",
+        _ => "Как в настройках",
+    };
+
+    private static string DirRu(string? d) => d switch
+    {
+        "In" or "Inbound" => "Входящая",
+        "Out" or "Outbound" => "Исходящая",
+        "Forward" => "Транзит",
+        "Unknown" => "—",
+        _ => string.IsNullOrWhiteSpace(d) ? "—" : d,
+    };
+
+    private static string ActRu(string? a) => a switch
+    {
+        "Allow" or "ACCEPT" or "accept" => "Разрешить",
+        "Block" or "DROP" or "drop" => "Запретить",
+        "Reject" or "REJECT" or "reject" or "%%REJECT%%" => "Отклонить",
+        "default" or "DEFAULT" => "По умолчанию (отклонить)",
+        "Unknown" => "—",
+        _ => string.IsNullOrWhiteSpace(a) ? "—" : a,
+    };
+
+    private static string SourceRu(string? s) => s switch
+    {
+        "Local" => "Локальное",
+        "Gpo" or "GPO" => "GPO",
+        "Other" => "Прочее",
+        "Unknown" => "—",
+        _ => string.IsNullOrWhiteSpace(s) ? "—" : s,
+    };
+
+    private static string RemoteLabel(string? addr, int port) =>
+        string.IsNullOrWhiteSpace(addr) ? "—"
+        : port > 0 ? $"{addr}:{port}" : addr;
+
+    private static string ProcessLabel(string? p) =>
+        string.IsNullOrWhiteSpace(p) ? "неизвестно" : p;
+
+    private static string LocalPortLabel(int port) => port > 0 ? port.ToString() : "—";
+
+    private static string ModeLabel(HostMode mode) => mode switch
+    {
+        HostMode.MonitorOnly => "Только наблюдение",
+        _ => mode.ToString(),
+    };
+
+    private static string StatusLabel(HostListItem h) => h.Status switch
+    {
+        HostConnectionStatus.Online => h.DuplicateSuspected ? "На связи · возможен клон ВМ" : "На связи",
+        HostConnectionStatus.Offline => h.OfflineMinutes is int m ? $"Нет связи {m} мин" : "Нет связи",
+        HostConnectionStatus.Revoked => "Отозван",
+        _ => "—",
+    };
+
+    private static string OsLabel(HostListItem h) =>
+        string.IsNullOrWhiteSpace(h.OsName) || h.OsName is "Linux" or "Windows"
+            ? $"{(h.OsFamily == OsFamily.Windows ? "Windows" : "Linux")} {h.OsVersion}".Trim()
+            : $"{h.OsName} ({h.OsVersion})";
+
+    private static string FormatMsk(DateTimeOffset? utc)
+    {
+        if (utc is null) return "—";
+        var msk = TimeZoneInfo.ConvertTime(utc.Value, Msk);
+        return msk.ToString("dd.MM.yyyy HH:mm", CultureInfo.GetCultureInfo("ru-RU")) + " МСК";
+    }
+
+    private static readonly TimeZoneInfo Msk =
+        TimeZoneInfo.FindSystemTimeZoneById(
+            OperatingSystem.IsWindows() ? "Russian Standard Time" : "Europe/Moscow");
+}

@@ -5,6 +5,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using Microsoft.Extensions.Options;
 using MkFw.Agent.Configuration;
+using MkFw.Agent.Monitoring;
 using MkFw.Contracts.Agent;
 
 namespace MkFw.Agent;
@@ -23,6 +24,7 @@ public sealed class Worker(
     private int _jitterPercent = 10;
     private bool _revokedLogged;
     private TimeSpan _errorBackoff = TimeSpan.FromSeconds(5);
+    private MonitoringRuntime? _monitoring;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -38,54 +40,65 @@ public sealed class Worker(
         Directory.CreateDirectory(dataDir);
         AgentIdentity.RestrictDataDir(dataDir);
         opts.TrustCaPath = CaBootstrap.ResolveCaPath(opts, dataDir);
+        _monitoring = new MonitoringRuntime(logger);
+        _monitoring.EnsureBuffer(dataDir);
+        // первый снимок до опроса — хэши в PollRequest не пустые после старта
+        _monitoring.CollectStateNow();
 
         logger.LogInformation("Агент MK FW: сервер {Url}, данные {DataDir}", opts.ServerUrl, dataDir);
 
-        while (!stoppingToken.IsCancellationRequested)
+        try
         {
-            try
+            while (!stoppingToken.IsCancellationRequested)
             {
-                await CaBootstrap.EnsureCaAsync(
-                        opts,
-                        dataDir,
-                        new HttpCaDownloader(),
-                        logger,
-                        stoppingToken)
-                    .ConfigureAwait(false);
-                await EnsureEnrolledAsync(opts, dataDir, stoppingToken).ConfigureAwait(false);
-                await PollOnceAsync(opts, dataDir, stoppingToken).ConfigureAwait(false);
-                _errorBackoff = TimeSpan.FromSeconds(5);
-                _revokedLogged = false;
-            }
-            catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.Forbidden)
-            {
-                if (!_revokedLogged)
+                try
                 {
-                    logger.LogError("Агент отозван сервером (403). Дальше — тихие повторы.");
-                    _revokedLogged = true;
+                    await CaBootstrap.EnsureCaAsync(
+                            opts,
+                            dataDir,
+                            new HttpCaDownloader(),
+                            logger,
+                            stoppingToken)
+                        .ConfigureAwait(false);
+                    await EnsureEnrolledAsync(opts, dataDir, stoppingToken).ConfigureAwait(false);
+                    await PollOnceAsync(opts, dataDir, stoppingToken).ConfigureAwait(false);
+                    _errorBackoff = TimeSpan.FromSeconds(5);
+                    _revokedLogged = false;
+                }
+                catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.Forbidden)
+                {
+                    if (!_revokedLogged)
+                    {
+                        logger.LogError("Агент отозван сервером (403). Дальше — тихие повторы.");
+                        _revokedLogged = true;
+                    }
+
+                    await DelayPollAsync(stoppingToken).ConfigureAwait(false);
+                    continue;
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    logger.LogWarning(ex, "Сбой цикла агента; пауза {Seconds} с", _errorBackoff.TotalSeconds);
+                    try
+                    {
+                        await Task.Delay(_errorBackoff, stoppingToken).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                    {
+                        break;
+                    }
+
+                    var next = TimeSpan.FromSeconds(Math.Min(_pollIntervalSeconds, _errorBackoff.TotalSeconds * 2));
+                    _errorBackoff = next;
+                    continue;
                 }
 
                 await DelayPollAsync(stoppingToken).ConfigureAwait(false);
-                continue;
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                logger.LogWarning(ex, "Сбой цикла агента; пауза {Seconds} с", _errorBackoff.TotalSeconds);
-                try
-                {
-                    await Task.Delay(_errorBackoff, stoppingToken).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-                {
-                    break;
-                }
-
-                var next = TimeSpan.FromSeconds(Math.Min(_pollIntervalSeconds, _errorBackoff.TotalSeconds * 2));
-                _errorBackoff = next;
-                continue;
-            }
-
-            await DelayPollAsync(stoppingToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _monitoring?.Dispose();
         }
     }
 
@@ -185,6 +198,8 @@ public sealed class Worker(
             OsName = AgentIdentity.GetOsName(),
             OsVersion = AgentIdentity.GetOsVersion(),
             IpAddresses = AgentIdentity.GetLocalIps(),
+            RulesHash = _monitoring?.LastRulesHash,
+            PortsHash = _monitoring?.LastPortsHash,
         };
 
         using var response = await http.PostAsJsonAsync("api/agent/poll", pollBody, JsonOptions, ct)
@@ -208,7 +223,16 @@ public sealed class Worker(
 
         _pollIntervalSeconds = Math.Max(30, poll.PollIntervalSeconds);
         _jitterPercent = Math.Clamp(poll.JitterPercent, 0, 50);
-        logger.LogDebug("poll OK: interval={Interval}s renew={Renew}", poll.PollIntervalSeconds, poll.RenewCertificate);
+        logger.LogDebug("poll OK: interval={Interval}s renew={Renew} sendState={Send}",
+            poll.PollIntervalSeconds, poll.RenewCertificate, poll.SendState);
+
+        _monitoring?.ApplyPoll(poll, opts.ServerUrl, dataDir);
+        if (_monitoring is not null)
+        {
+            // state уже собран фоном; хэши в PollRequest — текущие
+            await _monitoring.SendStateIfNeededAsync(http, poll.SendState, ct).ConfigureAwait(false);
+            await _monitoring.FlushNetStatsOnceAsync(http, ct).ConfigureAwait(false);
+        }
 
         if (poll.RenewCertificate)
         {
