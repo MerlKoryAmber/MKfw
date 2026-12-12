@@ -73,7 +73,7 @@ public static class RuleDiff
         room = 20 - descriptions.Count;
         foreach (var (o, n) in changed.Take(Math.Max(0, room)))
         {
-            descriptions.Add("~ " + Describe(n) + $" (было: {DescribeShort(o)})");
+            descriptions.Add(DescribeChange(o, n));
         }
 
         if (metaChanged && descriptions.Count < 20)
@@ -102,16 +102,12 @@ public static class RuleDiff
         }
     }
 
-    /// <summary>Идентичность правила без Enabled/Action/Extra — чтобы включение считалось «изменено».</summary>
+    /// <summary>Стабильная идентичность (без портов/адресов/включения — они в «изменено»).</summary>
     private static string IdentityKey(FirewallRuleDto r) =>
         string.Join('|',
             r.Name ?? "",
             r.Direction,
             r.Protocol ?? "",
-            r.LocalPorts ?? "",
-            r.RemotePorts ?? "",
-            r.LocalAddresses ?? "",
-            r.RemoteAddresses ?? "",
             r.Application ?? "",
             r.Service ?? "",
             r.ProfileOrZone ?? "");
@@ -121,7 +117,67 @@ public static class RuleDiff
         && string.Equals(a.Action, b.Action, StringComparison.Ordinal)
         && string.Equals(a.Extra ?? "", b.Extra ?? "", StringComparison.Ordinal)
         && string.Equals(a.Group ?? "", b.Group ?? "", StringComparison.Ordinal)
-        && string.Equals(a.Source ?? "", b.Source ?? "", StringComparison.Ordinal);
+        && string.Equals(a.Source ?? "", b.Source ?? "", StringComparison.Ordinal)
+        && string.Equals(a.LocalPorts ?? "", b.LocalPorts ?? "", StringComparison.Ordinal)
+        && string.Equals(a.RemotePorts ?? "", b.RemotePorts ?? "", StringComparison.Ordinal)
+        && string.Equals(a.LocalAddresses ?? "", b.LocalAddresses ?? "", StringComparison.Ordinal)
+        && string.Equals(a.RemoteAddresses ?? "", b.RemoteAddresses ?? "", StringComparison.Ordinal);
+
+    private static string DescribeChange(FirewallRuleDto o, FirewallRuleDto n)
+    {
+        var name = string.IsNullOrWhiteSpace(n.Name) ? "без имени" : n.Name!;
+        var fields = DiffFields(o, n).Take(3).ToList();
+        if (fields.Count == 0)
+        {
+            return "~ " + Describe(n);
+        }
+
+        return "~ " + name + ": " + string.Join(", ", fields);
+    }
+
+    private static IEnumerable<string> DiffFields(FirewallRuleDto o, FirewallRuleDto n)
+    {
+        if (o.Enabled != n.Enabled)
+        {
+            yield return $"{EnabledRu(o.Enabled)} → {EnabledRu(n.Enabled)}";
+        }
+
+        if (!string.Equals(o.Action, n.Action, StringComparison.Ordinal))
+        {
+            yield return $"действие: {ActRu(o.Action)} → {ActRu(n.Action)}";
+        }
+
+        if (!string.Equals(o.Source ?? "", n.Source ?? "", StringComparison.Ordinal))
+        {
+            yield return $"источник: {SourceRu(o.Source)} → {SourceRu(n.Source)}";
+        }
+
+        if (!string.Equals(o.LocalPorts ?? "", n.LocalPorts ?? "", StringComparison.Ordinal))
+        {
+            yield return $"порты: {Disp(o.LocalPorts)} → {Disp(n.LocalPorts)}";
+        }
+
+        if (!string.Equals(o.RemotePorts ?? "", n.RemotePorts ?? "", StringComparison.Ordinal))
+        {
+            yield return $"удалённые порты: {Disp(o.RemotePorts)} → {Disp(n.RemotePorts)}";
+        }
+
+        if (!string.Equals(o.LocalAddresses ?? "", n.LocalAddresses ?? "", StringComparison.Ordinal)
+            || !string.Equals(o.RemoteAddresses ?? "", n.RemoteAddresses ?? "", StringComparison.Ordinal))
+        {
+            yield return $"адреса: {Disp(o.RemoteAddresses ?? o.LocalAddresses)} → {Disp(n.RemoteAddresses ?? n.LocalAddresses)}";
+        }
+
+        if (!string.Equals(o.Group ?? "", n.Group ?? "", StringComparison.Ordinal))
+        {
+            yield return $"группа: {Disp(o.Group)} → {Disp(n.Group)}";
+        }
+
+        if (!string.Equals(o.Extra ?? "", n.Extra ?? "", StringComparison.Ordinal))
+        {
+            yield return $"доп.: {Disp(o.Extra)} → {Disp(n.Extra)}";
+        }
+    }
 
     private static string Describe(FirewallRuleDto r)
     {
@@ -134,8 +190,18 @@ public static class RuleDiff
         return $"{name}: {dir}, {act}{proto}{ports}{en}";
     }
 
-    private static string DescribeShort(FirewallRuleDto r) =>
-        $"{ActRu(r.Action)}{(r.Enabled ? "" : ", выкл.")}";
+    private static string EnabledRu(bool enabled) => enabled ? "включено" : "выключено";
+
+    private static string SourceRu(string? s) => s switch
+    {
+        "Local" => "локальное",
+        "Gpo" or "GPO" => "GPO",
+        "Other" => "другое",
+        "Unknown" or null or "" => "—",
+        _ => s,
+    };
+
+    private static string Disp(string? v) => string.IsNullOrWhiteSpace(v) ? "—" : v;
 
     private static string DirRu(string? d) => d switch
     {

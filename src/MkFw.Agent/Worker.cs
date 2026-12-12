@@ -42,6 +42,14 @@ public sealed class Worker(
         opts.TrustCaPath = CaBootstrap.ResolveCaPath(opts, dataDir);
         _monitoring = new MonitoringRuntime(logger);
         _monitoring.EnsureBuffer(dataDir);
+        // выгрузка пачек сразу по таймеру пачки (а не только при опросе) — свой mTLS-клиент на вызов
+        _monitoring.SetUploader(async send =>
+        {
+            using var cert = AgentIdentity.LoadClientCert(dataDir);
+            using var handler = AgentHttp.CreateHandler(opts, cert);
+            using var http = CreateClient(opts, handler);
+            await send(http).ConfigureAwait(false);
+        });
         // первый снимок до опроса — хэши в PollRequest не пустые после старта
         _monitoring.CollectStateNow();
 
@@ -231,7 +239,7 @@ public sealed class Worker(
         {
             // state уже собран фоном; хэши в PollRequest — текущие
             await _monitoring.SendStateIfNeededAsync(http, poll.SendState, ct).ConfigureAwait(false);
-            await _monitoring.FlushNetStatsOnceAsync(http, ct).ConfigureAwait(false);
+            await _monitoring.DrainNetStatsAsync(http, ct).ConfigureAwait(false);
         }
 
         if (poll.RenewCertificate)

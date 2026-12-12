@@ -119,6 +119,23 @@ public sealed class MonitoringParserTests
         Assert.Equal(0, diff.Removed);
         Assert.Equal(1, diff.Changed);
         Assert.False(diff.IsEmpty);
+        var line = Assert.Single(diff.DescriptionsRu);
+        Assert.Contains("включено → выключено", line, StringComparison.Ordinal);
+        Assert.StartsWith("~ r1:", line, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RuleDiff_shows_source_and_ports_field_changes()
+    {
+        var oldJson = """{"rules":[{"name":"web","direction":"In","action":"Allow","enabled":true,"protocol":"TCP","localPorts":"80","source":"Gpo"}]}""";
+        var newJson = """{"rules":[{"name":"web","direction":"In","action":"Allow","enabled":true,"protocol":"TCP","localPorts":"80,443","source":"Local"}]}""";
+        var diff = MkFw.Server.Agents.Monitoring.RuleDiff.Compare(oldJson, newJson);
+        Assert.Equal(0, diff.Added);
+        Assert.Equal(0, diff.Removed);
+        Assert.Equal(1, diff.Changed);
+        var line = Assert.Single(diff.DescriptionsRu);
+        Assert.Contains("источник: GPO → локальное", line, StringComparison.Ordinal);
+        Assert.Contains("порты: 80 → 80,443", line, StringComparison.Ordinal);
     }
 
     [Fact]

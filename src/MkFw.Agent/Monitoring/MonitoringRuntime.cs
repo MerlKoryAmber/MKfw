@@ -1,4 +1,5 @@
 using System.Net.Http.Json;
+using System.Net.NetworkInformation;
 using System.Text.Json;
 using MkFw.Agent.Configuration;
 using MkFw.Contracts.Agent;
@@ -38,9 +39,14 @@ public sealed class MonitoringRuntime : IDisposable
     private int _maxPerBatch = 5000;
     private int _bufferMb = 50;
     private CancellationTokenSource? _loopsCts;
+    private CancellationTokenSource? _stateWakeCts;
+    private CancellationTokenSource? _batchWakeCts;
+    private readonly object _wakeGate = new();
     private Task? _stateLoop;
     private Task? _batchLoop;
     private HashSet<int> _listeningPorts = [];
+    private volatile Dictionary<(string Proto, int Port), string> _listenerProcesses = new();
+    private bool _localAddressesConfigured;
 
     public MonitoringRuntime(ILogger logger)
         : this(logger, FirewallCollector.Collect, ListeningPortsCollector.Collect, null)
@@ -80,15 +86,23 @@ public sealed class MonitoringRuntime : IDisposable
 
     public void ApplyPoll(PollResponse poll, string serverUrl, string dataDir)
     {
-        _pollIntervalSeconds = Math.Max(30, poll.PollIntervalSeconds);
-        _batchIntervalMinutes = Math.Clamp(poll.NetStatsBatchIntervalMinutes, 1, 1440);
+        var newPoll = Math.Max(30, poll.PollIntervalSeconds);
+        var newBatch = Math.Clamp(poll.NetStatsBatchIntervalMinutes, 1, 1440);
+        var intervalsChanged = newPoll != _pollIntervalSeconds || newBatch != _batchIntervalMinutes;
+        _pollIntervalSeconds = newPoll;
+        _batchIntervalMinutes = newBatch;
         _maxPerBatch = Math.Clamp(poll.NetStatsMaxPerBatch, 100, 50000);
         _bufferMb = Math.Clamp(poll.NetStatsAgentBufferMb, 1, 1024);
         EnsureBuffer(dataDir);
         _buffer!.SetMaxMb(_bufferMb);
 
         ConfigureServer(serverUrl);
+        EnsureLocalAddresses();
         EnsureLoops();
+        if (intervalsChanged)
+        {
+            SignalIntervalsChanged();
+        }
 
         if (poll.NetStatsEnabled)
         {
@@ -137,6 +151,10 @@ public sealed class MonitoringRuntime : IDisposable
                             || string.Equals(p.Protocol, "TCP", StringComparison.OrdinalIgnoreCase))
                 .Select(p => p.Port)
                 .ToHashSet();
+            _listenerProcesses = ports
+                .Where(p => !string.IsNullOrWhiteSpace(p.ProcessName))
+                .GroupBy(p => (Proto: p.Protocol.ToUpperInvariant(), p.Port))
+                .ToDictionary(g => g.Key, g => g.First().ProcessName!);
             if (OperatingSystem.IsWindows())
             {
                 _etw?.UpdateListeningPorts(_listeningPorts);
@@ -245,6 +263,60 @@ public sealed class MonitoringRuntime : IDisposable
         }
     }
 
+    /// <summary>
+    /// Выгрузить буфер целиком (до <paramref name="maxBatches"/> пачек): по одной, удаление только после 2xx/выброса;
+    /// первая неудача — стоп, остаток ждёт следующей попытки. Один выгружающий за раз — иначе опрос и таймер
+    /// отправят одну пачку дважды (сервер просуммирует повторно).
+    /// </summary>
+    public async Task DrainNetStatsAsync(HttpClient http, CancellationToken ct, int maxBatches = 100)
+    {
+        await _drainGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            for (var i = 0; i < maxBatches; i++)
+            {
+                if (!_netStatsWanted || _buffer is null)
+                {
+                    return;
+                }
+
+                var pending = _buffer.Peek();
+                if (pending is null)
+                {
+                    return;
+                }
+
+                NetStatsUploadResult result;
+                try
+                {
+                    result = await PostBatchAsync(http, pending, ct).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    _logger.LogWarning(ex, "Сбой отправки netstats (пачка сохранена)");
+                    return;
+                }
+
+                if (result == NetStatsUploadResult.RetryLater)
+                {
+                    return;
+                }
+
+                _buffer.DequeueAck();
+            }
+        }
+        finally
+        {
+            _drainGate.Release();
+        }
+    }
+
+    /// <summary>Фабрика mTLS-клиента для выгрузки по таймеру пачки (задаёт Worker).</summary>
+    public void SetUploader(Func<Func<HttpClient, Task>, Task> withClient) => _withClient = withClient;
+
+    private readonly SemaphoreSlim _drainGate = new(1, 1);
+    private Func<Func<HttpClient, Task>, Task>? _withClient;
+
     /// <summary>Снимок агрегатора → диск (таймер пачки). Не зависит от успеха опроса.</summary>
     public void SnapshotAggregatorToBuffer()
     {
@@ -270,10 +342,19 @@ public sealed class MonitoringRuntime : IDisposable
     public void Dispose()
     {
         try { _loopsCts?.Cancel(); } catch { /* */ }
+        SignalIntervalsChanged();
         try { _stateLoop?.Wait(TimeSpan.FromSeconds(2)); } catch { /* */ }
         try { _batchLoop?.Wait(TimeSpan.FromSeconds(2)); } catch { /* */ }
         _loopsCts?.Dispose();
         _loopsCts = null;
+        lock (_wakeGate)
+        {
+            _stateWakeCts?.Dispose();
+            _batchWakeCts?.Dispose();
+            _stateWakeCts = null;
+            _batchWakeCts = null;
+        }
+
         StopCollectorAndClear();
     }
 
@@ -292,13 +373,16 @@ public sealed class MonitoringRuntime : IDisposable
 
     private async Task StateLoopAsync(CancellationToken ct)
     {
-        // сразу один сбор, дальше — не чаще интервала опроса
+        // сразу один сбор, дальше — не чаще интервала опроса (с пробуждением при смене)
         while (!ct.IsCancellationRequested)
         {
             CollectStateNow();
             try
             {
-                await Task.Delay(TimeSpan.FromSeconds(Math.Max(30, _pollIntervalSeconds)), ct).ConfigureAwait(false);
+                await DelayUntilIntervalAsync(
+                    () => TimeSpan.FromSeconds(Math.Max(30, _pollIntervalSeconds)),
+                    wake => _stateWakeCts = wake,
+                    ct).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -313,7 +397,10 @@ public sealed class MonitoringRuntime : IDisposable
         {
             try
             {
-                await Task.Delay(TimeSpan.FromMinutes(Math.Max(1, _batchIntervalMinutes)), ct).ConfigureAwait(false);
+                await DelayUntilIntervalAsync(
+                    () => TimeSpan.FromMinutes(Math.Max(1, _batchIntervalMinutes)),
+                    wake => _batchWakeCts = wake,
+                    ct).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -328,6 +415,68 @@ public sealed class MonitoringRuntime : IDisposable
             {
                 _logger.LogWarning(ex, "Сбой снимка агрегатора в буфер");
             }
+
+            // сразу выгрузить (сервер недоступен — пачки остаются на диске до следующей попытки)
+            var withClient = _withClient;
+            if (withClient is not null)
+            {
+                try
+                {
+                    await withClient(http => DrainNetStatsAsync(http, ct)).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Сбой выгрузки netstats по таймеру");
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Ждёт интервал; при смене интервала (SignalIntervalsChanged) перезапускает ожидание с новым значением,
+    /// не дожидаясь старой паузы.
+    /// </summary>
+    private async Task DelayUntilIntervalAsync(
+        Func<TimeSpan> getDelay,
+        Action<CancellationTokenSource> assignWake,
+        CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            var delay = getDelay();
+            var wake = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            lock (_wakeGate)
+            {
+                assignWake(wake);
+            }
+
+            try
+            {
+                await Task.Delay(delay, wake.Token).ConfigureAwait(false);
+                return;
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                // интервал сменился — ждать заново с актуальным значением
+                continue;
+            }
+            finally
+            {
+                wake.Dispose();
+            }
+        }
+    }
+
+    private void SignalIntervalsChanged()
+    {
+        lock (_wakeGate)
+        {
+            try { _stateWakeCts?.Cancel(); } catch { /* */ }
+            try { _batchWakeCts?.Cancel(); } catch { /* */ }
         }
     }
 
@@ -376,6 +525,28 @@ public sealed class MonitoringRuntime : IDisposable
         }
     }
 
+    private void EnsureLocalAddresses()
+    {
+        if (_localAddressesConfigured)
+        {
+            return;
+        }
+
+        try
+        {
+            var addrs = NetworkInterface.GetAllNetworkInterfaces()
+                .SelectMany(ni => ni.GetIPProperties().UnicastAddresses)
+                .Select(u => u.Address)
+                .ToList();
+            _agg.ConfigureLocalAddresses(addrs);
+            _localAddressesConfigured = true;
+        }
+        catch
+        {
+            // best-effort
+        }
+    }
+
     private void StartCollectorIfNeeded()
     {
         _netStatsWanted = true;
@@ -406,7 +577,10 @@ public sealed class MonitoringRuntime : IDisposable
             }
             else if (OperatingSystem.IsLinux())
             {
-                var ct = new LinuxConntrackCollector(_agg, _logger);
+                var ct = new LinuxConntrackCollector(
+                    _agg,
+                    _logger,
+                    (proto, port) => _listenerProcesses.TryGetValue((proto.ToUpperInvariant(), port), out var name) ? name : null);
                 if (ct.TryStart())
                 {
                     _collector = ct;

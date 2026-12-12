@@ -20,6 +20,7 @@ public sealed class LinuxConntrackCollector : IDisposable
     private const uint CtNew = 1;
 
     private static readonly TimeSpan InodeCacheTtl = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan TargetedPidMinInterval = TimeSpan.FromSeconds(1);
 
     private readonly NetStatsAggregator _agg;
     private readonly ILogger _logger;
@@ -29,10 +30,20 @@ public sealed class LinuxConntrackCollector : IDisposable
     private int _fd = -1;
     private Dictionary<ulong, int> _inodeCache = new();
     private DateTimeOffset _inodeCacheAt = DateTimeOffset.MinValue;
+    private DateTimeOffset _targetedPidAt = DateTimeOffset.MinValue;
     private long _lostMessages;
 
     public string? UnavailableReason { get; private set; }
     public long LostMessages => Interlocked.Read(ref _lostMessages);
+
+    /// <summary>Процесс, слушающий (протокол, порт) — для входящих: стабильный ключ (sshd, а не sshd-session/«неизвестно»).</summary>
+    private readonly Func<string, int, string?>? _listenerProcess;
+
+    public LinuxConntrackCollector(NetStatsAggregator agg, ILogger logger, Func<string, int, string?>? listenerProcess = null)
+        : this(agg, logger)
+    {
+        _listenerProcess = listenerProcess;
+    }
 
     public LinuxConntrackCollector(NetStatsAggregator agg, ILogger logger)
     {
@@ -42,6 +53,7 @@ public sealed class LinuxConntrackCollector : IDisposable
             .SelectMany(ni => ni.GetIPProperties().UnicastAddresses)
             .Select(u => u.Address)
             .ToHashSet();
+        _agg.ConfigureLocalAddresses(_localAddresses);
     }
 
     public bool TryStart()
@@ -178,6 +190,11 @@ public sealed class LinuxConntrackCollector : IDisposable
 
     private void Handle(ConntrackNetlinkParser.ConntrackEvent evt)
     {
+        if (IsLoopbackOrSelf(evt.Src, evt.Dst))
+        {
+            return;
+        }
+
         var dstIsLocal = _localAddresses.Contains(evt.Dst);
         var srcIsLocal = _localAddresses.Contains(evt.Src);
         string direction;
@@ -199,8 +216,22 @@ public sealed class LinuxConntrackCollector : IDisposable
             remotePort = evt.DstPort;
         }
 
-        var process = ResolveProcess(evt.Protocol, evt.Src, evt.SrcPort, evt.Dst, evt.DstPort);
+        // входящая — процесс, слушающий локальный порт (стабильный ключ: sshd, а не sshd-session/«неизвестно»)
+        var process = direction == "Inbound" && localPort is int lp
+                      && _listenerProcess?.Invoke(evt.Protocol, lp) is { Length: > 0 } listener
+            ? listener
+            : ResolveProcess(evt.Protocol, evt.Src, evt.SrcPort, evt.Dst, evt.DstPort);
         _agg.Observe(direction, evt.Protocol, localPort, remoteAddress, remotePort, process);
+    }
+
+    private bool IsLoopbackOrSelf(IPAddress src, IPAddress dst)
+    {
+        if (IPAddress.IsLoopback(src) || IPAddress.IsLoopback(dst))
+        {
+            return true;
+        }
+
+        return _localAddresses.Contains(src) && _localAddresses.Contains(dst);
     }
 
     private string ResolveProcess(
@@ -212,31 +243,21 @@ public sealed class LinuxConntrackCollector : IDisposable
     {
         try
         {
-            var files = protocol == "UDP"
-                ? new[] { "/proc/net/udp", "/proc/net/udp6" }
-                : new[] { "/proc/net/tcp", "/proc/net/tcp6" };
-            foreach (var file in files)
+            if (!TryFindInodeByTuple(protocol, src, srcPort, dst, dstPort, out var inode))
             {
-                if (!File.Exists(file)) continue;
-                var text = File.ReadAllText(file);
-                foreach (var row in ProcNetParser.Parse(text, protocol))
+                return "неизвестно";
+            }
+
+            var pid = FindPidByInodeCached(inode);
+            if (pid is int p)
+            {
+                try
                 {
-                    if ((row.LocalPort == srcPort && row.LocalAddress.Equals(src) && row.RemotePort == dstPort)
-                        || (row.LocalPort == dstPort && row.LocalAddress.Equals(dst) && row.RemotePort == srcPort))
-                    {
-                        var pid = FindPidByInodeCached(row.Inode);
-                        if (pid is int p)
-                        {
-                            try
-                            {
-                                return File.ReadAllText($"/proc/{p}/comm").Trim();
-                            }
-                            catch
-                            {
-                                return "неизвестно";
-                            }
-                        }
-                    }
+                    return File.ReadAllText($"/proc/{p}/comm").Trim();
+                }
+                catch
+                {
+                    return "неизвестно";
                 }
             }
         }
@@ -248,10 +269,103 @@ public sealed class LinuxConntrackCollector : IDisposable
         return "неизвестно";
     }
 
+    /// <summary>Точечный поиск сокета по 5-кортежу в /proc/net/{tcp,udp}{,6}.</summary>
+    private static bool TryFindInodeByTuple(
+        string protocol,
+        IPAddress src,
+        int srcPort,
+        IPAddress dst,
+        int dstPort,
+        out ulong inode)
+    {
+        inode = 0;
+        var files = protocol == "UDP"
+            ? new[] { "/proc/net/udp", "/proc/net/udp6" }
+            : new[] { "/proc/net/tcp", "/proc/net/tcp6" };
+        foreach (var file in files)
+        {
+            if (!File.Exists(file)) continue;
+            var text = File.ReadAllText(file);
+            foreach (var row in ProcNetParser.Parse(text, protocol))
+            {
+                if ((row.LocalPort == srcPort && row.LocalAddress.Equals(src)
+                     && row.RemotePort == dstPort && row.RemoteAddress.Equals(dst))
+                    || (row.LocalPort == dstPort && row.LocalAddress.Equals(dst)
+                        && row.RemotePort == srcPort && row.RemoteAddress.Equals(src)))
+                {
+                    inode = row.Inode;
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
     private int? FindPidByInodeCached(ulong inode)
     {
         RefreshInodeCacheIfNeeded();
-        return _inodeCache.TryGetValue(inode, out var pid) ? pid : null;
+        if (_inodeCache.TryGetValue(inode, out var pid))
+        {
+            return pid;
+        }
+
+        // при промахе — точечный поиск PID по inode, не чаще раза в 1 с
+        var now = DateTimeOffset.UtcNow;
+        if (now - _targetedPidAt < TargetedPidMinInterval)
+        {
+            return null;
+        }
+
+        _targetedPidAt = now;
+        var found = FindPidByInodeTargeted(inode);
+        if (found is int p)
+        {
+            _inodeCache[inode] = p;
+            return p;
+        }
+
+        return null;
+    }
+
+    /// <summary>Один inode → PID без полного перестроения кэша.</summary>
+    private static int? FindPidByInodeTargeted(ulong inode)
+    {
+        try
+        {
+            var needle = $"socket:[{inode}]";
+            foreach (var dir in Directory.EnumerateDirectories("/proc"))
+            {
+                if (!int.TryParse(Path.GetFileName(dir), out var pid)) continue;
+                var fdDir = Path.Combine(dir, "fd");
+                if (!Directory.Exists(fdDir)) continue;
+                string[] fds;
+                try { fds = Directory.GetFiles(fdDir); }
+                catch { continue; }
+
+                foreach (var fd in fds)
+                {
+                    try
+                    {
+                        var buf = new byte[64];
+                        var len = readlink(fd, buf, buf.Length);
+                        if (len <= 0) continue;
+                        var target = System.Text.Encoding.UTF8.GetString(buf, 0, len);
+                        if (string.Equals(target, needle, StringComparison.Ordinal))
+                        {
+                            return pid;
+                        }
+                    }
+                    catch { /* */ }
+                }
+            }
+        }
+        catch
+        {
+            // ignore
+        }
+
+        return null;
     }
 
     private void RefreshInodeCacheIfNeeded()

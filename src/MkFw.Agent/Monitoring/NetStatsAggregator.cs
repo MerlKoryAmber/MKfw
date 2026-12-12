@@ -40,12 +40,28 @@ public sealed class NetStatsAggregator
     private DateTimeOffset _dnsCachedAt = DateTimeOffset.MinValue;
     private string? _dnsHost;
     private TimeSpan _dnsTtl = TimeSpan.FromMinutes(5);
+    private HashSet<string> _localAddressKeys = new(StringComparer.OrdinalIgnoreCase);
 
     private sealed class Agg
     {
         public long Count;
         public DateTimeOffset First;
         public DateTimeOffset Last;
+    }
+
+    /// <summary>Адреса хоста: трафик к ним (self) и loopback не учитываются.</summary>
+    public void ConfigureLocalAddresses(IEnumerable<IPAddress> addresses)
+    {
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var a in addresses)
+        {
+            set.Add(a.ToString());
+        }
+
+        lock (_gate)
+        {
+            _localAddressKeys = set;
+        }
     }
 
     public void ConfigureServerEndpoint(string? serverHost, int serverPort, TimeSpan? dnsTtl = null)
@@ -102,6 +118,11 @@ public sealed class NetStatsAggregator
         DateTimeOffset? at = null)
     {
         var when = at ?? DateTimeOffset.UtcNow;
+        if (IsLoopbackOrSelf(remoteAddress))
+        {
+            return;
+        }
+
         if (IsServerTraffic(direction, remoteAddress, remotePort, localPort))
         {
             return;
@@ -201,6 +222,24 @@ public sealed class NetStatsAggregator
     public int KeyCount
     {
         get { lock (_gate) return _map.Count; }
+    }
+
+    private bool IsLoopbackOrSelf(string? remoteAddress)
+    {
+        if (string.IsNullOrWhiteSpace(remoteAddress))
+        {
+            return false;
+        }
+
+        if (IPAddress.TryParse(remoteAddress, out var ip) && IPAddress.IsLoopback(ip))
+        {
+            return true;
+        }
+
+        lock (_gate)
+        {
+            return _localAddressKeys.Contains(remoteAddress);
+        }
     }
 
     private bool IsServerTraffic(string direction, string? remoteAddress, int? remotePort, int? localPort)

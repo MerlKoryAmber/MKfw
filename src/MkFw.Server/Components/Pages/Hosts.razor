@@ -72,8 +72,8 @@
 
 @if (_selected is not null)
 {
-    <HostDetail Host="_selected"
-                IsAdmin="_isAdmin"
+    <HostDetail Host="@_selected"
+                IsAdmin="@_isAdmin"
                 Actor="@_actor"
                 OnRevoke="ConfirmRevoke"
                 OnDelete="ConfirmDelete"

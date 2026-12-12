@@ -3,16 +3,16 @@ using System.Diagnostics;
 using System.Net;
 using System.Runtime.Versioning;
 using Microsoft.Diagnostics.Tracing.Parsers;
-using Microsoft.Diagnostics.Tracing.Parsers.Kernel;
 using Microsoft.Diagnostics.Tracing.Session;
 
 namespace MkFw.Agent.Monitoring;
 
-/// <summary>ETW Kernel Network: TCP Connect/Accept; UDP — первое наблюдение пары.</summary>
+/// <summary>ETW Kernel Network: TCP Connect/Accept (IPv4/IPv6); UDP — первое наблюдение пары.</summary>
 [SupportedOSPlatform("windows")]
 public sealed class WindowsEtwCollector : IDisposable
 {
     private const string SessionName = "MkFw-NetStats";
+    private const int MaxUdpSeen = 50_000;
     private static readonly TimeSpan ProcessCacheTtl = TimeSpan.FromSeconds(60);
 
     private readonly NetStatsAggregator _agg;
@@ -50,15 +50,37 @@ public sealed class WindowsEtwCollector : IDisposable
             _session.EnableKernelProvider(KernelTraceEventParser.Keywords.NetworkTCPIP);
             _cts = new CancellationTokenSource();
 
-            _session.Source.Kernel.TcpIpConnect += data =>
-                Observe("Outbound", "TCP", data.sport, FormatIp(data.daddr), data.dport, data.ProcessID, data.ProcessName);
-            _session.Source.Kernel.TcpIpAccept += data =>
-                Observe("Inbound", "TCP", data.dport, FormatIp(data.saddr), data.sport, data.ProcessID, data.ProcessName);
+            var k = _session.Source.Kernel;
 
-            _session.Source.Kernel.UdpIpSend += data =>
-                ObserveUdp("Outbound", data.sport, FormatIp(data.daddr), data.dport, data.ProcessID, data.ProcessName);
-            _session.Source.Kernel.UdpIpRecv += data =>
-                ObserveUdp("Inbound", data.dport, FormatIp(data.saddr), data.sport, data.ProcessID, data.ProcessName);
+            k.TcpIpConnect += data =>
+            {
+                var m = WindowsEtwConnectionMapper.MapTcp(false, data.sport, data.saddr, data.dport, data.daddr);
+                Observe(m.Direction, "TCP", m.LocalPort, m.RemoteAddress, m.RemotePort, data.ProcessID, data.ProcessName);
+            };
+            k.TcpIpAccept += data =>
+            {
+                var m = WindowsEtwConnectionMapper.MapTcp(true, data.sport, data.saddr, data.dport, data.daddr);
+                Observe(m.Direction, "TCP", m.LocalPort, m.RemoteAddress, m.RemotePort, data.ProcessID, data.ProcessName);
+            };
+            k.TcpIpConnectIPV6 += data =>
+            {
+                var m = WindowsEtwConnectionMapper.MapTcp(false, data.sport, data.saddr, data.dport, data.daddr);
+                Observe(m.Direction, "TCP", m.LocalPort, m.RemoteAddress, m.RemotePort, data.ProcessID, data.ProcessName);
+            };
+            k.TcpIpAcceptIPV6 += data =>
+            {
+                var m = WindowsEtwConnectionMapper.MapTcp(true, data.sport, data.saddr, data.dport, data.daddr);
+                Observe(m.Direction, "TCP", m.LocalPort, m.RemoteAddress, m.RemotePort, data.ProcessID, data.ProcessName);
+            };
+
+            k.UdpIpSend += data =>
+                ObserveUdp(false, data.sport, data.daddr, data.dport, data.ProcessID, data.ProcessName);
+            k.UdpIpRecv += data =>
+                ObserveUdp(true, data.sport, data.daddr, data.dport, data.ProcessID, data.ProcessName);
+            k.UdpIpSendIPV6 += data =>
+                ObserveUdp(false, data.sport, data.daddr, data.dport, data.ProcessID, data.ProcessName);
+            k.UdpIpRecvIPV6 += data =>
+                ObserveUdp(true, data.sport, data.daddr, data.dport, data.ProcessID, data.ProcessName);
 
             _loop = Task.Run(() =>
             {
@@ -96,23 +118,31 @@ public sealed class WindowsEtwCollector : IDisposable
         _cts?.Dispose();
         _cts = null;
         _loop = null;
+        _udpSeen.Clear();
     }
 
     private void ObserveUdp(
-        string hintedDirection,
+        bool inboundHint,
         int localPort,
-        string? remote,
+        IPAddress remoteAddr,
         int remotePort,
         int pid,
         string? processName)
     {
-        var pairKey = (Proto: "UDP", Local: localPort.ToString(), LPort: localPort, Remote: remote ?? "", RPort: remotePort);
+        var remote = WindowsEtwConnectionMapper.FormatIp(remoteAddr);
+        var pairKey = (Proto: "UDP", Local: localPort.ToString(), LPort: localPort, Remote: remote, RPort: remotePort);
+        if (_udpSeen.Count >= MaxUdpSeen)
+        {
+            _udpSeen.Clear();
+        }
+
         if (!_udpSeen.TryAdd(pairKey, 0))
         {
             return;
         }
 
-        var direction = ResolveUdpDirection(localPort, hintedDirection);
+        var hinted = inboundHint ? "Inbound" : "Outbound";
+        var direction = ResolveUdpDirection(localPort, hinted);
         Observe(direction, "UDP", localPort, remote, remotePort, pid, processName);
     }
 
@@ -150,14 +180,25 @@ public sealed class WindowsEtwCollector : IDisposable
 
     private string ResolveProcess(int pid, string? processName)
     {
-        if (!string.IsNullOrWhiteSpace(processName) && !string.Equals(processName, "Unknown", StringComparison.OrdinalIgnoreCase))
+        if (pid == 4)
         {
-            // имя из ETW — уточняем путь из кэша при наличии
-            var cached = TryGetCachedPath(pid);
-            return cached ?? processName;
+            return "System";
         }
 
-        return TryGetCachedPath(pid) ?? "неизвестно";
+        // всегда полный путь из кэша/ОС; имя из события — только запасной вариант
+        var path = TryGetCachedPath(pid);
+        if (!string.IsNullOrWhiteSpace(path))
+        {
+            return path;
+        }
+
+        if (!string.IsNullOrWhiteSpace(processName)
+            && !string.Equals(processName, "Unknown", StringComparison.OrdinalIgnoreCase))
+        {
+            return processName;
+        }
+
+        return "неизвестно";
     }
 
     private string? TryGetCachedPath(int pid)
@@ -173,8 +214,20 @@ public sealed class WindowsEtwCollector : IDisposable
         {
             using var p = Process.GetProcessById(pid);
             string path;
-            try { path = p.MainModule?.FileName ?? p.ProcessName; }
-            catch { path = p.ProcessName; }
+            try
+            {
+                path = p.MainModule?.FileName ?? p.ProcessName;
+            }
+            catch
+            {
+                path = p.ProcessName;
+            }
+
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                return null;
+            }
+
             _processCache[pid] = (path, now);
             return path;
         }
@@ -183,8 +236,6 @@ public sealed class WindowsEtwCollector : IDisposable
             return null;
         }
     }
-
-    private static string? FormatIp(IPAddress addr) => addr.ToString();
 
     private static void StopOrphanSessions()
     {
