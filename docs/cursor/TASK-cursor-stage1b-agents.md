@@ -7,6 +7,13 @@
 **SDK:** `& "$env:USERPROFILE\.dotnet\dotnet.exe"`. Классы ≤ 350 строк, Razor ≤ 500 — делить.
 **Агент файрвол не трогает** — на этом этапе никаких действий с правилами, режим хоста всегда «Только наблюдение».
 
+## 0. Уроки ревью 1a — обязательны
+- **Любое изменение из панели** (токен, отзыв, удаление хоста) — сначала `ActorGuard.RequireActiveAdminAsync(db, actorLogin, actorRole, ct)`: права по БД, не по роли из cookie. Проверка в сервисе, не только в Razor.
+- Все страницы закрыты по умолчанию (`[Authorize]` в `_Imports.razor`). Новые открытые эндпоинты панели — только явно и с обоснованием.
+- Тестовый клиент панели — `AuthTestHelper.CreateClient` (https, cookie `Secure`).
+- В интерфейсе без snake_case и кодов (§21): в журнале/таблицах — русские названия. Режим разработки «вход без пароля» (`MkFw:DevPasswordlessLogin`) не трогать.
+- Многогрупповые настройки — вкладки строятся сами из реестра; новые настройки — только в `SettingRegistry`.
+
 ## 1. Модель (миграция `AddAgents`)
 - `Host`: `Id`, `MachineId`, `Hostname`, `OsFamily` (Linux/Windows), `OsName`, `OsVersion`, `IpAddresses` (JSON), `AgentVersion`, `Mode` (`MonitorOnly` — пока единственный), `Comment`, `EnrolledAtUtc`, `LastSeenAtUtc`, `IsRevoked`, `RevokedAtUtc`, `RevokedBy`, `DuplicateSuspected`.
 - `AgentCertificate`: `Thumbprint`, `HostId`, `SerialNumber`, `NotBeforeUtc`, `NotAfterUtc`, `IssuedAtUtc`, `RevokedAtUtc` (история; активный — не отозван и в сроке).

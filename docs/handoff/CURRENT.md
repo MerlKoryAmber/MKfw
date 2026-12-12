@@ -1,8 +1,8 @@
 # Handoff — MK FW
 
-## 12.12.2026 ~17:00 МСК — этап 1a: РЕАЛИЗОВАНО НО НЕ ПРИНЯТО
+## 12.12.2026 ~17:15 МСК — этап 1a: ПРИНЯТО (влит в main b62fe1e); этап 1b: В РАБОТЕ (Cursor)
 
-**Срез:** ветка `feature/stage1a-access` (локальный коммит, не запушена). Версия **0.2.0**. SDK 10.0.405. Стенд: `mkfw-server` 0.2.0 (бэкап БД `/var/lib/mkfw/mkfw.db.bak-0.1.0`).
+**Срез:** `main` = 1a; 1b — ветка `feature/stage1b-agents`. Версия **0.2.0**. SDK 10.0.405. Стенд: `mkfw-server` 0.2.0 (бэкап БД `/var/lib/mkfw/mkfw.db.bak-0.1.0`).
 
 **Сделано (Cursor, этап 1a)** — детали `docs/agent_reports/stage1a/REPORT.md`
 - Учётки `User`, cookie-вход, роли Admin/ReadOnly, seed `admin`/`admin`.
@@ -40,7 +40,7 @@
 
 | Агент | Задача | Ветка | Файлы |
 |-------|--------|-------|-------|
-| — | Этап 1a сдан на приёмку | `feature/stage1a-access` | — |
-| Claude | Ревью diff этапа 1a → коммит (по команде) | `feature/stage1a-access` | не автор |
+| Cursor | Этап 1b — агенты (ТЗ `docs/cursor/TASK-cursor-stage1b-agents.md`) | `feature/stage1b-agents` | src/, tests/, scripts/*agent*, tools/publish.ps1 |
+| Claude | Ревью 1b, выкладка, агенты на стенды | `feature/stage1b-agents` | не автор |
 
 **Старт следующего агента:** `tools\rehydrate.ps1` → этот файл → `docs/agent_reports/stage1a/REPORT.md` → ревью/коммит (не автор кода). Стенд не трогать, пока не принято.
