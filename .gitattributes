@@ -1,0 +1,3 @@
+# Скрипты и файлы для Linux — всегда LF (иначе /bin/sh^M в пакетах и на сервере)
+*.sh text eol=lf
+installer/linux/** text eol=lf
