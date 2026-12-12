@@ -1,8 +1,8 @@
 # Handoff — MK FW
 
-## 12.12.2026 ~16:15 МСК — этап 0: РЕАЛИЗОВАНО НО НЕ ПРИНЯТО
+## 12.12.2026 ~16:25 МСК — этап 0: ПРИНЯТО
 
-**Срез:** ветка `feature/stage0-skeleton` (локальный коммит, не запушена — push кода по команде владельца). Версия **0.1.0**. SDK `%USERPROFILE%\.dotnet\dotnet.exe` 10.0.405. Стенд: `mkfw-server` 0.1.0 active, `/opt/mkfw/current` → `releases/0.1.0`, данные `/var/lib/mkfw`, порты 8443/8444.
+**Срез:** `main` (fast-forward из `feature/stage0-skeleton` по команде владельца, ветка запушена). Версия **0.1.0**. SDK `%USERPROFILE%\.dotnet\dotnet.exe` 10.0.405. Стенд: `mkfw-server` 0.1.0 active, `/opt/mkfw/current` → `releases/0.1.0`, данные `/var/lib/mkfw`, порты 8443/8444.
 
 **Сделано** (код — Cursor, ревью/доводка/выкладка — Claude; детали и найденные баги — `docs/agent_reports/stage0/REPORT.md`)
 - Решение `MkFw.sln`: Contracts / Server / Agent / Tests; `global.json`, `Directory.Build.props`.
@@ -15,7 +15,7 @@
 - Ревью Claude: 5 исправлений (`.gitignore` прятал `Data/`, ключи CA в исходниках, `DataDir` в боевом конфиге, restart при обновлении, ограничения юнита). Выкладка на стенд + разовый агент на lab188 → health OK.
 
 **Хвосты**
-- Приёмка владельцем; push ветки и merge в main — по команде.
+- **Следующий шаг:** этап 1 (сервер + регистрация агентов) — сначала наводящие вопросы владельцу.
 - Ключи DataProtection незашифрованы; SAN фиксируется при первом старте; агент win-x64 не запускался — этап 1.
 - graphify у Cursor падает (`uv trampoline failed`) — у Claude работает; окружение Cursor.
 - Страница «Настройки», enroll, RequireCertificate — этап 1.
@@ -37,6 +37,6 @@
 
 | Агент | Задача | Ветка | Файлы |
 |-------|--------|-------|-------|
-| — | Этап 0 сдан на приёмку | `feature/stage0-skeleton` | — |
+| — | — | — | — |
 
 **Старт следующего агента:** `tools\rehydrate.ps1` → этот файл → `docs/agent_reports/stage0/REPORT.md` → ревью/коммит (не автор кода).
