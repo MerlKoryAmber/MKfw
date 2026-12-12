@@ -26,8 +26,11 @@ public static class RuleDiff
     {
         var oldPayload = ParsePayload(previousRulesJson);
         var newPayload = ParsePayload(newRulesJson);
-        var oldRules = FirewallRuleFilters.WithoutContainerZones(oldPayload.Rules).ToList();
-        var newRules = FirewallRuleFilters.WithoutContainerZones(newPayload.Rules).ToList();
+        // свои правила MK FW и контейнерные зоны не считаем изменением «правил хоста»
+        var oldRules = FirewallRuleFilters.WithoutContainerZones(oldPayload.Rules)
+            .Where(r => !IsOwnMkFw(r)).ToList();
+        var newRules = FirewallRuleFilters.WithoutContainerZones(newPayload.Rules)
+            .Where(r => !IsOwnMkFw(r)).ToList();
 
         var oldByIdentity = oldRules.GroupBy(IdentityKey).ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
         var newByIdentity = newRules.GroupBy(IdentityKey).ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
@@ -112,6 +115,13 @@ public static class RuleDiff
             r.Application ?? "",
             r.Service ?? "");
     }
+
+    private static bool IsOwnMkFw(FirewallRuleDto r) =>
+        string.Equals(r.Source, "MkFw", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(r.Group, "MKFW", StringComparison.Ordinal)
+        || string.Equals(r.ProfileOrZone, "mkfw", StringComparison.OrdinalIgnoreCase)
+        || NftRulesetBuilder.IsMkFwComment(r.Extra)
+        || NftRulesetBuilder.IsMkFwComment(r.Name);
 
     private static bool IsRich(FirewallRuleDto r) =>
         string.Equals(r.Name, "rich", StringComparison.OrdinalIgnoreCase)

@@ -113,10 +113,12 @@ public class Stage3Round4Tests : IClassFixture<MkFwWebApplicationFactory>
             ],
         });
         var diff = RuleDiff.Compare(oldJson, newJson);
-        Assert.Equal(1, diff.Added);
-        Assert.Equal(1, diff.Removed);
+        // этап 4: правила MK FW (Source=MkFw / группа MKFW / таблица mkfw) не считаются
+        // изменением «правил хоста» в журнале
+        Assert.Equal(0, diff.Added);
+        Assert.Equal(0, diff.Removed);
         Assert.Equal(0, diff.Changed);
-        Assert.Contains(diff.DescriptionsRu, d => d.Contains("MK FW", StringComparison.Ordinal));
+        Assert.True(diff.IsEmpty);
     }
 
     [Fact]

@@ -7,7 +7,7 @@ namespace MkFw.Agent.Apply;
 /// <summary>
 /// Применение через таблицу <c>inet mkfw</c> (ADR-0005): nft -f → confirm → store.
 /// </summary>
-public sealed class NftApplier
+public sealed class NftApplier : IHostApplier
 {
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -33,8 +33,6 @@ public sealed class NftApplier
         _legacy = new LegacyFirewalldCleanup(firewallCmd ?? new ProcessFirewallCmd(), logger);
         _logger = logger;
     }
-
-    public sealed record ApplyOutcome(string Status, string? ErrorRu, long Version = 0);
 
     /// <summary>Незавершённая транзакция при старте — откат к previous.</summary>
     public ApplyOutcome? RecoverIncompleteTransaction()
@@ -168,13 +166,22 @@ public sealed class NftApplier
         }
     }
 
+    public Task<ApplyOutcome> ApplyAsync(
+        DesiredStateDto desired,
+        string mode,
+        string serverUrl,
+        string dataDir,
+        Func<HttpClient> createConfirmClient,
+        CancellationToken ct = default) =>
+        ApplyAsync(desired, mode, serverUrl, dataDir, createConfirmClient, containerPorts: null, ct);
+
     public async Task<ApplyOutcome> ApplyAsync(
         DesiredStateDto desired,
         string mode,
         string serverUrl,
         string dataDir,
         Func<HttpClient> createConfirmClient,
-        IReadOnlyList<ContainerPortMap>? containerPorts = null,
+        IReadOnlyList<ContainerPortMap>? containerPorts,
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(createConfirmClient);

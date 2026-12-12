@@ -21,6 +21,11 @@
     <p class="form-error">Адреса управления не заданы: порты управления будут открыты отовсюду. Укажите подсети в «Настройки → Применение».</p>
 }
 
+@if (_gpo.Blocked)
+{
+    <p class="form-error">@_gpo.ReasonRu. Режим «Применять» недоступен, пока групповая политика разрешит локальные правила файрвола.</p>
+}
+
 <div class="field">
     <span class="label">Режим</span>
     <div class="field-check" style="display:flex;flex-direction:column;gap:6px;margin-top:8px;">
@@ -29,11 +34,11 @@
             <label for="mode-monitor">Только наблюдение</label>
         </div>
         <div>
-            <input type="radio" id="mode-enforce" name="mode" checked="@(Host.Mode == HostMode.Enforce)" @onchange="() => AskModeAsync(HostMode.Enforce)" />
+            <input type="radio" id="mode-enforce" name="mode" checked="@(Host.Mode == HostMode.Enforce)" disabled="@_gpo.Blocked" @onchange="() => AskModeAsync(HostMode.Enforce)" />
             <label for="mode-enforce">Применять</label>
         </div>
     </div>
-    <p class="field-hint">В режиме наблюдения агент не меняет файрвол. «Применять» — Linux с nftables (таблица inet mkfw).</p>
+    <p class="field-hint">@ModeHint()</p>
 </div>
 
 <div class="field" style="margin-top:16px;">
@@ -191,7 +196,63 @@
                 </table>
             </div>
         }
-        @if (!string.IsNullOrWhiteSpace(_nftText))
+        @if (IsWindows && _profilesNow.Count > 0)
+        {
+            <h4 style="margin-top:12px;">Профили Windows</h4>
+            <div class="table-wrap">
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th>Профиль</th>
+                            <th>Сейчас</th>
+                            <th>Станет</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                    @for (var i = 0; i < _profilesNow.Count; i++)
+                    {
+                        var now = _profilesNow[i];
+                        var after = i < _profilesAfter.Count ? _profilesAfter[i] : now;
+                        <tr>
+                            <td>@ProfileRu(now.Name)</td>
+                            <td>@ProfileStateRu(now)</td>
+                            <td>@ProfileStateRu(after)</td>
+                        </tr>
+                    }
+                    </tbody>
+                </table>
+            </div>
+        }
+        @if (IsWindows && _windowsRules.Count > 0)
+        {
+            <h4 style="margin-top:12px;">Правила Windows</h4>
+            <div class="table-wrap">
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th>Имя</th>
+                            <th>Действие</th>
+                            <th>Протокол</th>
+                            <th>Порты</th>
+                            <th>Адреса</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                    @foreach (var wr in _windowsRules)
+                    {
+                        <tr>
+                            <td>@wr.Name</td>
+                            <td>@(wr.Action == "Block" ? "Запретить" : "Разрешить")</td>
+                            <td>@wr.Protocol</td>
+                            <td>@(wr.LocalPorts ?? "—")</td>
+                            <td>@(string.IsNullOrWhiteSpace(wr.RemoteAddresses) || wr.RemoteAddresses == "*" ? "любой" : wr.RemoteAddresses)</td>
+                        </tr>
+                    }
+                    </tbody>
+                </table>
+            </div>
+        }
+        @if (!IsWindows && !string.IsNullOrWhiteSpace(_nftText))
         {
             <details style="margin-top:12px;">
                 <summary>Текст nft</summary>
@@ -229,7 +290,7 @@
 }
 
 <div class="form-actions" style="margin-top:12px;">
-    <button type="button" class="btn btn-primary" @onclick="AskApplyAsync">Применить</button>
+    <button type="button" class="btn btn-primary" disabled="@_gpo.Blocked" @onclick="AskApplyAsync">Применить</button>
     <button type="button" class="btn btn-secondary" @onclick="RefreshPreviewAsync">Обновить предпросмотр</button>
 </div>
 
@@ -248,11 +309,17 @@
     private IReadOnlyList<string> _ownSubnets = [];
     private IReadOnlyList<ContainerPortPreview> _containerPorts = [];
     private IReadOnlyList<string> _firewalldWarnings = [];
+    private IReadOnlyList<WindowsFirewallRuleSpec> _windowsRules = [];
+    private IReadOnlyList<WindowsProfilePreview> _profilesNow = [];
+    private IReadOnlyList<WindowsProfilePreview> _profilesAfter = [];
+    private WindowsGpoBlockInfo _gpo = WindowsGpoBlockInfo.None;
     private string? _nftText;
     private bool _mgmtEmpty;
     private string? _error;
     private string? _ok;
     private Guid? _editId;
+
+    private bool IsWindows => Host?.OsFamily == OsFamily.Windows;
 
     protected override async Task OnParametersSetAsync()
     {
@@ -265,27 +332,46 @@
         if (Host is null) return;
         _rules = (await Apply.ListRulesAsync(Host.Id)).ToList();
         _mgmtEmpty = await Apply.ManagementAddressesEmptyAsync();
+        _gpo = await Apply.GetWindowsGpoBlockAsync(Host.Id);
         await RefreshPreviewAsync();
     }
 
     private async Task RefreshPreviewAsync()
     {
         if (Host is null) return;
-        var (result, own, containers, nft, warnings) = await Apply.PreviewAsync(Host.Id);
-        _preview = result;
-        _ownSubnets = own;
-        _containerPorts = containers;
-        _nftText = nft;
-        _firewalldWarnings = warnings;
+        var preview = await Apply.PreviewAsync(Host.Id);
+        _preview = preview.Result;
+        _ownSubnets = preview.OwnSubnets;
+        _containerPorts = preview.ContainerPorts;
+        _nftText = preview.NftText;
+        _firewalldWarnings = preview.FirewalldWarnings;
+        _windowsRules = preview.WindowsRules;
+        _profilesNow = preview.ProfilesNow;
+        _profilesAfter = preview.ProfilesAfter;
+        _gpo = preview.GpoBlock;
     }
+
+    private string ModeHint() => IsWindows
+        ? "Агент включит файрвол Windows (вход/выход по умолчанию — разрешить, если он был выключен) и добавит запреты MK FW в группу MKFW. «Только наблюдение» вернёт прежнее состояние."
+        : "В режиме наблюдения агент не меняет файрвол. «Применять» — Linux с nftables (таблица inet mkfw).";
 
     private async Task AskModeAsync(HostMode mode)
     {
         if (Host is null || _confirm is null) return;
         if (mode == Host.Mode) return;
+        if (mode == HostMode.Enforce && _gpo.Blocked)
+        {
+            _error = _gpo.ReasonRu;
+            return;
+        }
+
         var msg = mode == HostMode.Enforce
-            ? "Включить применение правил на этом хосте? Агент создаст на хосте свою таблицу nftables mkfw. Запреты MK FW действуют всегда; разрешения не открывают порты, закрытые самим firewalld."
-            : "Правила MK FW будут сняты с хоста (таблица inet mkfw удалится), он вернётся к своим собственным правилам. Список правил в панели сохранится.";
+            ? (IsWindows
+                ? "Включить применение правил на этом хосте? Агент включит файрвол Windows (если был выключен) и добавит запреты MK FW в группу MKFW."
+                : "Включить применение правил на этом хосте? Агент создаст на хосте свою таблицу nftables mkfw. Запреты MK FW действуют всегда; разрешения не открывают порты, закрытые самим firewalld.")
+            : (IsWindows
+                ? "Правила MK FW будут сняты с хоста (группа MKFW), профили файрвола вернутся к сохранённому состоянию. Список правил в панели сохранится."
+                : "Правила MK FW будут сняты с хоста (таблица inet mkfw удалится), он вернётся к своим собственным правилам. Список правил в панели сохранится.");
         await _confirm.ShowAsync(msg, async () =>
         {
             try
@@ -426,8 +512,17 @@
     private async Task AskApplyAsync()
     {
         if (Host is null || _confirm is null) return;
+        if (_gpo.Blocked)
+        {
+            _error = _gpo.ReasonRu;
+            return;
+        }
+
+        var msg = IsWindows
+            ? "Применить правила на хосте? Агент запишет запреты в группу MKFW и при необходимости включит файрвол. При потере связи — откат."
+            : "Применить правила на хосте? Агент запишет таблицу nftables inet mkfw (вход и порты контейнеров до DNAT). При потере связи — откат к прежней таблице.";
         await _confirm.ShowAsync(
-            "Применить правила на хосте? Агент запишет таблицу nftables inet mkfw (вход и порты контейнеров до DNAT). При потере связи — откат к прежней таблице.",
+            msg,
             async () =>
             {
                 try
@@ -482,6 +577,22 @@
         "inbound-default" => "Входящие по умолчанию",
         _ => kind,
     };
+
+    private static string ProfileRu(string name) => name switch
+    {
+        "Domain" => "Домен",
+        "Private" => "Частный",
+        "Public" => "Общий",
+        _ => name,
+    };
+
+    private static string ProfileStateRu(WindowsProfilePreview p)
+    {
+        var on = p.Enabled ? "вкл" : "выкл";
+        var inn = string.Equals(p.DefaultInbound, "Block", StringComparison.OrdinalIgnoreCase) ? "вход запрещён" : "вход разрешён";
+        var outb = string.Equals(p.DefaultOutbound, "Block", StringComparison.OrdinalIgnoreCase) ? "выход запрещён" : "выход разрешён";
+        return $"{on}, {inn}, {outb}";
+    }
 
     private static string StatusRu(ApplyStatus s) => s switch
     {

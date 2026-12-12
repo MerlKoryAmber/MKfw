@@ -53,19 +53,25 @@ public sealed class Worker(
         // первый снимок до опроса — хэши в PollRequest не пустые после старта
         _monitoring.CollectStateNow();
 
-        // Linux: восстановить inet mkfw до первого опроса (переживает перезагрузку)
-        if (OperatingSystem.IsLinux())
+        // восстановить подтверждённый набор до первого опроса
+        try
         {
-            try
+            var store = new Apply.AppliedRulesStore(dataDir);
+            if (OperatingSystem.IsLinux())
             {
-                var store = new Apply.AppliedRulesStore(dataDir);
                 var applier = new Apply.NftApplier(new Apply.ProcessNftCmd(), store, logger: logger);
                 applier.RestoreConfirmedAtStartup();
             }
-            catch (Exception ex)
+            else if (OperatingSystem.IsWindows())
             {
-                logger.LogWarning(ex, "Восстановление inet mkfw при старте");
+                var applier = new Apply.WindowsFirewallApplier(
+                    new Apply.ComWindowsFirewall(), store, logger);
+                applier.EnsureAppliedAtStartup();
             }
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Восстановление правил MK FW при старте");
         }
 
         logger.LogInformation("Агент MK FW: сервер {Url}, данные {DataDir}", opts.ServerUrl, dataDir);
@@ -272,14 +278,21 @@ public sealed class Worker(
         PollResponse poll,
         CancellationToken ct)
     {
-        if (!OperatingSystem.IsLinux())
+        Apply.IHostApplier? applier = null;
+        var store = new Apply.AppliedRulesStore(dataDir);
+        if (OperatingSystem.IsLinux())
+        {
+            applier = new Apply.NftApplier(new Apply.ProcessNftCmd(), store, logger: logger);
+        }
+        else if (OperatingSystem.IsWindows())
+        {
+            applier = new Apply.WindowsFirewallApplier(new Apply.ComWindowsFirewall(), store, logger);
+        }
+
+        if (applier is null)
         {
             return;
         }
-
-        var store = new Apply.AppliedRulesStore(dataDir);
-        var applier = new Apply.NftApplier(
-            new Apply.ProcessNftCmd(), store, logger: logger);
 
         // незавершённая транзакция после рестарта агента / ребута
         var recovered = applier.RecoverIncompleteTransaction();
@@ -328,14 +341,14 @@ public sealed class Worker(
         }
 
         var outcome = await applier.ApplyAsync(
-                desired, poll.Mode, opts.ServerUrl, dataDir, CreateConfirmClient, ct: ct)
+                desired, poll.Mode, opts.ServerUrl, dataDir, CreateConfirmClient, ct)
             .ConfigureAwait(false);
         await PostApplyResultAsync(http, outcome, ct).ConfigureAwait(false);
     }
 
     private static async Task PostApplyResultAsync(
         HttpClient http,
-        Apply.NftApplier.ApplyOutcome outcome,
+        Apply.ApplyOutcome outcome,
         CancellationToken ct)
     {
         var body = new MkFw.Contracts.Apply.ApplyResultRequest

@@ -28,6 +28,7 @@ public static class SettingRegistry
 
     public const string ApplyManagementAddressesKey = "apply.management_addresses";
     public const string ApplyManagementPortsKey = "apply.management_ports";
+    public const string ApplyManagementPortsWindowsKey = "apply.management_ports_windows";
     public const string ApplyConfirmWindowSecondsKey = "apply.confirm_window_seconds";
 
     public const int AgentPollIntervalSecondsDefault = 300;
@@ -56,6 +57,7 @@ public static class SettingRegistry
 
     public const string ApplyManagementAddressesDefault = "";
     public const string ApplyManagementPortsDefault = "22,9090";
+    public const string ApplyManagementPortsWindowsDefault = "22,3389,5985,5986";
     public const int ApplyConfirmWindowSecondsDefault = 60;
 
     public static readonly SettingDefinition AgentPollIntervalSeconds = new()
@@ -405,10 +407,23 @@ public static class SettingRegistry
         GroupNameRu = "Применение",
         GroupOrder = 40,
         Order = 20,
-        DisplayNameRu = "Порты управления",
-        DescriptionRu = "Порты, которые остаются доступны с адресов управления при запрете входящих. Формат: 22,9090 или 8000-8100.",
+        DisplayNameRu = "Порты управления (Linux)",
+        DescriptionRu = "Порты, которые остаются доступны с адресов управления при запрете входящих на Linux. Формат: 22,9090 или 8000-8100.",
         ValueType = SettingValueType.String,
         DefaultValue = ApplyManagementPortsDefault,
+    };
+
+    public static readonly SettingDefinition ApplyManagementPortsWindows = new()
+    {
+        Key = ApplyManagementPortsWindowsKey,
+        GroupKey = "apply",
+        GroupNameRu = "Применение",
+        GroupOrder = 40,
+        Order = 25,
+        DisplayNameRu = "Порты управления (Windows)",
+        DescriptionRu = "Порты управления для Windows-хостов (SSH, RDP, WinRM). Формат: 22,3389,5985,5986.",
+        ValueType = SettingValueType.String,
+        DefaultValue = ApplyManagementPortsWindowsDefault,
     };
 
     public static readonly SettingDefinition ApplyConfirmWindowSeconds = new()
@@ -453,6 +468,7 @@ public static class SettingRegistry
             [NetStatsRetentionDays.Key] = NetStatsRetentionDays,
             [ApplyManagementAddresses.Key] = ApplyManagementAddresses,
             [ApplyManagementPorts.Key] = ApplyManagementPorts,
+            [ApplyManagementPortsWindows.Key] = ApplyManagementPortsWindows,
             [ApplyConfirmWindowSeconds.Key] = ApplyConfirmWindowSeconds,
         };
 

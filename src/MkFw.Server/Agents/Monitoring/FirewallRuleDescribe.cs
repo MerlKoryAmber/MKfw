@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using MkFw.Contracts.Agent;
 
@@ -16,6 +17,21 @@ public static partial class FirewallRuleDescribe
             || (!string.IsNullOrWhiteSpace(r.Extra) && r.Extra.Contains("rule ", StringComparison.Ordinal)))
         {
             return DescribeRich(r.Extra) + mk;
+        }
+
+        // nft: Name = table/chain, Extra часто JSON expr
+        if (LooksLikeNft(r))
+        {
+            return DescribeNft(r) + mk;
+        }
+
+        if (string.Equals(r.Group, "MKFW", StringComparison.Ordinal))
+        {
+            var actW = ActRuLower(r.Action);
+            var protoW = string.IsNullOrWhiteSpace(r.Protocol) ? "" : $" {r.Protocol}";
+            var portsW = string.IsNullOrWhiteSpace(r.LocalPorts) ? "" : $" {r.LocalPorts}";
+            var addrW = string.IsNullOrWhiteSpace(r.RemoteAddresses) ? "" : $" из {r.RemoteAddresses}";
+            return $"{r.Name}: {DirRu(r.Direction)}, {actW}{protoW}{portsW}{addrW}" + mk;
         }
 
         if (r.Name is not null && r.Name.StartsWith("zone:", StringComparison.Ordinal)
@@ -111,6 +127,94 @@ public static partial class FirewallRuleDescribe
         return string.Join(' ', parts);
     }
 
+    private static bool LooksLikeNft(FirewallRuleDto r)
+    {
+        if (string.Equals(r.ProfileOrZone, "mkfw", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (r.Name is not null && r.Name.Contains('/', StringComparison.Ordinal)
+            && (r.Extra?.Contains("\"payload\"", StringComparison.Ordinal) == true
+                || r.Extra?.Contains("\"match\"", StringComparison.Ordinal) == true
+                || r.Extra?.Contains("\"set\"", StringComparison.Ordinal) == true
+                || r.Extra?.StartsWith("mkfw:", StringComparison.OrdinalIgnoreCase) == true))
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    private static string DescribeNft(FirewallRuleDto r)
+    {
+        var act = ActRuLower(r.Action);
+        var chain = r.Name ?? "nft";
+        var proto = string.IsNullOrWhiteSpace(r.Protocol) ? null : r.Protocol;
+        var ports = NormalizeNftPorts(r.LocalPorts);
+        var addr = GuessNftSource(r.Extra);
+        var parts = new List<string> { $"nft {chain}: {DirRu(r.Direction)}, {act}" };
+        if (proto is not null) parts.Add(proto);
+        if (!string.IsNullOrWhiteSpace(ports)) parts.Add($"порты {ports}");
+        if (!string.IsNullOrWhiteSpace(addr)) parts.Add($"из {addr}");
+        return string.Join(' ', parts);
+    }
+
+    private static string? NormalizeNftPorts(string? ports)
+    {
+        if (string.IsNullOrWhiteSpace(ports))
+        {
+            return null;
+        }
+
+        var t = ports.Trim();
+        if (t.StartsWith('{'))
+        {
+            // на случай, если парсер агента ещё отдал сырой JSON
+            return FormatSetPorts(t) ?? t;
+        }
+
+        return t;
+    }
+
+    private static string? FormatSetPorts(string jsonish)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(jsonish);
+            var root = doc.RootElement;
+            if (root.TryGetProperty("set", out var set) && set.ValueKind == JsonValueKind.Array)
+            {
+                return string.Join(',', set.EnumerateArray().Select(e => e.GetRawText()));
+            }
+        }
+        catch (JsonException)
+        {
+            // ignore
+        }
+
+        return null;
+    }
+
+    private static string? GuessNftSource(string? extra)
+    {
+        if (string.IsNullOrWhiteSpace(extra))
+        {
+            return null;
+        }
+
+        // "prefix":{"addr":"10.0.0.0","len":24} или saddr
+        var m = MatchNftAddr().Match(extra);
+        if (m.Success)
+        {
+            var addr = m.Groups[1].Value;
+            var len = m.Groups[2].Success ? "/" + m.Groups[2].Value : "";
+            return addr + len;
+        }
+
+        return null;
+    }
+
     private static string ZoneSuffix(FirewallRuleDto r) =>
         string.IsNullOrWhiteSpace(r.ProfileOrZone) ? "" : $", зона {r.ProfileOrZone}";
 
@@ -139,4 +243,7 @@ public static partial class FirewallRuleDescribe
 
     [GeneratedRegex(@"address=""([^""]+)""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex MatchAddress();
+
+    [GeneratedRegex(@"""addr""\s*:\s*""([^""]+)""(?:[^}]*""len""\s*:\s*(\d+))?", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex MatchNftAddr();
 }

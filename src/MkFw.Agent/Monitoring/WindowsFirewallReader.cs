@@ -26,7 +26,18 @@ internal static class WindowsFirewallReader
         dynamic policy = Activator.CreateInstance(t)!;
         try
         {
-            detail["localPolicyModifyState"] = (int)policy.LocalPolicyModifyState;
+            var localPolicyModifyState = (int)policy.LocalPolicyModifyState;
+            detail["localPolicyModifyState"] = localPolicyModifyState;
+            var allowLocal = ProbeAllowLocalFirewallRules(logger);
+            detail["allowLocalFirewallRules"] = allowLocal;
+            var gpoBlocks = localPolicyModifyState != 0 || allowLocal == false;
+            detail["gpoBlocksLocalRules"] = gpoBlocks;
+            if (gpoBlocks)
+            {
+                detail["gpoBlockReasonRu"] =
+                    "Локальные правила файрвола запрещены групповой политикой домена";
+            }
+
             var profiles = new Dictionary<string, object>();
             foreach (var (name, bit) in new (string, int)[] { ("Domain", 1), ("Private", 2), ("Public", 4) })
             {
@@ -46,8 +57,13 @@ internal static class WindowsFirewallReader
                 {
                     string? id = null;
                     try { id = (string)rule.Name; } catch { /* */ }
+                    var grouping = SafeStr(() => (string)rule.Grouping);
                     var source = "Local";
-                    if (id is not null && gpoSources.TryGetValue(id, out var src))
+                    if (string.Equals(grouping, "MKFW", StringComparison.Ordinal))
+                    {
+                        source = "MkFw";
+                    }
+                    else if (id is not null && gpoSources.TryGetValue(id, out var src))
                     {
                         source = src;
                     }
@@ -55,7 +71,7 @@ internal static class WindowsFirewallReader
                     rules.Add(new FirewallRuleDto
                     {
                         Name = SafeStr(() => (string)rule.Name),
-                        Group = SafeStr(() => (string)rule.Grouping),
+                        Group = grouping,
                         Direction = DirectionName(SafeInt(() => (int)rule.Direction)),
                         Action = ActionName(SafeInt(() => (int)rule.Action)),
                         Enabled = SafeBool(() => (bool)rule.Enabled),
@@ -66,6 +82,7 @@ internal static class WindowsFirewallReader
                         RemoteAddresses = SafeStr(() => (string)rule.RemoteAddresses),
                         Application = SafeStr(() => (string)rule.ApplicationName),
                         Service = SafeStr(() => (string)rule.serviceName),
+                        Package = SafeStr(() => (string)rule.LocalAppPackageId),
                         ProfileOrZone = ProfilesName(SafeInt(() => (int)rule.Profiles)),
                         Source = source,
                         Extra = SafeStr(() => (string)rule.Description),
@@ -88,6 +105,48 @@ internal static class WindowsFirewallReader
             Rules = rules,
             DetailJson = JsonSerializer.Serialize(detail),
         });
+    }
+
+    /// <summary>null — не удалось прочитать; false — GPO запретил локальные правила.</summary>
+    [SupportedOSPlatform("windows")]
+    private static bool? ProbeAllowLocalFirewallRules(ILogger? logger)
+    {
+        try
+        {
+            using var searcher = new System.Management.ManagementObjectSearcher(
+                "root\\StandardCimv2",
+                "SELECT Name, AllowLocalFirewallRules FROM MSFT_NetFirewallProfile");
+            var anyFalse = false;
+            var any = false;
+            foreach (var o in searcher.Get())
+            {
+                using (o)
+                {
+                    any = true;
+                    var v = o["AllowLocalFirewallRules"];
+                    if (v is bool b)
+                    {
+                        if (!b) anyFalse = true;
+                    }
+                    else if (v is not null && bool.TryParse(v.ToString(), out var parsed) && !parsed)
+                    {
+                        anyFalse = true;
+                    }
+                }
+            }
+
+            if (!any)
+            {
+                return null;
+            }
+
+            return !anyFalse;
+        }
+        catch (Exception ex)
+        {
+            logger?.LogDebug(ex, "AllowLocalFirewallRules недоступен");
+            return null;
+        }
     }
 
     [SupportedOSPlatform("windows")]

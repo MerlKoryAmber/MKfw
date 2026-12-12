@@ -76,6 +76,9 @@ public sealed class FirewallRuleDto
 
     public string? Service { get; init; }
 
+    /// <summary>Package Family Name / LocalAppPackageId (UWP/Store); иначе null.</summary>
+    public string? Package { get; init; }
+
     /// <summary>Профиль Windows или зона Linux.</summary>
     public string? ProfileOrZone { get; init; }
 

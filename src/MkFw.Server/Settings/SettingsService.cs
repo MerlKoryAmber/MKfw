@@ -143,7 +143,8 @@ public sealed class SettingsService(MkFwDbContext db, IAuditService audit) : ISe
                         $"Настройка «{definition.DisplayNameRu}»: {cidrErr}");
                 }
 
-                if (definition.Key == SettingRegistry.ApplyManagementPortsKey)
+                if (definition.Key is SettingRegistry.ApplyManagementPortsKey
+                    or SettingRegistry.ApplyManagementPortsWindowsKey)
                 {
                     if (!PortList.TryParse(value, out var ports, out var portErr) || ports.Count == 0)
                     {
