@@ -22,8 +22,8 @@
 | Проект | Роль |
 |--------|------|
 | `src/MkFw.Contracts` | DTO протокола агента, модель правил, контракт anti-lockout |
-| `src/MkFw.Server` | ASP.NET Core 10: панель Blazor (:8443), REST агентов (:8444, mTLS), CA, EF Core + SQLite |
-| `src/MkFw.Agent` | Служба/демон: enroll, poll (интервал из ответа сервера), бэкенды (Windows COM, firewalld), установка firewalld, commit-confirmed, **вшитая защита доступа к серверу** (проверка перед каждым применением) |
+| `src/MkFw.Server` | ASP.NET Core 10: панель Blazor (:8443), REST агентов (:8444, mTLS), CA, EF Core + SQLite, приём статистики сети, мастер «политика из наблюдений» |
+| `src/MkFw.Agent` | Служба/демон: enroll, poll (интервал из ответа сервера), бэкенды (Windows COM, firewalld), установка firewalld, commit-confirmed, **вшитая защита доступа к серверу** (проверка перед каждым применением), статистика сети (conntrack / ETW → агрегация → пачки) |
 | `tests/*` | Юнит/интеграционные тесты; компилятор политик и anti-lockout — обязательно |
 | `scripts/install.sh` | Установка сервера на AlmaLinux 10 (systemd, без контейнеров) |
 
