@@ -20,6 +20,12 @@ public static class SettingRegistry
     public const string PanelForceDefaultPasswordChangeKey = "panel.force_default_password_change";
     public const string AuditRetentionDaysKey = "audit.retention_days";
 
+    public const string NetStatsEnabledKey = "netstats.enabled";
+    public const string NetStatsBatchIntervalMinutesKey = "netstats.batch_interval_minutes";
+    public const string NetStatsMaxPerBatchKey = "netstats.max_per_batch";
+    public const string NetStatsAgentBufferMbKey = "netstats.agent_buffer_mb";
+    public const string NetStatsRetentionDaysKey = "netstats.retention_days";
+
     public const int AgentPollIntervalSecondsDefault = 300;
     public const string AgentPublicAddressDefault = "";
     public const int AgentEnrollTokenTtlMinutesDefault = 60;
@@ -37,6 +43,12 @@ public static class SettingRegistry
     public const int PanelLoginLockoutMinutesDefault = 5;
     public const bool PanelForceDefaultPasswordChangeDefault = false;
     public const int AuditRetentionDaysDefault = 365;
+
+    public const bool NetStatsEnabledDefault = true;
+    public const int NetStatsBatchIntervalMinutesDefault = 15;
+    public const int NetStatsMaxPerBatchDefault = 5000;
+    public const int NetStatsAgentBufferMbDefault = 50;
+    public const int NetStatsRetentionDaysDefault = 30;
 
     public static readonly SettingDefinition AgentPollIntervalSeconds = new()
     {
@@ -288,6 +300,83 @@ public static class SettingRegistry
         DefaultValue = AuditRetentionDaysDefault.ToString(),
     };
 
+    public static readonly SettingDefinition NetStatsEnabled = new()
+    {
+        Key = NetStatsEnabledKey,
+        GroupKey = "netstats",
+        GroupNameRu = "Статистика сети",
+        GroupOrder = 30,
+        Order = 10,
+        DisplayNameRu = "Собирать и передавать статистику сети",
+        DescriptionRu = "Общий переключатель. На карточке хоста можно переопределить. Выключено — агент не собирает и не шлёт, буфер очищается.",
+        ValueType = SettingValueType.Boolean,
+        DefaultValue = "true",
+    };
+
+    public static readonly SettingDefinition NetStatsBatchIntervalMinutes = new()
+    {
+        Key = NetStatsBatchIntervalMinutesKey,
+        GroupKey = "netstats",
+        GroupNameRu = "Статистика сети",
+        GroupOrder = 30,
+        Order = 20,
+        DisplayNameRu = "Интервал отправки пачки",
+        DescriptionRu = "Как часто агент отправляет накопленные связи на сервер.",
+        ValueType = SettingValueType.Integer,
+        UnitRu = "мин",
+        Min = 1,
+        Max = 1440,
+        DefaultValue = NetStatsBatchIntervalMinutesDefault.ToString(),
+    };
+
+    public static readonly SettingDefinition NetStatsMaxPerBatch = new()
+    {
+        Key = NetStatsMaxPerBatchKey,
+        GroupKey = "netstats",
+        GroupNameRu = "Статистика сети",
+        GroupOrder = 30,
+        Order = 30,
+        DisplayNameRu = "Связей в одной пачке",
+        DescriptionRu = "Сколько связей агент передаёт за один запрос. Остаток уходит следующей пачкой.",
+        ValueType = SettingValueType.Integer,
+        UnitRu = "шт",
+        Min = 100,
+        Max = 50000,
+        DefaultValue = NetStatsMaxPerBatchDefault.ToString(),
+    };
+
+    public static readonly SettingDefinition NetStatsAgentBufferMb = new()
+    {
+        Key = NetStatsAgentBufferMbKey,
+        GroupKey = "netstats",
+        GroupNameRu = "Статистика сети",
+        GroupOrder = 30,
+        Order = 40,
+        DisplayNameRu = "Буфер на диске агента",
+        DescriptionRu = "Размер дискового буфера, если сервер недоступен. Старое вытесняется. Права как у ключа агента.",
+        ValueType = SettingValueType.Integer,
+        UnitRu = "МБ",
+        Min = 1,
+        Max = 1024,
+        DefaultValue = NetStatsAgentBufferMbDefault.ToString(),
+    };
+
+    public static readonly SettingDefinition NetStatsRetentionDays = new()
+    {
+        Key = NetStatsRetentionDaysKey,
+        GroupKey = "netstats",
+        GroupNameRu = "Статистика сети",
+        GroupOrder = 30,
+        Order = 50,
+        DisplayNameRu = "Хранить связи с последнего наблюдения",
+        DescriptionRu = "Связи старше срока (по последнему наблюдению) удаляются фоновой задачей раз в сутки.",
+        ValueType = SettingValueType.Integer,
+        UnitRu = "дн",
+        Min = 1,
+        Max = 365,
+        DefaultValue = NetStatsRetentionDaysDefault.ToString(),
+    };
+
     private static readonly IReadOnlyDictionary<string, SettingDefinition> ByKey =
         new Dictionary<string, SettingDefinition>(StringComparer.Ordinal)
         {
@@ -307,6 +396,11 @@ public static class SettingRegistry
             [PanelLoginLockoutMinutes.Key] = PanelLoginLockoutMinutes,
             [PanelForceDefaultPasswordChange.Key] = PanelForceDefaultPasswordChange,
             [AuditRetentionDays.Key] = AuditRetentionDays,
+            [NetStatsEnabled.Key] = NetStatsEnabled,
+            [NetStatsBatchIntervalMinutes.Key] = NetStatsBatchIntervalMinutes,
+            [NetStatsMaxPerBatch.Key] = NetStatsMaxPerBatch,
+            [NetStatsAgentBufferMb.Key] = NetStatsAgentBufferMb,
+            [NetStatsRetentionDays.Key] = NetStatsRetentionDays,
         };
 
     public static IReadOnlyList<SettingDefinition> All { get; } =

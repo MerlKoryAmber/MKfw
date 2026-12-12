@@ -1,8 +1,216 @@
 @page "/network-stats"
 @attribute [Authorize]
+@using System.Globalization
+@using MkFw.Server.Agents
+@using MkFw.Server.Agents.Monitoring
+@inject NetStatsService NetStats
+@inject HostAdminService Hosts
+@rendermode InteractiveServer
 
 <PageTitle>Статистика сети — MK FW</PageTitle>
 
 <div class="panel-card">
-    <p class="stub-note">Появится на этапе 2</p>
+    <h2>Состояние сбора</h2>
+    <div class="table-wrap">
+        <table class="data-table">
+            <thead>
+                <tr><th>Хост</th><th>Состояние</th></tr>
+            </thead>
+            <tbody>
+            @if (_statuses.Count == 0)
+            {
+                <tr><td colspan="2" class="muted">Хостов нет.</td></tr>
+            }
+            else
+            {
+                @foreach (var s in _statuses)
+                {
+                    <tr>
+                        <td><a href="/hosts/@s.HostId">@s.Hostname</a></td>
+                        <td>@s.StatusLabelRu</td>
+                    </tr>
+                }
+            }
+            </tbody>
+        </table>
+    </div>
 </div>
+
+<div class="panel-card">
+    <h2>Фильтры</h2>
+    <div class="filter-grid">
+        <div class="field">
+            <label for="ns-host">Хост</label>
+            <select id="ns-host" class="input" @bind="_hostId">
+                <option value="">Все</option>
+                @foreach (var h in _hosts)
+                {
+                    <option value="@h.Id.ToString("D")">@h.Hostname</option>
+                }
+            </select>
+        </div>
+        <div class="field">
+            <label for="ns-dir">Направление</label>
+            <select id="ns-dir" class="input" @bind="_direction">
+                <option value="">Все</option>
+                <option value="Inbound">Входящая</option>
+                <option value="Outbound">Исходящая</option>
+            </select>
+        </div>
+        <div class="field">
+            <label for="ns-proto">Протокол</label>
+            <select id="ns-proto" class="input" @bind="_protocol">
+                <option value="">Все</option>
+                <option value="TCP">TCP</option>
+                <option value="UDP">UDP</option>
+                <option value="ICMP">ICMP</option>
+            </select>
+        </div>
+        <div class="field">
+            <label for="ns-port">Локальный порт</label>
+            <input id="ns-port" class="input" @bind="_portText" />
+            <p class="field-hint">Пусто — любой.</p>
+        </div>
+        <div class="field">
+            <label for="ns-proc">Процесс</label>
+            <input id="ns-proc" class="input" @bind="_process" />
+            <p class="field-hint">Подстрока в имени процесса.</p>
+        </div>
+        <div class="field">
+            <label for="ns-from">Последнее с (МСК)</label>
+            <input id="ns-from" type="datetime-local" class="input" @bind="_fromLocal" />
+        </div>
+        <div class="field">
+            <label for="ns-to">Последнее по (МСК)</label>
+            <input id="ns-to" type="datetime-local" class="input" @bind="_toLocal" />
+        </div>
+    </div>
+    <div class="form-actions">
+        <button type="button" class="btn btn-primary" @onclick="() => SearchAsync(1)">Показать</button>
+    </div>
+</div>
+
+<div class="panel-card">
+    <div class="table-wrap">
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th><button type="button" class="btn btn-secondary btn-sm" @onclick="SortHostname">Хост</button></th>
+                    <th>Направление</th>
+                    <th>Протокол</th>
+                    <th>Лок. порт</th>
+                    <th>Удалённый адрес:порт</th>
+                    <th><button type="button" class="btn btn-secondary btn-sm" @onclick="SortProcess">Процесс</button></th>
+                    <th><button type="button" class="btn btn-secondary btn-sm" @onclick="SortCount">Соединений</button></th>
+                    <th><button type="button" class="btn btn-secondary btn-sm" @onclick="SortFirst">Первое</button></th>
+                    <th><button type="button" class="btn btn-secondary btn-sm" @onclick="SortLast">Последнее</button></th>
+                </tr>
+            </thead>
+            <tbody>
+            @if (_page is null)
+            {
+                <tr><td colspan="9" class="muted">Загрузка…</td></tr>
+            }
+            else if (_page.Items.Count == 0)
+            {
+                <tr><td colspan="9" class="muted">Связей нет.</td></tr>
+            }
+            else
+            {
+                @foreach (var c in _page.Items)
+                {
+                    <tr>
+                        <td><a href="/hosts/@c.HostId">@c.Hostname</a></td>
+                        <td>@(c.Direction == "Inbound" ? "Входящая" : "Исходящая")</td>
+                        <td>@c.Protocol</td>
+                        <td>@(c.LocalPort > 0 ? c.LocalPort.ToString() : "—")</td>
+                        <td>@(string.IsNullOrWhiteSpace(c.RemoteAddress) ? "—" : c.RemotePort > 0 ? $"{c.RemoteAddress}:{c.RemotePort}" : c.RemoteAddress)</td>
+                        <td>@(string.IsNullOrWhiteSpace(c.Process) ? "неизвестно" : c.Process)</td>
+                        <td>@c.ConnCount</td>
+                        <td>@FormatMsk(c.FirstSeenUtc)</td>
+                        <td>@FormatMsk(c.LastSeenUtc)</td>
+                    </tr>
+                }
+            }
+            </tbody>
+        </table>
+    </div>
+    @if (_page is not null && _page.Total > _page.PageSize)
+    {
+        <div class="form-actions" style="margin-top:12px;">
+            <button type="button" class="btn btn-secondary btn-sm" disabled="@(_page.Page <= 1)" @onclick="() => SearchAsync(_page.Page - 1)">Назад</button>
+            <span class="muted">Стр. @_page.Page / @Math.Max(1, (int)Math.Ceiling(_page.Total / (double)_page.PageSize))</span>
+            <button type="button" class="btn btn-secondary btn-sm" disabled="@(_page.Page * _page.PageSize >= _page.Total)" @onclick="() => SearchAsync(_page.Page + 1)">Вперёд</button>
+        </div>
+    }
+</div>
+
+@code {
+    private List<HostListItem> _hosts = [];
+    private List<HostNetStatsStatusRow> _statuses = [];
+    private NetConnectionsPage? _page;
+    private string _hostId = "";
+    private string _direction = "";
+    private string _protocol = "";
+    private string _portText = "";
+    private string _process = "";
+    private DateTime? _fromLocal;
+    private DateTime? _toLocal;
+    private string _sortBy = "lastseen";
+    private bool _sortDesc = true;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _hosts = (await Hosts.ListAsync()).Where(h => h.Status != HostConnectionStatus.Revoked).ToList();
+        _statuses = (await NetStats.ListHostStatusesAsync()).ToList();
+        await SearchAsync(1);
+    }
+
+    private Task SortHostname() => SortAsync("hostname");
+    private Task SortProcess() => SortAsync("process");
+    private Task SortCount() => SortAsync("conncount");
+    private Task SortFirst() => SortAsync("firstseen");
+    private Task SortLast() => SortAsync("lastseen");
+
+    private async Task SortAsync(string col)
+    {
+        if (_sortBy == col)
+        {
+            _sortDesc = !_sortDesc;
+        }
+        else
+        {
+            _sortBy = col;
+            _sortDesc = true;
+        }
+
+        await SearchAsync(1);
+    }
+
+    private async Task SearchAsync(int page)
+    {
+        Guid? hostId = Guid.TryParse(_hostId, out var g) ? g : null;
+        int? port = int.TryParse(_portText, out var p) ? p : null;
+        DateTimeOffset? from = _fromLocal is DateTime f ? MoscowToUtc(f) : null;
+        DateTimeOffset? to = _toLocal is DateTime t ? MoscowToUtc(t) : null;
+        _page = await NetStats.QueryAsync(new NetConnectionsQuery(
+            hostId, _direction, _protocol, port, _process, from, to, _sortBy, _sortDesc, page));
+        _statuses = (await NetStats.ListHostStatusesAsync()).ToList();
+    }
+
+    private static DateTimeOffset MoscowToUtc(DateTime local)
+    {
+        var unspecified = DateTime.SpecifyKind(local, DateTimeKind.Unspecified);
+        return TimeZoneInfo.ConvertTimeToUtc(unspecified, Msk);
+    }
+
+    private static string FormatMsk(DateTimeOffset utc)
+    {
+        var msk = TimeZoneInfo.ConvertTime(utc, Msk);
+        return msk.ToString("dd.MM.yyyy HH:mm", CultureInfo.GetCultureInfo("ru-RU")) + " МСК";
+    }
+
+    private static readonly TimeZoneInfo Msk =
+        TimeZoneInfo.FindSystemTimeZoneById(
+            OperatingSystem.IsWindows() ? "Russian Standard Time" : "Europe/Moscow");
+}

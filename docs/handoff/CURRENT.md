@@ -1,5 +1,44 @@
 # Handoff — MK FW
 
+## 12.12.2026 ~22:05 МСК — этап 2 раунд 3: РЕАЛИЗОВАНО НО НЕ ПРИНЯТО
+
+**Срез:** ветка `feature/stage2-monitor` (локально, **не коммит/не push**). Версия **0.4.0**. Отчёт: `docs/agent_reports/stage2/REPORT.md` (раздел «Раунд 3»). ТЗ: `TASK-cursor-stage2-round3.md`.
+
+**Кто:** Cursor (строитель). Правки Claude сохранены. Стенд/лаба **не трогались**.
+
+**Сделано:** Accept стороны + IPv6 ETW; процесс = полный путь; `_udpSeen` ≤50k; Linux точечный PID + loopback/self; пробуждение интервалов; RuleDiff поля; Host/IsAdmin/`@_`; тесты **99 + 1 skip**; `publish.ps1` → `dist/0.4.0/`.
+
+**Хвосты:** выкладка и живая сверка на лабе — Claude; win102 netstats override вернуть после; ETW Admin Skip локально.
+
+**Не делать:** коммит/push без команды; стенд/файрвол не трогать.
+
+## 12.12.2026 ~21:50 МСК — этап 2 (чтение): раунд 2 проверен Claude (архив)
+
+См. отчёт «Проверка раунда 2 — Claude» и хвосты до раунда 3 в `docs/agent_reports/stage2/REPORT.md`.
+
+## 12.12.2026 ~21:15 МСК — этап 2 раунд 2 (fixes): РЕАЛИЗОВАНО НО НЕ ПРИНЯТО
+
+**Срез:** ветка `feature/stage2-monitor`. Версия **0.4.0**. Коммит/push **нет**. Отчёт: `docs/agent_reports/stage2/REPORT.md` (раздел «Раунд 2»).
+
+**Кто:** Cursor (строитель) по `TASK-cursor-stage2-fixes.md`. Правки Claude (WMI source, firewalld target/policies, 0.4.0) сохранены.
+
+**Сделано**
+- Фоновый сбор state + хэш в poll; буфер netstats (2xx/4xx/5xx/искл.) + таймер пачки; ProcessRunner async.
+- ETW Connect/Accept, ключ связи без лишних портов, БД 0/""; conntrack NEW-only + модуль не грузить.
+- Сервер: batch upsert, LIKE `\`, RuleDiff «изменено», 413 лимиты, UI без сырых строк.
+- Тесты **93 passed / 1 skipped (ETW Admin)**; build 0/0; `publish.ps1` → `dist/0.4.0/`.
+
+**Хвосты**
+- ETW elevated + curl живьём — не гонялось (Access Denied).
+- Стенд/лаба не трогались. Верификация — Claude / человек.
+- graphify: `uv trampoline failed`.
+
+**Не делать:** стенд/лабу/файрвол не трогать; не коммитить/пушить без команды владельца.
+
+## 12.12.2026 ~20:45 МСК — этап 2 (monitor-only): РЕАЛИЗОВАНО НО НЕ ПРИНЯТО (архив среза раунда 1)
+
+См. отчёт раунда 1 в `docs/agent_reports/stage2/REPORT.md` выше раздела «Раунд 2».
+
 ## 12.12.2026 ~19:25 МСК — этап 1b (агенты + пакеты): ПРИНЯТО (влит в main eea632a)
 
 **Срез:** `main` = 1b. Версия **0.3.0**. Стенд: `mkfw-server` 0.3.0 (бэкап БД `mkfw.db.bak-0.2.0`). Отчёт: `docs/agent_reports/stage1b/REPORT.md`.

@@ -1,0 +1,166 @@
+using System.Text;
+using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using MkFw.Contracts.Agent;
+using MkFw.Server.Audit;
+using MkFw.Server.Data;
+using MkFw.Server.Data.Entities;
+
+namespace MkFw.Server.Agents.Monitoring;
+
+public sealed class HostStateService(MkFwDbContext db, IAuditService audit)
+{
+    public const int MaxBodyBytes = 4 * 1024 * 1024;
+
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        PropertyNameCaseInsensitive = true,
+        DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull,
+    };
+
+    public async Task AcceptAsync(Guid hostId, AgentStateRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        var host = await db.Hosts.FirstOrDefaultAsync(h => h.Id == hostId, cancellationToken)
+            .ConfigureAwait(false);
+        if (host is null || host.IsRevoked)
+        {
+            throw new AgentProtocolException("Хост отозван или не найден.")
+            {
+                StatusCode = StatusCodes.Status403Forbidden,
+            };
+        }
+
+        var backend = Truncate((request.Backend ?? string.Empty).Trim(), 64);
+        if (string.IsNullOrWhiteSpace(backend))
+        {
+            throw new AgentProtocolException("Не указан бэкенд файрвола.")
+            {
+                StatusCode = StatusCodes.Status400BadRequest,
+            };
+        }
+
+        var firewallJson = JsonSerializer.Serialize(request.Firewall ?? new FirewallPayload(), JsonOptions);
+        var portsSorted = (request.ListeningPorts ?? [])
+            .OrderBy(p => StableJsonHash.CanonicalJson(p), StringComparer.Ordinal)
+            .ToList();
+        var portsJson = JsonSerializer.Serialize(portsSorted, JsonOptions);
+
+        var rulesForHash = NormalizeFirewallForHash(request.Firewall);
+        var rulesHash = StableJsonHash.Sha256Hex(rulesForHash);
+        var portsHash = StableJsonHash.Sha256Hex(portsSorted);
+
+        var now = DateTimeOffset.UtcNow;
+        var existing = await db.HostStates.FirstOrDefaultAsync(s => s.HostId == hostId, cancellationToken)
+            .ConfigureAwait(false);
+
+        var previousRulesJson = existing?.RulesJson;
+        var previousHash = existing?.RulesHash;
+        var isFirst = existing is null;
+        var rulesChanged = previousHash is not null
+                           && !string.Equals(previousHash, rulesHash, StringComparison.OrdinalIgnoreCase);
+
+        if (existing is null)
+        {
+            db.HostStates.Add(new HostState
+            {
+                HostId = hostId,
+                Backend = backend,
+                RulesJson = firewallJson,
+                RulesHash = rulesHash,
+                PortsJson = portsJson,
+                PortsHash = portsHash,
+                CollectedAtUtc = request.CollectedAtUtc.ToUniversalTime(),
+                ReceivedAtUtc = now,
+            });
+        }
+        else
+        {
+            existing.Backend = backend;
+            existing.RulesJson = firewallJson;
+            existing.RulesHash = rulesHash;
+            existing.PortsJson = portsJson;
+            existing.PortsHash = portsHash;
+            existing.CollectedAtUtc = request.CollectedAtUtc.ToUniversalTime();
+            existing.ReceivedAtUtc = now;
+        }
+
+        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+
+        if (isFirst)
+        {
+            await audit.WriteAsync(
+                    "agent",
+                    AuditActions.HostRulesReceived,
+                    hostId.ToString("D"),
+                    after: $"бэкенд {backend}, правил {CountRules(request.Firewall)}",
+                    cancellationToken: cancellationToken)
+                .ConfigureAwait(false);
+        }
+        else if (rulesChanged)
+        {
+            var diff = RuleDiff.Compare(previousRulesJson, firewallJson);
+            if (diff.IsEmpty)
+            {
+                return;
+            }
+
+            var sb = new StringBuilder();
+            sb.Append($"добавлено {diff.Added}, удалено {diff.Removed}, изменено {diff.Changed}");
+            if (diff.DescriptionsRu.Count > 0)
+            {
+                sb.Append(": ").Append(string.Join("; ", diff.DescriptionsRu));
+            }
+
+            await audit.WriteAsync(
+                    "agent",
+                    AuditActions.HostRulesChanged,
+                    hostId.ToString("D"),
+                    after: Truncate(sb.ToString(), 4000),
+                    cancellationToken: cancellationToken)
+                .ConfigureAwait(false);
+        }
+    }
+
+    public async Task<(string? RulesHash, string? PortsHash)> GetHashesAsync(
+        Guid hostId,
+        CancellationToken cancellationToken)
+    {
+        var row = await db.HostStates.AsNoTracking()
+            .Where(s => s.HostId == hostId)
+            .Select(s => new { s.RulesHash, s.PortsHash })
+            .FirstOrDefaultAsync(cancellationToken)
+            .ConfigureAwait(false);
+        return row is null ? (null, null) : (row.RulesHash, row.PortsHash);
+    }
+
+    public async Task<HostState?> GetAsync(Guid hostId, CancellationToken cancellationToken = default) =>
+        await db.HostStates.AsNoTracking().FirstOrDefaultAsync(s => s.HostId == hostId, cancellationToken)
+            .ConfigureAwait(false);
+
+    private static object NormalizeFirewallForHash(FirewallPayload? firewall)
+    {
+        if (firewall is null)
+        {
+            return new { rules = Array.Empty<object>(), rawText = (string?)null, detailJson = (string?)null };
+        }
+
+        var rules = (firewall.Rules ?? [])
+            .OrderBy(r => StableJsonHash.CanonicalJson(r), StringComparer.Ordinal)
+            .ToList();
+
+        return new
+        {
+            rules,
+            rawText = firewall.RawText,
+            detailJson = firewall.DetailJson,
+        };
+    }
+
+    private static int CountRules(FirewallPayload? firewall) => firewall?.Rules?.Count ?? 0;
+
+    private static string Truncate(string value, int max) =>
+        value.Length <= max ? value : value[..max];
+}

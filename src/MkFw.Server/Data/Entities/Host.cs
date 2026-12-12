@@ -35,5 +35,17 @@ public sealed class Host
 
     public bool DuplicateSuspected { get; set; }
 
+    /// <summary>Переопределение сбора статистики сети: Как в настройках / Вкл / Выкл.</summary>
+    public NetStatsOverride NetStatsOverride { get; set; } = NetStatsOverride.Inherit;
+
+    public NetStatsCollectorStatus NetStatsStatus { get; set; } = NetStatsCollectorStatus.Unknown;
+
+    public string? NetStatsStatusReason { get; set; }
+
     public List<AgentCertificate> Certificates { get; set; } = [];
+
+    public HostState? State { get; set; }
+
+    public List<NetConnection> NetConnections { get; set; } = [];
 }
+

@@ -17,6 +17,10 @@ public sealed class MkFwDbContext(DbContextOptions<MkFwDbContext> options) : DbC
 
     public DbSet<EnrollToken> EnrollTokens => Set<EnrollToken>();
 
+    public DbSet<HostState> HostStates => Set<HostState>();
+
+    public DbSet<NetConnection> NetConnections => Set<NetConnection>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         var setting = modelBuilder.Entity<Setting>();
@@ -75,6 +79,56 @@ public sealed class MkFwDbContext(DbContextOptions<MkFwDbContext> options) : DbC
             .HasConversion(
                 v => v.HasValue ? v.Value.UtcTicks : (long?)null,
                 v => v.HasValue ? new DateTimeOffset(v.Value, TimeSpan.Zero) : null);
+        host.Property(x => x.NetStatsOverride).HasConversion<string>().HasMaxLength(32);
+        host.Property(x => x.NetStatsStatus).HasConversion<string>().HasMaxLength(32);
+        host.Property(x => x.NetStatsStatusReason).HasMaxLength(512);
+
+        var hostState = modelBuilder.Entity<HostState>();
+        hostState.ToTable("host_states");
+        hostState.HasKey(x => x.HostId);
+        hostState.Property(x => x.Backend).HasMaxLength(64).IsRequired();
+        hostState.Property(x => x.RulesJson).IsRequired();
+        hostState.Property(x => x.RulesHash).HasMaxLength(64).IsRequired();
+        hostState.Property(x => x.PortsJson).IsRequired();
+        hostState.Property(x => x.PortsHash).HasMaxLength(64).IsRequired();
+        hostState.Property(x => x.CollectedAtUtc)
+            .HasConversion(v => v.UtcTicks, v => new DateTimeOffset(v, TimeSpan.Zero));
+        hostState.Property(x => x.ReceivedAtUtc)
+            .HasConversion(v => v.UtcTicks, v => new DateTimeOffset(v, TimeSpan.Zero));
+        hostState.HasOne(x => x.Host)
+            .WithOne(x => x.State)
+            .HasForeignKey<HostState>(x => x.HostId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        var net = modelBuilder.Entity<NetConnection>();
+        net.ToTable("net_connections");
+        net.HasKey(x => x.Id);
+        net.Property(x => x.Direction).HasMaxLength(16).IsRequired();
+        net.Property(x => x.Protocol).HasMaxLength(16).IsRequired();
+        net.Property(x => x.RemoteAddress).HasMaxLength(64).IsRequired();
+        net.Property(x => x.Process).HasMaxLength(512).IsRequired();
+        net.Property(x => x.LocalPort).IsRequired();
+        net.Property(x => x.RemotePort).IsRequired();
+        net.Property(x => x.FirstSeenUtc)
+            .HasConversion(v => v.UtcTicks, v => new DateTimeOffset(v, TimeSpan.Zero));
+        net.Property(x => x.LastSeenUtc)
+            .HasConversion(v => v.UtcTicks, v => new DateTimeOffset(v, TimeSpan.Zero));
+        net.HasIndex(x => x.LastSeenUtc);
+        net.HasIndex(x => new
+            {
+                x.HostId,
+                x.Direction,
+                x.Protocol,
+                x.LocalPort,
+                x.RemoteAddress,
+                x.RemotePort,
+                x.Process,
+            })
+            .IsUnique();
+        net.HasOne(x => x.Host)
+            .WithMany(x => x.NetConnections)
+            .HasForeignKey(x => x.HostId)
+            .OnDelete(DeleteBehavior.Cascade);
 
         var cert = modelBuilder.Entity<AgentCertificate>();
         cert.ToTable("agent_certificates");

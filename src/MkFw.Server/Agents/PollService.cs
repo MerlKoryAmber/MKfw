@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using MkFw.Contracts.Agent;
+using MkFw.Server.Agents.Monitoring;
 using MkFw.Server.Audit;
 using MkFw.Server.Data;
 using MkFw.Server.Data.Entities;
@@ -14,7 +15,9 @@ public sealed class PollService(
     IAuditService audit,
     AgentCertificateIssuer issuer,
     AgentCertStatusCache certCache,
-    LastSeenStore lastSeen)
+    LastSeenStore lastSeen,
+    HostStateService hostState,
+    NetStatsService netStats)
 {
     public const string HostIdItemKey = "MkFw.HostId";
     public const string CertThumbprintItemKey = "MkFw.CertThumbprint";
@@ -117,12 +120,36 @@ public sealed class PollService(
         var renew = currentCert is not null
                     && currentCert.NotAfterUtc - now <= TimeSpan.FromDays(renewBeforeDays);
 
+        var (knownRules, knownPorts) = await hostState.GetHashesAsync(hostId, cancellationToken)
+            .ConfigureAwait(false);
+        var sendState = string.IsNullOrWhiteSpace(request.RulesHash)
+                        || string.IsNullOrWhiteSpace(request.PortsHash)
+                        || !string.Equals(request.RulesHash, knownRules, StringComparison.OrdinalIgnoreCase)
+                        || !string.Equals(request.PortsHash, knownPorts, StringComparison.OrdinalIgnoreCase);
+
+        var netEnabled = await netStats.IsEffectivelyEnabledAsync(host, cancellationToken)
+            .ConfigureAwait(false);
+        var batchInterval = await settings
+            .GetIntAsync(SettingRegistry.NetStatsBatchIntervalMinutesKey, cancellationToken)
+            .ConfigureAwait(false);
+        var maxPerBatch = await settings
+            .GetIntAsync(SettingRegistry.NetStatsMaxPerBatchKey, cancellationToken)
+            .ConfigureAwait(false);
+        var bufferMb = await settings
+            .GetIntAsync(SettingRegistry.NetStatsAgentBufferMbKey, cancellationToken)
+            .ConfigureAwait(false);
+
         return new PollResponse
         {
             PollIntervalSeconds = pollInterval,
             JitterPercent = jitter,
             RenewCertificate = renew,
             Mode = nameof(HostMode.MonitorOnly),
+            SendState = sendState,
+            NetStatsEnabled = netEnabled,
+            NetStatsBatchIntervalMinutes = batchInterval,
+            NetStatsMaxPerBatch = maxPerBatch,
+            NetStatsAgentBufferMb = bufferMb,
         };
     }
 

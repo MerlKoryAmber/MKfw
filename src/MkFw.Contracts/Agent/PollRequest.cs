@@ -12,4 +12,11 @@ public sealed class PollRequest
     public string? OsName { get; init; }
 
     public required string[] IpAddresses { get; init; }
+
+    /// <summary>SHA-256 hex последнего отправленного снимка правил; пусто — ещё не слали.</summary>
+    public string? RulesHash { get; init; }
+
+    /// <summary>SHA-256 hex последнего отправленного снимка портов.</summary>
+    public string? PortsHash { get; init; }
 }
+
