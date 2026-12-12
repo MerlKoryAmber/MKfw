@@ -1,0 +1,198 @@
+using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using MkFw.Contracts.Agent;
+using MkFw.Server.Audit;
+using MkFw.Server.Data;
+using MkFw.Server.Data.Entities;
+using MkFw.Server.Settings;
+
+namespace MkFw.Server.Agents;
+
+public sealed class PollService(
+    MkFwDbContext db,
+    ISettingsService settings,
+    IAuditService audit,
+    AgentCertificateIssuer issuer,
+    AgentCertStatusCache certCache,
+    LastSeenStore lastSeen)
+{
+    public const string HostIdItemKey = "MkFw.HostId";
+    public const string CertThumbprintItemKey = "MkFw.CertThumbprint";
+
+    public async Task<PollResponse> PollAsync(
+        Guid hostId,
+        string certThumbprint,
+        PollRequest request,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        AgentInputLimits.EnsurePoll(request);
+
+        var host = await db.Hosts
+            .Include(h => h.Certificates)
+            .FirstOrDefaultAsync(h => h.Id == hostId, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (host is null || host.IsRevoked)
+        {
+            throw new AgentProtocolException("Хост отозван или не найден.")
+            {
+                StatusCode = StatusCodes.Status403Forbidden,
+            };
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        lastSeen.Touch(hostId, now);
+
+        // После renew: опрос с новым сертификатом → отзываем остальные активные.
+        var thumb = NormalizeThumb(certThumbprint);
+        var superseded = new List<string>();
+        foreach (var other in host.Certificates.Where(c =>
+                     c.RevokedAtUtc is null
+                     && !string.Equals(NormalizeThumb(c.Thumbprint), thumb, StringComparison.Ordinal)))
+        {
+            other.RevokedAtUtc = now;
+            superseded.Add(other.Thumbprint);
+        }
+
+        var before = JsonSerializer.Serialize(new
+        {
+            host.Hostname,
+            host.OsVersion,
+            host.IpAddresses,
+            host.AgentVersion,
+        });
+
+        var hostname = (request.Hostname ?? string.Empty).Trim();
+        var osVersion = (request.OsVersion ?? string.Empty).Trim();
+        var osName = string.IsNullOrWhiteSpace(request.OsName) ? host.OsName : request.OsName.Trim();
+        var agentVersion = (request.AgentVersion ?? string.Empty).Trim();
+        var ips = IpAddressesJson.Serialize(request.IpAddresses);
+
+        var changed = !string.Equals(host.Hostname, hostname, StringComparison.Ordinal)
+                      || !string.Equals(host.OsName, osName, StringComparison.Ordinal)
+                      || !string.Equals(host.OsVersion, osVersion, StringComparison.Ordinal)
+                      || !string.Equals(host.AgentVersion, agentVersion, StringComparison.Ordinal)
+                      || !IpAddressesJson.EqualsJson(host.IpAddresses, ips);
+
+        if (changed)
+        {
+            host.Hostname = hostname;
+            host.OsName = osName;
+            host.OsVersion = osVersion;
+            host.AgentVersion = agentVersion;
+            host.IpAddresses = ips;
+            var after = JsonSerializer.Serialize(new
+            {
+                host.Hostname,
+                host.OsVersion,
+                host.IpAddresses,
+                host.AgentVersion,
+            });
+            await audit.WriteAsync(
+                    "agent",
+                    AuditActions.HostIdentityChange,
+                    host.Id.ToString("D"),
+                    before: before,
+                    after: after,
+                    cancellationToken: cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        foreach (var s in superseded)
+        {
+            certCache.Remove(s); // только после записи в БД
+        }
+
+        var pollInterval = await settings.GetIntAsync(SettingRegistry.AgentPollIntervalSecondsKey, cancellationToken)
+            .ConfigureAwait(false);
+        var jitter = await settings.GetIntAsync(SettingRegistry.AgentPollJitterPercentKey, cancellationToken)
+            .ConfigureAwait(false);
+        var renewBeforeDays = await settings.GetIntAsync(SettingRegistry.AgentCertRenewBeforeDaysKey, cancellationToken)
+            .ConfigureAwait(false);
+
+        var currentCert = host.Certificates.FirstOrDefault(c =>
+            string.Equals(NormalizeThumb(c.Thumbprint), thumb, StringComparison.Ordinal));
+        var renew = currentCert is not null
+                    && currentCert.NotAfterUtc - now <= TimeSpan.FromDays(renewBeforeDays);
+
+        return new PollResponse
+        {
+            PollIntervalSeconds = pollInterval,
+            JitterPercent = jitter,
+            RenewCertificate = renew,
+            Mode = nameof(HostMode.MonitorOnly),
+        };
+    }
+
+    public async Task<RenewResponse> RenewAsync(
+        Guid hostId,
+        string certThumbprint,
+        RenewRequest request,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        AgentInputLimits.EnsureCsr(request.CsrPem);
+
+        var host = await db.Hosts.Include(h => h.Certificates).FirstOrDefaultAsync(h => h.Id == hostId, cancellationToken)
+            .ConfigureAwait(false);
+        if (host is null || host.IsRevoked)
+        {
+            throw new AgentProtocolException("Хост отозван или не найден.")
+            {
+                StatusCode = StatusCodes.Status403Forbidden,
+            };
+        }
+
+        var lifetime = await settings.GetIntAsync(SettingRegistry.AgentCertLifetimeDaysKey, cancellationToken)
+            .ConfigureAwait(false);
+        var now = DateTimeOffset.UtcNow;
+
+        // Аудит 1b, M7: продление только в окне «за N дней до конца срока» — украденный сертификат
+        // нельзя продлевать бесконечно, а частые запросы не плодят сертификаты.
+        var renewBeforeDays = await settings.GetIntAsync(SettingRegistry.AgentCertRenewBeforeDaysKey, cancellationToken)
+            .ConfigureAwait(false);
+        var thumb = NormalizeThumb(certThumbprint);
+        var current = host.Certificates.FirstOrDefault(c =>
+            string.Equals(NormalizeThumb(c.Thumbprint), thumb, StringComparison.Ordinal));
+        if (current is null || current.NotAfterUtc - now > TimeSpan.FromDays(renewBeforeDays))
+        {
+            throw new AgentProtocolException("Продление ещё не требуется.")
+            {
+                StatusCode = StatusCodes.Status409Conflict,
+            };
+        }
+
+        var issued = issuer.IssueFromCsr(request.CsrPem, host.Id, lifetime);
+        db.AgentCertificates.Add(new AgentCertificate
+        {
+            Thumbprint = issued.Thumbprint,
+            HostId = host.Id,
+            SerialNumber = issued.SerialNumber,
+            NotBeforeUtc = issued.NotBeforeUtc,
+            NotAfterUtc = issued.NotAfterUtc,
+            IssuedAtUtc = now,
+            RevokedAtUtc = null,
+        });
+        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        certCache.Upsert(issued.Thumbprint, host.Id);
+
+        await audit.WriteAsync(
+                "agent",
+                AuditActions.AgentCertRenew,
+                host.Id.ToString("D"),
+                after: issued.Thumbprint,
+                cancellationToken: cancellationToken)
+            .ConfigureAwait(false);
+
+        return new RenewResponse
+        {
+            CertificatePem = issued.CertificatePem,
+            CaPem = issuer.GetCaPem(),
+        };
+    }
+
+    private static string NormalizeThumb(string thumbprint) =>
+        thumbprint.Replace(":", "", StringComparison.Ordinal).Trim().ToUpperInvariant();
+}

@@ -22,6 +22,7 @@ public class MkFwWebApplicationFactory : WebApplicationFactory<Program>
                 ["MkFw:PanelPort"] = "8443",
                 ["MkFw:AgentPort"] = "8444",
                 ["MkFw:DevPasswordlessLogin"] = DevPasswordless ? "true" : "false",
+                ["MkFw:TestOnlyAllowClientCertHeader"] = "true",
             });
         });
     }

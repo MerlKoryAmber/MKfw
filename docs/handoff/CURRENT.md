@@ -1,25 +1,30 @@
 # Handoff — MK FW
 
-## 12.12.2026 ~17:15 МСК — этап 1a: ПРИНЯТО (влит в main b62fe1e); этап 1b: В РАБОТЕ (Cursor)
+## 12.12.2026 ~17:25 МСК — этап 1b: РЕАЛИЗОВАНО НО НЕ ПРИНЯТО (Cursor, без commit/push)
 
-**Срез:** `main` = 1a; 1b — ветка `feature/stage1b-agents`. Версия **0.2.0**. SDK 10.0.405. Стенд: `mkfw-server` 0.2.0 (бэкап БД `/var/lib/mkfw/mkfw.db.bak-0.1.0`).
+**Срез:** ветка `feature/stage1b-agents` поверх `main` (1a). Версия **0.2.0**. SDK 10.0.405. Стенд **не трогался**.
 
-**Сделано (Cursor, этап 1a)** — детали `docs/agent_reports/stage1a/REPORT.md`
-- Учётки `User`, cookie-вход, роли Admin/ReadOnly, seed `admin`/`admin`.
-- Страницы: Настройки (из реестра), Пользователи, Журнал; `ConfirmDialog`; меню Журнал/Пользователи.
-- Аудит + очистка по сроку; миграция `AddUsersAndAudit`.
-- Тесты: **20** зелёных. `launchSettings` DataDir → `../../data` (не `./data` в `Data/`).
-- Ревью Claude: 6 исправлений (статика закрыта входом — страница входа без стилей; права по БД `ActorGuard`; штамп на каждом HTTP; `[Authorize]` по умолчанию; cookie Secure; единая версия). Тесты **23/23**. Выложено на стенд.
+**Сделано (Cursor, этап 1b)** — детали `docs/agent_reports/stage1b/REPORT.md`
+- Модель Host / AgentCertificate / EnrollToken; миграция `AddAgents`.
+- Настройки агентов в реестре; канал 8444: ca/install/download/enroll + mTLS poll/renew; кэш отпечатков; 503 concurrency.
+- Агент: MachineId, enroll/poll/renew, только CA trust; install/uninstall скрипты; publish кладёт агентов в `server-linux-x64/agents/`.
+- Панель: Хосты, Добавить хост, Токены, счётчики на главной; `ActorGuard` на мутациях.
+- Тесты: **33/33** (build 0/0). Локальный smoke Windows: enroll → Online → revoke → poll 403.
 
 **Хвосты**
-- Экраны пройдены в браузере (вкладки настроек, ошибки, журнал). Приёмка владельцем.
-- **На стенде включён вход без пароля** (указание владельца 12.12, до отдельной команды). Выключить: `install.sh --dev-passwordless off`. Не забыть перед боевым.
-- ТЗ 1b готово: `docs/cursor/TASK-cursor-stage1b-agents.md`.
-- Этап **1b**: enroll, mTLS RequireCertificate, ID хоста, токены (решения в docs 12.12).
-- Ключи DataProtection незашифрованы; SAN при первом старте; агент win-x64 — дальше.
+- Ревью/коммит/push — Claude / по команде владельца. Стенд не выкладывать до приёмки.
+- UI команд установки и отзыв из панели — глазами в браузере.
+- **На стенде вход без пароля** (до отдельной команды): `install.sh --dev-passwordless off` перед боевым.
 - graphify у Cursor: `uv trampoline failed`.
+- Ключи DataProtection незашифрованы; SAN при первом старте — дальше.
 
-**История:** этап 0 принят; план 1→1a/1b; ADR 0001–0004.
+**Кто что делает:** Cursor закончил код 1b; Claude — ревью 1b (не автор).
+
+**История:** этап 0 и 1a приняты; план 1→1a/1b; ADR 0001–0004.
+
+## 12.12.2026 ~17:15 МСК — этап 1a: ПРИНЯТО (архив среза; влит в main b62fe1e)
+
+**Срез:** `main` = 1a. Версия **0.2.0**. Отчёт: `docs/agent_reports/stage1a/REPORT.md`.
 
 ## 12.12.2026 ~16:25 МСК — этап 0: ПРИНЯТО (архив среза)
 
@@ -40,7 +45,7 @@
 
 | Агент | Задача | Ветка | Файлы |
 |-------|--------|-------|-------|
-| Cursor | Этап 1b — агенты (ТЗ `docs/cursor/TASK-cursor-stage1b-agents.md`) | `feature/stage1b-agents` | src/, tests/, scripts/*agent*, tools/publish.ps1 |
-| Claude | Ревью 1b, выкладка, агенты на стенды | `feature/stage1b-agents` | не автор |
+| Cursor | Этап 1b — код готов, отчёт | `feature/stage1b-agents` | (ожидает ревью) |
+| Claude | Ревью 1b, затем коммит по команде; выкладка — после приёмки | `feature/stage1b-agents` | не автор |
 
-**Старт следующего агента:** `tools\rehydrate.ps1` → этот файл → `docs/agent_reports/stage1a/REPORT.md` → ревью/коммит (не автор кода). Стенд не трогать, пока не принято.
+**Старт следующего агента:** `tools\rehydrate.ps1` → этот файл → `docs/agent_reports/stage1b/REPORT.md` → ревью/коммит (не автор кода). Стенд не трогать, пока не принято.

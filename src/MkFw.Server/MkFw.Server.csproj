@@ -5,6 +5,11 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="AgentInstall\install.sh" LogicalName="MkFw.Server.AgentInstall.install.sh" />
+    <EmbeddedResource Include="AgentInstall\install.ps1" LogicalName="MkFw.Server.AgentInstall.install.ps1" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\MkFw.Contracts\MkFw.Contracts.csproj" />
   </ItemGroup>
 

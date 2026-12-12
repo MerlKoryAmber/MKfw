@@ -1,8 +1,228 @@
 @page "/hosts"
-@attribute [Authorize]
+@page "/hosts/{HostId:guid}"
+@using System.Globalization
+@using MkFw.Server.Agents
+@using MkFw.Server.Auth
+@using MkFw.Server.Data.Entities
+@using MkFw.Server.Users
+@inject HostAdminService HostAdmin
+@inject AuthenticationStateProvider AuthState
+@inject NavigationManager Nav
+@rendermode InteractiveServer
 
 <PageTitle>Хосты — MK FW</PageTitle>
 
+@if (!string.IsNullOrEmpty(_error))
+{
+    <p class="form-error">@_error</p>
+}
+@if (!string.IsNullOrEmpty(_ok))
+{
+    <p class="form-ok">@_ok</p>
+}
+
 <div class="panel-card">
-    <p class="stub-note">Появится на этапе 1</p>
+    <div class="form-actions" style="justify-content:space-between;margin-bottom:12px;">
+        <h2 style="margin:0;">Список хостов</h2>
+        <div>
+            <a class="btn btn-secondary btn-sm" href="/tokens">Токены</a>
+            @if (_isAdmin)
+            {
+                <a class="btn btn-primary btn-sm" href="/hosts/add">Добавить хост</a>
+            }
+        </div>
+    </div>
+
+    <div class="table-wrap">
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th>Имя</th>
+                    <th>ОС</th>
+                    <th>IP</th>
+                    <th>Версия агента</th>
+                    <th>Режим</th>
+                    <th>Состояние</th>
+                    <th>Последний контакт</th>
+                    <th>Срок сертификата</th>
+                </tr>
+            </thead>
+            <tbody>
+            @if (_items.Count == 0)
+            {
+                <tr><td colspan="8" class="muted">Хостов пока нет. Добавьте через токен регистрации.</td></tr>
+            }
+            @foreach (var h in _items)
+            {
+                <tr class="@(HostId == h.Id ? "row-selected" : null)" @onclick="() => Open(h.Id)" style="cursor:pointer;">
+                    <td>@h.Hostname</td>
+                    <td>@OsLabel(h)</td>
+                    <td>@string.Join(", ", h.IpAddresses)</td>
+                    <td>@h.AgentVersion</td>
+                    <td>@ModeLabel(h.Mode)</td>
+                    <td>@StatusLabel(h)</td>
+                    <td>@FormatMsk(h.LastSeenAtUtc)</td>
+                    <td>@FormatMsk(h.CertNotAfterUtc)</td>
+                </tr>
+            }
+            </tbody>
+        </table>
+    </div>
 </div>
+
+@if (_selected is not null)
+{
+    <div class="panel-card">
+        <h2>Карточка — @_selected.Hostname</h2>
+        <div class="stat-grid">
+            <div class="stat-item"><span class="label">ID хоста</span><span class="value">@_selected.Id</span></div>
+            <div class="stat-item"><span class="label">ID машины</span><span class="value">@_selected.MachineId</span></div>
+            <div class="stat-item"><span class="label">ОС</span><span class="value">@OsLabel(_selected)</span></div>
+            <div class="stat-item"><span class="label">Режим</span><span class="value">@ModeLabel(_selected.Mode)</span></div>
+            <div class="stat-item"><span class="label">Состояние</span><span class="value">@StatusLabel(_selected)</span></div>
+            <div class="stat-item"><span class="label">Зарегистрирован</span><span class="value">@FormatMsk(_selected.EnrolledAtUtc)</span></div>
+        </div>
+        @if (_isAdmin)
+        {
+            <div class="form-actions" style="margin-top:16px;">
+                @if (_selected.Status != HostConnectionStatus.Revoked)
+                {
+                    <button type="button" class="btn btn-danger" @onclick="ConfirmRevoke">Отозвать</button>
+                }
+                else
+                {
+                    <button type="button" class="btn btn-danger" @onclick="ConfirmDelete">Удалить</button>
+                }
+            </div>
+        }
+    </div>
+}
+
+<ConfirmDialog @ref="_confirm" Completed="() => { }" />
+
+@code {
+    [Parameter] public Guid? HostId { get; set; }
+
+    private List<HostListItem> _items = [];
+    private HostListItem? _selected;
+    private bool _isAdmin;
+    private string? _error;
+    private string? _ok;
+    private ConfirmDialog? _confirm;
+    private string _actor = "";
+
+    protected override async Task OnInitializedAsync()
+    {
+        var state = await AuthState.GetAuthenticationStateAsync();
+        _actor = state.User.Identity?.Name ?? "";
+        _isAdmin = PanelClaims.GetRole(state.User) == UserRole.Admin;
+        await ReloadAsync();
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (HostId is Guid id)
+        {
+            _selected = _items.FirstOrDefault(x => x.Id == id) ?? await HostAdmin.GetAsync(id);
+        }
+    }
+
+    private async Task ReloadAsync()
+    {
+        _items = (await HostAdmin.ListAsync()).ToList();
+        if (HostId is Guid id)
+        {
+            _selected = _items.FirstOrDefault(x => x.Id == id);
+        }
+    }
+
+    private void Open(Guid id) => Nav.NavigateTo($"/hosts/{id}");
+
+    private Task ConfirmRevoke()
+    {
+        if (_selected is null || _confirm is null) return Task.CompletedTask;
+        var id = _selected.Id;
+        var name = _selected.Hostname;
+        return _confirm.ShowAsync(
+            $"Отозвать хост «{name}»? Связь агента оборвётся сразу.",
+            async () =>
+            {
+                try
+                {
+                    await HostAdmin.RevokeAsync(id, _actor, UserRole.Admin);
+                    _ok = $"Хост «{name}» отозван.";
+                    _error = null;
+                    await ReloadAsync();
+                    _selected = _items.FirstOrDefault(x => x.Id == id);
+                }
+                catch (Exception ex)
+                {
+                    _error = ex.Message;
+                    _ok = null;
+                }
+            },
+            title: "Отзыв хоста",
+            confirmText: "Отозвать");
+    }
+
+    private Task ConfirmDelete()
+    {
+        if (_selected is null || _confirm is null) return Task.CompletedTask;
+        var id = _selected.Id;
+        var name = _selected.Hostname;
+        return _confirm.ShowAsync(
+            $"Удалить отозванный хост «{name}» безвозвратно?",
+            async () =>
+            {
+                try
+                {
+                    await HostAdmin.DeleteAsync(id, _actor, UserRole.Admin);
+                    _ok = $"Хост «{name}» удалён.";
+                    _error = null;
+                    HostId = null;
+                    _selected = null;
+                    Nav.NavigateTo("/hosts");
+                    await ReloadAsync();
+                }
+                catch (Exception ex)
+                {
+                    _error = ex.Message;
+                    _ok = null;
+                }
+            },
+            title: "Удаление хоста",
+            confirmText: "Удалить");
+    }
+
+    private static string ModeLabel(HostMode mode) => mode switch
+    {
+        HostMode.MonitorOnly => "Только наблюдение",
+        _ => mode.ToString(),
+    };
+
+    private static string StatusLabel(HostListItem h) => h.Status switch
+    {
+        HostConnectionStatus.Online => h.DuplicateSuspected ? "На связи · возможен клон ВМ" : "На связи",
+        HostConnectionStatus.Offline => h.OfflineMinutes is int m
+            ? $"Нет связи {m} мин"
+            : "Нет связи",
+        HostConnectionStatus.Revoked => "Отозван",
+        _ => "—",
+    };
+
+    private static string OsLabel(HostListItem h) =>
+        string.IsNullOrWhiteSpace(h.OsName) || h.OsName is "Linux" or "Windows"
+            ? $"{(h.OsFamily == OsFamily.Windows ? "Windows" : "Linux")} {h.OsVersion}".Trim()
+            : $"{h.OsName} ({h.OsVersion})";
+
+    private static string FormatMsk(DateTimeOffset? utc)
+    {
+        if (utc is null) return "—";
+        var msk = TimeZoneInfo.ConvertTime(utc.Value, Msk);
+        return msk.ToString("dd.MM.yyyy HH:mm", CultureInfo.GetCultureInfo("ru-RU")) + " МСК";
+    }
+
+    private static readonly TimeZoneInfo Msk =
+        TimeZoneInfo.FindSystemTimeZoneById(
+            OperatingSystem.IsWindows() ? "Russian Standard Time" : "Europe/Moscow");
+}

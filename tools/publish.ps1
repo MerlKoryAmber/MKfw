@@ -1,7 +1,7 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-  Publish MK FW server (linux-x64) and agent (linux-x64, win-x64) into dist/<version>/…
+  Publish MK FW: сначала агенты (кладутся в server-linux-x64/agents/…), затем сервер.
 #>
 $ErrorActionPreference = "Stop"
 $repoRoot = Split-Path -Parent $PSScriptRoot
@@ -20,36 +20,86 @@ function Get-ProductVersion {
     return $version.Trim()
 }
 
+function Get-FileSha256Hex([string]$path) {
+    $hash = Get-FileHash -LiteralPath $path -Algorithm SHA256
+    return $hash.Hash.ToLowerInvariant()
+}
+
+function Publish-Agent {
+    param(
+        [string]$Rid,
+        [string]$OutDir,
+        [string]$BinaryName
+    )
+    if (Test-Path $OutDir) {
+        Remove-Item -LiteralPath $OutDir -Recurse -Force
+    }
+    New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
+
+    Write-Host "publish agent ($Rid) → $OutDir"
+    & $dotnet publish (Join-Path $repoRoot "src\MkFw.Agent\MkFw.Agent.csproj") `
+        -c Release `
+        -r $Rid `
+        --self-contained true `
+        -p:PublishSingleFile=true `
+        -p:IncludeNativeLibrariesForSelfExtract=true `
+        -o $OutDir
+    if ($LASTEXITCODE -ne 0) {
+        throw "publish agent failed: $Rid"
+    }
+
+    $published = Get-ChildItem -LiteralPath $OutDir -File | Where-Object {
+        $_.Name -match '^MkFw\.Agent(\.exe)?$'
+    } | Select-Object -First 1
+    if ($null -eq $published) {
+        throw "Не найден бинарник агента в $OutDir"
+    }
+
+    $target = Join-Path $OutDir $BinaryName
+    if ($published.FullName -ne $target) {
+        Move-Item -LiteralPath $published.FullName -Destination $target -Force
+    }
+
+    $sha = Get-FileSha256Hex $target
+    Set-Content -LiteralPath ($target + ".sha256") -Value "$sha  $BinaryName" -Encoding ASCII
+}
+
 $version = Get-ProductVersion
 $outRoot = Join-Path $repoRoot "dist\$version"
 Write-Host "Версия: $version"
 Write-Host "Выход:  $outRoot"
 
-$targets = @(
-    @{ Project = "src\MkFw.Server\MkFw.Server.csproj"; Rid = "linux-x64"; Folder = "server-linux-x64" },
-    @{ Project = "src\MkFw.Agent\MkFw.Agent.csproj"; Rid = "linux-x64"; Folder = "agent-linux-x64" },
-    @{ Project = "src\MkFw.Agent\MkFw.Agent.csproj"; Rid = "win-x64"; Folder = "agent-win-x64" }
-)
-
-foreach ($t in $targets) {
-    $outDir = Join-Path $outRoot $t.Folder
-    if (Test-Path $outDir) {
-        Remove-Item -LiteralPath $outDir -Recurse -Force
-    }
-    New-Item -ItemType Directory -Path $outDir -Force | Out-Null
-
-    Write-Host "publish $($t.Project) ($($t.Rid)) → $($t.Folder)"
-    & $dotnet publish (Join-Path $repoRoot $t.Project) `
-        -c Release `
-        -r $t.Rid `
-        --self-contained true `
-        -p:PublishSingleFile=true `
-        -p:IncludeNativeLibrariesForSelfExtract=true `
-        -o $outDir
-    if ($LASTEXITCODE -ne 0) {
-        throw "publish failed: $($t.Project) $($t.Rid)"
-    }
+if (Test-Path $outRoot) {
+    Remove-Item -LiteralPath $outRoot -Recurse -Force
 }
+New-Item -ItemType Directory -Path $outRoot -Force | Out-Null
+
+$agentLinuxDist = Join-Path $outRoot "agent-linux-x64"
+$agentWinDist = Join-Path $outRoot "agent-win-x64"
+Publish-Agent -Rid "linux-x64" -OutDir $agentLinuxDist -BinaryName "mkfw-agent"
+Publish-Agent -Rid "win-x64" -OutDir $agentWinDist -BinaryName "mkfw-agent.exe"
+
+$serverDir = Join-Path $outRoot "server-linux-x64"
+New-Item -ItemType Directory -Path $serverDir -Force | Out-Null
+Write-Host "publish server → server-linux-x64"
+& $dotnet publish (Join-Path $repoRoot "src\MkFw.Server\MkFw.Server.csproj") `
+    -c Release `
+    -r linux-x64 `
+    --self-contained true `
+    -p:PublishSingleFile=true `
+    -p:IncludeNativeLibrariesForSelfExtract=true `
+    -o $serverDir
+if ($LASTEXITCODE -ne 0) {
+    throw "publish server failed"
+}
+
+$agentsInServer = Join-Path $serverDir "agents"
+New-Item -ItemType Directory -Path (Join-Path $agentsInServer "linux-x64") -Force | Out-Null
+New-Item -ItemType Directory -Path (Join-Path $agentsInServer "win-x64") -Force | Out-Null
+Copy-Item -LiteralPath (Join-Path $agentLinuxDist "mkfw-agent") -Destination (Join-Path $agentsInServer "linux-x64\mkfw-agent") -Force
+Copy-Item -LiteralPath (Join-Path $agentLinuxDist "mkfw-agent.sha256") -Destination (Join-Path $agentsInServer "linux-x64\mkfw-agent.sha256") -Force
+Copy-Item -LiteralPath (Join-Path $agentWinDist "mkfw-agent.exe") -Destination (Join-Path $agentsInServer "win-x64\mkfw-agent.exe") -Force
+Copy-Item -LiteralPath (Join-Path $agentWinDist "mkfw-agent.exe.sha256") -Destination (Join-Path $agentsInServer "win-x64\mkfw-agent.exe.sha256") -Force
 
 Write-Host "Готово:"
 Get-ChildItem -LiteralPath $outRoot -Directory | ForEach-Object {

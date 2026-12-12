@@ -1,0 +1,133 @@
+@page "/tokens"
+@using System.Globalization
+@using MkFw.Server.Agents
+@using MkFw.Server.Auth
+@using MkFw.Server.Data.Entities
+@using MkFw.Server.Users
+@inject EnrollTokenService TokenService
+@inject AuthenticationStateProvider AuthState
+@rendermode InteractiveServer
+
+<PageTitle>Токены — MK FW</PageTitle>
+
+@if (!string.IsNullOrEmpty(_error))
+{
+    <p class="form-error">@_error</p>
+}
+@if (!string.IsNullOrEmpty(_ok))
+{
+    <p class="form-ok">@_ok</p>
+}
+
+<div class="panel-card">
+    <div class="form-actions" style="justify-content:space-between;margin-bottom:12px;">
+        <h2 style="margin:0;">Действующие токены</h2>
+        <div>
+            @if (_isAdmin)
+            {
+                <a class="btn btn-primary btn-sm" href="/hosts/add">Добавить хост</a>
+            }
+            <a class="btn btn-secondary btn-sm" href="/hosts">Хосты</a>
+        </div>
+    </div>
+
+    <div class="table-wrap">
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th>Тип</th>
+                    <th>Название</th>
+                    <th>Использовано / лимит</th>
+                    <th>Действует до</th>
+                    <th>Кем создан</th>
+                    <th></th>
+                </tr>
+            </thead>
+            <tbody>
+            @if (_items.Count == 0)
+            {
+                <tr><td colspan="6" class="muted">Нет действующих токенов.</td></tr>
+            }
+            @foreach (var t in _items)
+            {
+                <tr>
+                    <td>@KindLabel(t.Kind)</td>
+                    <td>@t.Name</td>
+                    <td>@t.UsedCount / @t.MaxUses</td>
+                    <td>@FormatMsk(t.ExpiresAtUtc)</td>
+                    <td>@t.CreatedBy</td>
+                    <td class="table-actions">
+                        @if (_isAdmin)
+                        {
+                            <button type="button" class="btn btn-danger btn-sm" @onclick="() => ConfirmRevoke(t)">Отозвать</button>
+                        }
+                    </td>
+                </tr>
+            }
+            </tbody>
+        </table>
+    </div>
+</div>
+
+<ConfirmDialog @ref="_confirm" Completed="() => { }" />
+
+@code {
+    private List<EnrollToken> _items = [];
+    private bool _isAdmin;
+    private string _actor = "";
+    private string? _error;
+    private string? _ok;
+    private ConfirmDialog? _confirm;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var state = await AuthState.GetAuthenticationStateAsync();
+        _actor = state.User.Identity?.Name ?? "";
+        _isAdmin = PanelClaims.GetRole(state.User) == UserRole.Admin;
+        await ReloadAsync();
+    }
+
+    private async Task ReloadAsync() =>
+        _items = (await TokenService.ListActiveAsync()).ToList();
+
+    private Task ConfirmRevoke(EnrollToken t)
+    {
+        if (_confirm is null) return Task.CompletedTask;
+        return _confirm.ShowAsync(
+            $"Отозвать токен «{t.Name}»? Новые регистрации по нему станут невозможны.",
+            async () =>
+            {
+                try
+                {
+                    await TokenService.RevokeAsync(t.Id, _actor, UserRole.Admin);
+                    _ok = $"Токен «{t.Name}» отозван.";
+                    _error = null;
+                    await ReloadAsync();
+                }
+                catch (Exception ex)
+                {
+                    _error = ex.Message;
+                    _ok = null;
+                }
+            },
+            title: "Отзыв токена",
+            confirmText: "Отозвать");
+    }
+
+    private static string KindLabel(EnrollTokenKind kind) => kind switch
+    {
+        EnrollTokenKind.Single => "Разовый",
+        EnrollTokenKind.Group => "Групповой",
+        _ => kind.ToString(),
+    };
+
+    private static string FormatMsk(DateTimeOffset utc)
+    {
+        var msk = TimeZoneInfo.ConvertTime(utc, Msk);
+        return msk.ToString("dd.MM.yyyy HH:mm", CultureInfo.GetCultureInfo("ru-RU")) + " МСК";
+    }
+
+    private static readonly TimeZoneInfo Msk =
+        TimeZoneInfo.FindSystemTimeZoneById(
+            OperatingSystem.IsWindows() ? "Russian Standard Time" : "Europe/Moscow");
+}

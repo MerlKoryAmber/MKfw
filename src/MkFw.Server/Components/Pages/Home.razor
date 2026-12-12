@@ -1,10 +1,12 @@
 ﻿@page "/"
-@attribute [Authorize]
+@using System.Diagnostics
 @using System.Reflection
-
 @using Microsoft.Extensions.Options
+@using MkFw.Server.Agents
 @using MkFw.Server.Configuration
 @inject IOptions<MkFwOptions> Options
+@inject HostAdminService HostAdmin
+@rendermode InteractiveServer
 
 <PageTitle>Главная — MK FW</PageTitle>
 
@@ -29,14 +31,32 @@
             <span class="label">Порт агентов</span>
             <span class="value">@_options.AgentPort</span>
         </div>
+        <div class="stat-item">
+            <span class="label">Хосты на связи</span>
+            <span class="value">@_stats.Online</span>
+        </div>
+        <div class="stat-item">
+            <span class="label">Нет связи</span>
+            <span class="value">@_stats.Offline</span>
+        </div>
+        <div class="stat-item">
+            <span class="label">Отозваны</span>
+            <span class="value">@_stats.Revoked</span>
+        </div>
+        <div class="stat-item">
+            <span class="label">Память сервера</span>
+            <span class="value">@_workingSetMb МБ</span>
+        </div>
     </div>
 </div>
 
 @code {
     private MkFwOptions _options = new();
     private string _version = "0.0.0";
+    private HostDashboardStats _stats = new(0, 0, 0);
+    private long _workingSetMb;
 
-    protected override void OnInitialized()
+    protected override async Task OnInitializedAsync()
     {
         _options = Options.Value;
         _version = Assembly.GetExecutingAssembly()
@@ -44,5 +64,7 @@
             .InformationalVersion
             ?.Split('+')[0]
             ?? "0.0.0";
+        _stats = await HostAdmin.GetDashboardStatsAsync();
+        _workingSetMb = Process.GetCurrentProcess().WorkingSet64 / (1024 * 1024);
     }
 }

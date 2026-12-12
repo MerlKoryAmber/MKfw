@@ -3,6 +3,17 @@ namespace MkFw.Server.Settings;
 public static class SettingRegistry
 {
     public const string AgentPollIntervalSecondsKey = "agent.poll_interval_seconds";
+    public const string AgentPublicAddressKey = "agent.public_address";
+    public const string AgentEnrollTokenTtlMinutesKey = "agent.enroll_token_ttl_minutes";
+    public const string AgentEnrollGroupTokenMaxDaysKey = "agent.enroll_group_token_max_days";
+    public const string AgentEnrollRatePerMinuteKey = "agent.enroll_rate_per_minute";
+    public const string AgentCertLifetimeDaysKey = "agent.cert_lifetime_days";
+    public const string AgentCertRenewBeforeDaysKey = "agent.cert_renew_before_days";
+    public const string AgentPollJitterPercentKey = "agent.poll_jitter_percent";
+    public const string AgentOfflineAfterMissedPollsKey = "agent.offline_after_missed_polls";
+    public const string AgentLastSeenFlushSecondsKey = "agent.lastseen_flush_seconds";
+    public const string AgentMaxConcurrentRequestsKey = "agent.max_concurrent_requests";
+
     public const string PanelSessionIdleMinutesKey = "panel.session_idle_minutes";
     public const string PanelLoginMaxFailedKey = "panel.login_max_failed";
     public const string PanelLoginLockoutMinutesKey = "panel.login_lockout_minutes";
@@ -10,6 +21,17 @@ public static class SettingRegistry
     public const string AuditRetentionDaysKey = "audit.retention_days";
 
     public const int AgentPollIntervalSecondsDefault = 300;
+    public const string AgentPublicAddressDefault = "";
+    public const int AgentEnrollTokenTtlMinutesDefault = 60;
+    public const int AgentEnrollGroupTokenMaxDaysDefault = 7;
+    public const int AgentEnrollRatePerMinuteDefault = 30;
+    public const int AgentCertLifetimeDaysDefault = 30;
+    public const int AgentCertRenewBeforeDaysDefault = 7;
+    public const int AgentPollJitterPercentDefault = 10;
+    public const int AgentOfflineAfterMissedPollsDefault = 3;
+    public const int AgentLastSeenFlushSecondsDefault = 60;
+    public const int AgentMaxConcurrentRequestsDefault = 2000;
+
     public const int PanelSessionIdleMinutesDefault = 30;
     public const int PanelLoginMaxFailedDefault = 5;
     public const int PanelLoginLockoutMinutesDefault = 5;
@@ -30,6 +52,163 @@ public static class SettingRegistry
         Min = 30,
         Max = 86400,
         DefaultValue = AgentPollIntervalSecondsDefault.ToString(),
+    };
+
+    public static readonly SettingDefinition AgentPublicAddress = new()
+    {
+        Key = AgentPublicAddressKey,
+        GroupKey = "agents",
+        GroupNameRu = "Агенты",
+        GroupOrder = 20,
+        Order = 20,
+        DisplayNameRu = "Адрес сервера для агентов (хост:порт)",
+        DescriptionRu = "Адрес, который попадает в команды установки. Пусто — берётся адрес из текущего запроса к панели и порт канала агентов.",
+        ValueType = SettingValueType.String,
+        DefaultValue = AgentPublicAddressDefault,
+    };
+
+    public static readonly SettingDefinition AgentEnrollTokenTtlMinutes = new()
+    {
+        Key = AgentEnrollTokenTtlMinutesKey,
+        GroupKey = "agents",
+        GroupNameRu = "Агенты",
+        GroupOrder = 20,
+        Order = 30,
+        DisplayNameRu = "Срок разового токена",
+        DescriptionRu = "Через сколько минут разовый токен регистрации перестаёт действовать, если не использован.",
+        ValueType = SettingValueType.Integer,
+        UnitRu = "мин",
+        Min = 5,
+        Max = 10080,
+        DefaultValue = AgentEnrollTokenTtlMinutesDefault.ToString(),
+    };
+
+    public static readonly SettingDefinition AgentEnrollGroupTokenMaxDays = new()
+    {
+        Key = AgentEnrollGroupTokenMaxDaysKey,
+        GroupKey = "agents",
+        GroupNameRu = "Агенты",
+        GroupOrder = 20,
+        Order = 40,
+        DisplayNameRu = "Наибольший срок группового токена",
+        DescriptionRu = "Верхняя граница срока действия группового токена при создании в панели.",
+        ValueType = SettingValueType.Integer,
+        UnitRu = "дн",
+        Min = 1,
+        Max = 90,
+        DefaultValue = AgentEnrollGroupTokenMaxDaysDefault.ToString(),
+    };
+
+    public static readonly SettingDefinition AgentEnrollRatePerMinute = new()
+    {
+        Key = AgentEnrollRatePerMinuteKey,
+        GroupKey = "agents",
+        GroupNameRu = "Агенты",
+        GroupOrder = 20,
+        Order = 50,
+        DisplayNameRu = "Регистраций в минуту с одного адреса",
+        DescriptionRu = "Ограничение частоты POST /api/agent/enroll с одного IP. Сверх лимита — отказ.",
+        ValueType = SettingValueType.Integer,
+        UnitRu = "шт",
+        Min = 1,
+        Max = 600,
+        DefaultValue = AgentEnrollRatePerMinuteDefault.ToString(),
+    };
+
+    public static readonly SettingDefinition AgentCertLifetimeDays = new()
+    {
+        Key = AgentCertLifetimeDaysKey,
+        GroupKey = "agents",
+        GroupNameRu = "Агенты",
+        GroupOrder = 20,
+        Order = 60,
+        DisplayNameRu = "Срок сертификата агента",
+        DescriptionRu = "На сколько дней выпускается клиентский сертификат агента при регистрации и обновлении.",
+        ValueType = SettingValueType.Integer,
+        UnitRu = "дн",
+        Min = 7,
+        Max = 365,
+        DefaultValue = AgentCertLifetimeDaysDefault.ToString(),
+    };
+
+    public static readonly SettingDefinition AgentCertRenewBeforeDays = new()
+    {
+        Key = AgentCertRenewBeforeDaysKey,
+        GroupKey = "agents",
+        GroupNameRu = "Агенты",
+        GroupOrder = 20,
+        Order = 70,
+        DisplayNameRu = "Обновлять сертификат за",
+        DescriptionRu = "За сколько дней до окончания срока агенту сообщается renewCertificate. Должно быть меньше срока сертификата.",
+        ValueType = SettingValueType.Integer,
+        UnitRu = "дн",
+        Min = 1,
+        Max = 60,
+        DefaultValue = AgentCertRenewBeforeDaysDefault.ToString(),
+    };
+
+    public static readonly SettingDefinition AgentPollJitterPercent = new()
+    {
+        Key = AgentPollJitterPercentKey,
+        GroupKey = "agents",
+        GroupNameRu = "Агенты",
+        GroupOrder = 20,
+        Order = 80,
+        DisplayNameRu = "Случайный разброс опроса",
+        DescriptionRu = "Процент случайного отклонения от интервала опроса, чтобы запросы не сходились в одну секунду.",
+        ValueType = SettingValueType.Integer,
+        UnitRu = "%",
+        Min = 0,
+        Max = 50,
+        DefaultValue = AgentPollJitterPercentDefault.ToString(),
+    };
+
+    public static readonly SettingDefinition AgentOfflineAfterMissedPolls = new()
+    {
+        Key = AgentOfflineAfterMissedPollsKey,
+        GroupKey = "agents",
+        GroupNameRu = "Агенты",
+        GroupOrder = 20,
+        Order = 90,
+        DisplayNameRu = "«Нет связи» после пропущенных опросов",
+        DescriptionRu = "Сколько интервалов опроса подряд без контакта считать хост «Нет связи».",
+        ValueType = SettingValueType.Integer,
+        UnitRu = "шт",
+        Min = 2,
+        Max = 20,
+        DefaultValue = AgentOfflineAfterMissedPollsDefault.ToString(),
+    };
+
+    public static readonly SettingDefinition AgentLastSeenFlushSeconds = new()
+    {
+        Key = AgentLastSeenFlushSecondsKey,
+        GroupKey = "agents",
+        GroupNameRu = "Агенты",
+        GroupOrder = 20,
+        Order = 100,
+        DisplayNameRu = "Запись отметок «на связи» в БД",
+        DescriptionRu = "Как часто пачкой сбрасывать LastSeen из памяти в базу. Меньше — свежее в панели, выше нагрузка на SQLite.",
+        ValueType = SettingValueType.Integer,
+        UnitRu = "с",
+        Min = 10,
+        Max = 600,
+        DefaultValue = AgentLastSeenFlushSecondsDefault.ToString(),
+    };
+
+    public static readonly SettingDefinition AgentMaxConcurrentRequests = new()
+    {
+        Key = AgentMaxConcurrentRequestsKey,
+        GroupKey = "agents",
+        GroupNameRu = "Агенты",
+        GroupOrder = 20,
+        Order = 110,
+        DisplayNameRu = "Одновременных запросов агентов",
+        DescriptionRu = "Лимит параллельных запросов к /api/agent/*. Сверх лимита — HTTP 503 и Retry-After.",
+        ValueType = SettingValueType.Integer,
+        UnitRu = "шт",
+        Min = 50,
+        Max = 20000,
+        DefaultValue = AgentMaxConcurrentRequestsDefault.ToString(),
     };
 
     public static readonly SettingDefinition PanelSessionIdleMinutes = new()
@@ -113,6 +292,16 @@ public static class SettingRegistry
         new Dictionary<string, SettingDefinition>(StringComparer.Ordinal)
         {
             [AgentPollIntervalSeconds.Key] = AgentPollIntervalSeconds,
+            [AgentPublicAddress.Key] = AgentPublicAddress,
+            [AgentEnrollTokenTtlMinutes.Key] = AgentEnrollTokenTtlMinutes,
+            [AgentEnrollGroupTokenMaxDays.Key] = AgentEnrollGroupTokenMaxDays,
+            [AgentEnrollRatePerMinute.Key] = AgentEnrollRatePerMinute,
+            [AgentCertLifetimeDays.Key] = AgentCertLifetimeDays,
+            [AgentCertRenewBeforeDays.Key] = AgentCertRenewBeforeDays,
+            [AgentPollJitterPercent.Key] = AgentPollJitterPercent,
+            [AgentOfflineAfterMissedPolls.Key] = AgentOfflineAfterMissedPolls,
+            [AgentLastSeenFlushSeconds.Key] = AgentLastSeenFlushSeconds,
+            [AgentMaxConcurrentRequests.Key] = AgentMaxConcurrentRequests,
             [PanelSessionIdleMinutes.Key] = PanelSessionIdleMinutes,
             [PanelLoginMaxFailed.Key] = PanelLoginMaxFailed,
             [PanelLoginLockoutMinutes.Key] = PanelLoginLockoutMinutes,
