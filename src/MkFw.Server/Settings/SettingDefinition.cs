@@ -1,0 +1,20 @@
+namespace MkFw.Server.Settings;
+
+public sealed class SettingDefinition
+{
+    public required string Key { get; init; }
+
+    public required string DisplayNameRu { get; init; }
+
+    public required string DescriptionRu { get; init; }
+
+    public required SettingValueType ValueType { get; init; }
+
+    public string? UnitRu { get; init; }
+
+    public double? Min { get; init; }
+
+    public double? Max { get; init; }
+
+    public required string DefaultValue { get; init; }
+}

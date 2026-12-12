@@ -1,0 +1,24 @@
+﻿@page "/Error"
+@using System.Diagnostics
+
+<PageTitle>Ошибка — MK FW</PageTitle>
+
+<div class="panel-card">
+    <h2>Произошла ошибка</h2>
+    <p class="muted">Обновите страницу. Если ошибка повторяется — проверьте журнал службы.</p>
+    @if (ShowRequestId)
+    {
+        <p class="field-hint">Идентификатор запроса: <code>@RequestId</code></p>
+    }
+</div>
+
+@code {
+    [CascadingParameter]
+    private HttpContext? HttpContext { get; set; }
+
+    private string? RequestId { get; set; }
+    private bool ShowRequestId => !string.IsNullOrEmpty(RequestId);
+
+    protected override void OnInitialized() =>
+        RequestId = Activity.Current?.Id ?? HttpContext?.TraceIdentifier;
+}

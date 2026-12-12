@@ -1,0 +1,46 @@
+﻿@page "/"
+@using System.Reflection
+@using Microsoft.Extensions.Options
+@using MkFw.Server.Configuration
+@inject IOptions<MkFwOptions> Options
+
+<PageTitle>Главная — MK FW</PageTitle>
+
+<div class="panel-card">
+    <h2>Сервер управления</h2>
+    <p class="muted">Централизованное управление файрволами Windows и Linux.</p>
+
+    <div class="stat-grid">
+        <div class="stat-item">
+            <span class="label">Версия</span>
+            <span class="value">@_version</span>
+        </div>
+        <div class="stat-item">
+            <span class="label">Статус</span>
+            <span class="value">Работает</span>
+        </div>
+        <div class="stat-item">
+            <span class="label">Порт панели</span>
+            <span class="value">@_options.PanelPort</span>
+        </div>
+        <div class="stat-item">
+            <span class="label">Порт агентов</span>
+            <span class="value">@_options.AgentPort</span>
+        </div>
+    </div>
+</div>
+
+@code {
+    private MkFwOptions _options = new();
+    private string _version = "0.0.0";
+
+    protected override void OnInitialized()
+    {
+        _options = Options.Value;
+        _version = Assembly.GetExecutingAssembly()
+            .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?
+            .InformationalVersion
+            ?.Split('+')[0]
+            ?? "0.0.0";
+    }
+}

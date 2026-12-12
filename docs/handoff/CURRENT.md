@@ -1,29 +1,30 @@
 # Handoff — MK FW
 
-## 12.12.2026 — план ред. 3 (решения владельца)
+## 12.12.2026 ~16:15 МСК — этап 0: РЕАЛИЗОВАНО НО НЕ ПРИНЯТО
 
-- Опрос агента — настройка в панели, по умолчанию 5 мин; принцип «минимум хардкода» → `CLAUDE.md`, `.cursor/rules/configurable-in-web.mdc`.
-- Масштаб до 1000 хостов; Linux — только firewalld (агент ставит); название MK FW.
-- Вшито в агента: ни в коем случае не закрывать доступ к серверу управления (план §2 п. 0, CLAUDE.md, `configurable-in-web.mdc` — исключение).
-- Статистика сети: связи + процесс, сбор по событиям (conntrack / ETW), переключатель общий + на группу (вкл), мастер «политика из наблюдений» — этапы 2 и 5a.
-- Открытых вопросов по плану нет. **Следующий шаг:** наводящие вопросы владельцу по каркасу → этап 0. Нужен .NET 10 SDK локально.
+**Срез:** ветка `feature/stage0-skeleton` (локальный коммит, не запушена — push кода по команде владельца). Версия **0.1.0**. SDK `%USERPROFILE%\.dotnet\dotnet.exe` 10.0.405. Стенд: `mkfw-server` 0.1.0 active, `/opt/mkfw/current` → `releases/0.1.0`, данные `/var/lib/mkfw`, порты 8443/8444.
 
-## 12.12.2026 — правила, план ред. 2
+**Сделано** (код — Cursor, ревью/доводка/выкладка — Claude; детали и найденные баги — `docs/agent_reports/stage0/REPORT.md`)
+- Решение `MkFw.sln`: Contracts / Server / Agent / Tests; `global.json`, `Directory.Build.props`.
+- Server: Kestrel 8443/8444, PKI ECDSA P-256, EF+SQLite+WAL, реестр настроек, Blazor-панель (заглушки меню), `/health`, `UseSystemd`.
+- Agent: Worker + Windows Service/systemd, опрос `/health` раз в 300 с.
+- Тесты: 6 зелёных. Publish: `dist/0.1.0/{server-linux-x64,agent-linux-x64,agent-win-x64}`.
+- `scripts/install.sh`, `uninstall.sh`; `tools/publish.ps1`.
+- Отчёт: `docs/agent_reports/stage0/REPORT.md`.
 
-**Срез:** ветка `main`, кода нет. Репо `github.com/MerlKoryAmber/MKfw`.
-
-**Сделано**
-- План `PLAN_MK_FW_RU.md` ред. 2 (стек .NET 10 LTS, лимиты нагрузки, отзыв сертификатов, anti-lockout-контракт, этапы 5a/5b/5c, 6a нагрузка).
-- Ревью плана Cursor — `docs/agent_reports/plan-review/REPORT.md`, замечания внесены.
-- Правила ведения: `CLAUDE.md` (канон из 2fa/admanager), `.cursor/rules/`, `docs/SKELETON.md`, graphify-хук, `tools/rehydrate.ps1`.
+- Ревью Claude: 5 исправлений (`.gitignore` прятал `Data/`, ключи CA в исходниках, `DataDir` в боевом конфиге, restart при обновлении, ограничения юнита). Выкладка на стенд + разовый агент на lab188 → health OK.
 
 **Хвосты**
-- План не согласован владельцем: вопросы §7 плана (Linux-бэкенд, стек, название).
-- Этап 0 (каркас `.sln` на .NET 10, ADR-001/002) — не начат.
-- Локально только .NET SDK 8.0.425 — нужен **.NET 10 SDK** до этапа 0.
-- graphify: граф строится, но кода пока нет; после этапа 0 — `graphify update .`.
+- Приёмка владельцем; push ветки и merge в main — по команде.
+- Доверие CA MK FW на рабочей машине — без него встроенный браузер не открывает панель (UI глазами не проверен).
+- Ключи DataProtection незашифрованы; SAN фиксируется при первом старте; агент win-x64 не запускался — этап 1.
+- graphify у Cursor падает (`uv trampoline failed`) — у Claude работает; окружение Cursor.
+- Страница «Настройки», enroll, RequireCertificate — этап 1.
+
+**История:** план ред. 1→3 и правила — CHANGELOG 12.12.2026; ADR 0001–0004 приняты.
 
 **Не делать**
+- **Не перекрыть доступ к стенду/лабе** (SSH 22, cockpit 9090): агент на стенде — только monitor-only; правила `.cursor/rules/deploy-lab.mdc`.
 - Не трогать на стенде nginx, LinuxOps.Web, чужие юниты/порты; файрвол dc-01.
 - Не применять правила на хосте с podman (`lab`) — только monitor-only.
 
@@ -36,6 +37,6 @@
 
 | Агент | Задача | Ветка | Файлы |
 |-------|--------|-------|-------|
-| — | — | — | — |
+| — | Этап 0 сдан на приёмку | `feature/stage0-skeleton` | — |
 
-**Старт следующего агента:** `tools\rehydrate.ps1` → этот файл → `CLAUDE.md` → `docs/SKELETON.md` → `PLAN_MK_FW_RU.md`.
+**Старт следующего агента:** `tools\rehydrate.ps1` → этот файл → `docs/agent_reports/stage0/REPORT.md` → ревью/коммит (не автор кода).

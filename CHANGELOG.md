@@ -1,5 +1,14 @@
 # CHANGELOG — MK FW
 
+## 12.12.2026 МСК — этап 0: каркас
+
+- Решение `MkFw.sln` на .NET 10: `MkFw.Contracts` / `MkFw.Server` / `MkFw.Agent` / `MkFw.Tests`, версия продукта **0.1.0**.
+- Сервер: Kestrel TLS на 8443 (панель Blazor) и 8444 (агенты, AllowCertificate), внутренний CA ECDSA P-256, EF Core + SQLite (WAL), реестр настроек (`agent.poll_interval_seconds`), `GET /health`, systemd.
+- Агент: Worker с Windows Service + systemd, опрос `/health` (интервал-заглушка 300 с).
+- Скрипты: `tools/publish.ps1`, `scripts/install.sh`, `scripts/uninstall.sh`.
+- Ревью Claude: исправлены `.gitignore` (прятал `src/*/Data`), путь данных разработки (ключи CA попадали в исходники), `DataDir` в боевом конфиге, перезапуск службы при обновлении, ограничения systemd-юнита.
+- Выложено на стенд (~16:05 МСК): `mkfw-server` 0.1.0, 8443/8444; соседний стенд и доступы не тронуты. Правило «не перекрыть доступ к лабе» — `deploy-lab.mdc`.
+
 ## 12.12.2026 МСК — план ред. 3
 
 - Решения владельца: интервал опроса агента — настройка в панели (по умолчанию 5 мин), минимум хардкода; масштаб до 1000 хостов; Linux — только firewalld; название MK FW.

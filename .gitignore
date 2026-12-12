@@ -2,6 +2,10 @@ bin/
 obj/
 dist/
 publish/
+# рабочие данные разработки — только корневой data/ (на Windows git регистронезависим: «data/» прятал код src/*/Data)
+/data/
+**/pki/
+*.pem
 *.user
 .vs/
 .env

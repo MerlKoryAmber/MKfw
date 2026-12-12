@@ -2,7 +2,7 @@
 
 Централизованное управление файрволами Windows и Linux через агента. Сервер — AlmaLinux 10, без контейнеров.
 
-**Статус:** план (`PLAN_MK_FW_RU.md`), кода нет.
+**Статус:** этап 0 — каркас (ветка `feature/stage0-skeleton`, версия **0.1.0**).
 
 | Что | Где |
 |-----|-----|
@@ -12,4 +12,35 @@
 | Текущее состояние | [docs/handoff/CURRENT.md](docs/handoff/CURRENT.md) |
 | Решения | [docs/adr](docs/adr/README.md) |
 
-Стек (план): .NET 10 LTS, ASP.NET Core / Blazor Server, EF Core + SQLite. Порты сервера: 8443 (панель), 8444 (агенты, mTLS).
+## Стек
+
+.NET 10 LTS (`global.json` → SDK 10.0.405). Проекты:
+
+- `src/MkFw.Server` — панель Blazor Server + API (Kestrel TLS)
+- `src/MkFw.Agent` — служба/демон
+- `src/MkFw.Contracts` — общие DTO
+- `tests/MkFw.Tests` — xUnit
+
+Порты: **8443** (панель), **8444** (агенты; mTLS Require — этап 1). БД: SQLite WAL в `DataDir` (по умолчанию `/var/lib/mkfw` на Linux, `./data` при разработке).
+
+Локальная сборка только через `& "$env:USERPROFILE\.dotnet\dotnet.exe"` (не SDK 8 из PATH).
+
+## Сборка и publish
+
+```powershell
+& "$env:USERPROFILE\.dotnet\dotnet.exe" build MkFw.sln -c Release
+& "$env:USERPROFILE\.dotnet\dotnet.exe" test MkFw.sln -c Release
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\publish.ps1
+```
+
+Артефакты: `dist/<версия>/{server-linux-x64,agent-linux-x64,agent-win-x64}`.
+
+## Установка сервера (AlmaLinux 10)
+
+```bash
+sudo bash scripts/install.sh --from dist/0.1.0/server-linux-x64
+```
+
+Юнит `mkfw-server`, пользователь `mkfw`, `/opt/mkfw/current`, данные `/var/lib/mkfw`. Порты 8443/8444 добавляются в firewalld без `--reload`. Снятие: `scripts/uninstall.sh` (`--purge` удаляет данные).
+
+После install: `curl -sk https://127.0.0.1:8443/health` (вход `admin`/`admin` — этап 1).
