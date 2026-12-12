@@ -29,7 +29,13 @@ public static class AgentHttp
         return false;
     }
 
-    public static HttpMessageHandler CreateHandler(AgentOptions opts, X509Certificate2? clientCert = null)
+    /// <param name="pooledConnectionLifetime">
+    /// null — пул 2 мин (обычный опрос); Zero — без keep-alive (confirm после применения правил).
+    /// </param>
+    public static HttpMessageHandler CreateHandler(
+        AgentOptions opts,
+        X509Certificate2? clientCert = null,
+        TimeSpan? pooledConnectionLifetime = null)
     {
         if (string.IsNullOrWhiteSpace(opts.TrustCaPath) || !File.Exists(opts.TrustCaPath))
         {
@@ -52,7 +58,7 @@ public static class AgentHttp
         var ca = X509CertificateLoader.LoadCertificate(caBytes);
         var handler = new SocketsHttpHandler
         {
-            PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+            PooledConnectionLifetime = pooledConnectionLifetime ?? TimeSpan.FromMinutes(2),
             SslOptions =
             {
                 RemoteCertificateValidationCallback = (_, cert, _, _) =>
@@ -90,6 +96,10 @@ public static class AgentHttp
 
         return new CaHoldingHandler(handler, ca);
     }
+
+    /// <summary>Confirm после apply: новый handler без пула, иначе ESTABLISHED keep-alive минует правила.</summary>
+    public static HttpMessageHandler CreateConfirmHandler(AgentOptions opts, X509Certificate2 clientCert) =>
+        CreateHandler(opts, clientCert, pooledConnectionLifetime: TimeSpan.Zero);
 
     /// <summary>Держит CA и внутренний handler вместе.</summary>
     private sealed class CaHoldingHandler(HttpMessageHandler inner, X509Certificate2 ca) : DelegatingHandler(inner)

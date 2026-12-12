@@ -21,6 +21,10 @@ public sealed class MkFwDbContext(DbContextOptions<MkFwDbContext> options) : DbC
 
     public DbSet<NetConnection> NetConnections => Set<NetConnection>();
 
+    public DbSet<HostRule> HostRules => Set<HostRule>();
+
+    public DbSet<HostDesiredState> HostDesiredStates => Set<HostDesiredState>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         var setting = modelBuilder.Entity<Setting>();
@@ -67,6 +71,10 @@ public sealed class MkFwDbContext(DbContextOptions<MkFwDbContext> options) : DbC
         host.Property(x => x.IpAddresses).IsRequired();
         host.Property(x => x.AgentVersion).HasMaxLength(64).IsRequired();
         host.Property(x => x.Mode).HasConversion<string>().HasMaxLength(32);
+        host.Property(x => x.InboundDefault).HasConversion<string>().HasMaxLength(32);
+        host.Property(x => x.DesiredHash).HasMaxLength(64);
+        host.Property(x => x.ApplyStatus).HasConversion<string>().HasMaxLength(32);
+        host.Property(x => x.ApplyError).HasMaxLength(1024);
         host.Property(x => x.Comment).HasMaxLength(512);
         host.Property(x => x.RevokedBy).HasMaxLength(128);
         host.Property(x => x.EnrolledAtUtc)
@@ -91,6 +99,8 @@ public sealed class MkFwDbContext(DbContextOptions<MkFwDbContext> options) : DbC
         hostState.Property(x => x.RulesHash).HasMaxLength(64).IsRequired();
         hostState.Property(x => x.PortsJson).IsRequired();
         hostState.Property(x => x.PortsHash).HasMaxLength(64).IsRequired();
+        hostState.Property(x => x.InterfacesJson).IsRequired();
+        hostState.Property(x => x.ContainerPortsJson).IsRequired();
         hostState.Property(x => x.CollectedAtUtc)
             .HasConversion(v => v.UtcTicks, v => new DateTimeOffset(v, TimeSpan.Zero));
         hostState.Property(x => x.ReceivedAtUtc)
@@ -128,6 +138,41 @@ public sealed class MkFwDbContext(DbContextOptions<MkFwDbContext> options) : DbC
         net.HasOne(x => x.Host)
             .WithMany(x => x.NetConnections)
             .HasForeignKey(x => x.HostId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        var hostRule = modelBuilder.Entity<HostRule>();
+        hostRule.ToTable("host_rules");
+        hostRule.HasKey(x => x.Id);
+        hostRule.Property(x => x.Direction).HasConversion<string>().HasMaxLength(16);
+        hostRule.Property(x => x.Action).HasConversion<string>().HasMaxLength(16);
+        hostRule.Property(x => x.Protocol).HasConversion<string>().HasMaxLength(16);
+        hostRule.Property(x => x.Ports).HasMaxLength(256).IsRequired();
+        hostRule.Property(x => x.RemoteAddresses).HasMaxLength(1024).IsRequired();
+        hostRule.Property(x => x.Comment).HasMaxLength(512);
+        hostRule.Property(x => x.CreatedBy).HasMaxLength(128).IsRequired();
+        hostRule.Property(x => x.UpdatedBy).HasMaxLength(128);
+        hostRule.Property(x => x.CreatedAtUtc)
+            .HasConversion(v => v.UtcTicks, v => new DateTimeOffset(v, TimeSpan.Zero));
+        hostRule.Property(x => x.UpdatedAtUtc)
+            .HasConversion(
+                v => v.HasValue ? v.Value.UtcTicks : (long?)null,
+                v => v.HasValue ? new DateTimeOffset(v.Value, TimeSpan.Zero) : null);
+        hostRule.HasIndex(x => new { x.HostId, x.Order });
+        hostRule.HasOne(x => x.Host)
+            .WithMany(x => x.Rules)
+            .HasForeignKey(x => x.HostId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        var desired = modelBuilder.Entity<HostDesiredState>();
+        desired.ToTable("host_desired_states");
+        desired.HasKey(x => x.HostId);
+        desired.Property(x => x.Hash).HasMaxLength(64).IsRequired();
+        desired.Property(x => x.RulesJson).IsRequired();
+        desired.Property(x => x.CreatedAtUtc)
+            .HasConversion(v => v.UtcTicks, v => new DateTimeOffset(v, TimeSpan.Zero));
+        desired.HasOne(x => x.Host)
+            .WithOne(x => x.DesiredState)
+            .HasForeignKey<HostDesiredState>(x => x.HostId)
             .OnDelete(DeleteBehavior.Cascade);
 
         var cert = modelBuilder.Entity<AgentCertificate>();

@@ -1,0 +1,843 @@
+using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using MkFw.Contracts.Agent;
+using MkFw.Contracts.Apply;
+using MkFw.Server.Audit;
+using MkFw.Server.Data;
+using MkFw.Server.Data.Entities;
+using MkFw.Server.Settings;
+using MkFw.Server.Users;
+using HostEntity = MkFw.Server.Data.Entities.Host;
+
+namespace MkFw.Server.Agents.Apply;
+
+public sealed class HostApplyService(
+    MkFwDbContext db,
+    ISettingsService settings,
+    IAuditService audit)
+{
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        PropertyNameCaseInsensitive = true,
+    };
+
+    public async Task<IReadOnlyList<HostRule>> ListRulesAsync(Guid hostId, CancellationToken ct = default) =>
+        await db.HostRules.AsNoTracking()
+            .Where(r => r.HostId == hostId)
+            .OrderBy(r => r.Order)
+            .ToListAsync(ct)
+            .ConfigureAwait(false);
+
+    public async Task<HostRule> AddRuleAsync(
+        Guid hostId,
+        HostRuleDraft draft,
+        string actorLogin,
+        UserRole actorRole,
+        CancellationToken ct = default)
+    {
+        await ActorGuard.RequireActiveAdminAsync(db, actorLogin, actorRole, ct).ConfigureAwait(false);
+        ValidateDraft(draft);
+        var host = await RequireHostAsync(hostId, ct).ConfigureAwait(false);
+
+        var maxOrder = await db.HostRules.Where(r => r.HostId == hostId)
+            .Select(r => (int?)r.Order).MaxAsync(ct).ConfigureAwait(false) ?? -1;
+        var rule = new HostRule
+        {
+            Id = Guid.NewGuid(),
+            HostId = hostId,
+            Order = draft.Order >= 0 ? draft.Order : maxOrder + 1,
+            Direction = MapDir(draft.Direction),
+            Action = MapAct(draft.Action),
+            Protocol = MapProto(draft.Protocol),
+            Ports = draft.Ports?.Trim() ?? string.Empty,
+            RemoteAddresses = draft.RemoteAddresses?.Trim() ?? string.Empty,
+            Comment = Truncate(draft.Comment, 512),
+            Enabled = draft.Enabled,
+            CreatedBy = actorLogin.Trim(),
+            CreatedAtUtc = DateTimeOffset.UtcNow,
+        };
+        db.HostRules.Add(rule);
+        await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        await audit.WriteAsync(
+                actorLogin,
+                AuditActions.HostRuleAdd,
+                hostId.ToString("D"),
+                after: AuditDisplay.HostRuleRu(rule),
+                cancellationToken: ct)
+            .ConfigureAwait(false);
+        _ = host;
+        return rule;
+    }
+
+    public async Task UpdateRuleAsync(
+        Guid hostId,
+        Guid ruleId,
+        HostRuleDraft draft,
+        string actorLogin,
+        UserRole actorRole,
+        CancellationToken ct = default)
+    {
+        await ActorGuard.RequireActiveAdminAsync(db, actorLogin, actorRole, ct).ConfigureAwait(false);
+        ValidateDraft(draft);
+        var rule = await db.HostRules.FirstOrDefaultAsync(r => r.Id == ruleId && r.HostId == hostId, ct)
+            .ConfigureAwait(false)
+            ?? throw new InvalidOperationException("Правило не найдено.");
+        var before = AuditDisplay.HostRuleRu(rule);
+        rule.Order = draft.Order;
+        rule.Direction = MapDir(draft.Direction);
+        rule.Action = MapAct(draft.Action);
+        rule.Protocol = MapProto(draft.Protocol);
+        rule.Ports = draft.Ports?.Trim() ?? string.Empty;
+        rule.RemoteAddresses = draft.RemoteAddresses?.Trim() ?? string.Empty;
+        rule.Comment = Truncate(draft.Comment, 512);
+        rule.Enabled = draft.Enabled;
+        rule.UpdatedBy = actorLogin.Trim();
+        rule.UpdatedAtUtc = DateTimeOffset.UtcNow;
+        await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        await audit.WriteAsync(
+                actorLogin,
+                AuditActions.HostRuleUpdate,
+                hostId.ToString("D"),
+                before: before,
+                after: AuditDisplay.HostRuleRu(rule),
+                cancellationToken: ct)
+            .ConfigureAwait(false);
+    }
+
+    public async Task DeleteRuleAsync(
+        Guid hostId,
+        Guid ruleId,
+        string actorLogin,
+        UserRole actorRole,
+        CancellationToken ct = default)
+    {
+        await ActorGuard.RequireActiveAdminAsync(db, actorLogin, actorRole, ct).ConfigureAwait(false);
+        var rule = await db.HostRules.FirstOrDefaultAsync(r => r.Id == ruleId && r.HostId == hostId, ct)
+            .ConfigureAwait(false)
+            ?? throw new InvalidOperationException("Правило не найдено.");
+        var before = AuditDisplay.HostRuleRu(rule);
+        db.HostRules.Remove(rule);
+        await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        await audit.WriteAsync(
+                actorLogin,
+                AuditActions.HostRuleDelete,
+                hostId.ToString("D"),
+                before: before,
+                cancellationToken: ct)
+            .ConfigureAwait(false);
+    }
+
+    public async Task SetModeAsync(
+        Guid hostId,
+        HostMode mode,
+        string actorLogin,
+        UserRole actorRole,
+        CancellationToken ct = default)
+    {
+        await ActorGuard.RequireActiveAdminAsync(db, actorLogin, actorRole, ct).ConfigureAwait(false);
+        var host = await RequireHostAsync(hostId, ct).ConfigureAwait(false);
+        if (host.Mode == mode && mode == HostMode.Enforce
+            && host.ApplyStatus != ApplyStatus.PendingClear)
+        {
+            return;
+        }
+
+        if (host.Mode == mode && mode == HostMode.MonitorOnly
+            && host.ApplyStatus is ApplyStatus.PendingClear or ApplyStatus.Cleared or ApplyStatus.None)
+        {
+            return;
+        }
+
+        var before = AuditDisplay.ModeRu(host.Mode);
+        host.Mode = mode;
+
+        if (mode == HostMode.MonitorOnly)
+        {
+            // переход в наблюдение = снять все свои правила (список в БД сохраняется)
+            host.ApplyStatus = ApplyStatus.PendingClear;
+            host.ApplyError = null;
+            await db.SaveChangesAsync(ct).ConfigureAwait(false);
+            await audit.WriteAsync(
+                    actorLogin,
+                    AuditActions.HostModeChange,
+                    hostId.ToString("D"),
+                    before: before,
+                    after: AuditDisplay.ModeRu(mode),
+                    cancellationToken: ct)
+                .ConfigureAwait(false);
+            await audit.WriteAsync(
+                    actorLogin,
+                    AuditActions.HostApplyClearRequested,
+                    hostId.ToString("D"),
+                    after: "Правила MK FW будут сняты с хоста; список в панели сохранится",
+                    cancellationToken: ct)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        // Enforce — набор ставится снова (compile → Pending)
+        await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        await audit.WriteAsync(
+                actorLogin,
+                AuditActions.HostModeChange,
+                hostId.ToString("D"),
+                before: before,
+                after: AuditDisplay.ModeRu(mode),
+                cancellationToken: ct)
+            .ConfigureAwait(false);
+
+        await RequestApplyCoreAsync(host, actorLogin, ct).ConfigureAwait(false);
+    }
+
+    public async Task SetInboundDefaultAsync(
+        Guid hostId,
+        InboundDefault inbound,
+        string actorLogin,
+        UserRole actorRole,
+        CancellationToken ct = default)
+    {
+        await ActorGuard.RequireActiveAdminAsync(db, actorLogin, actorRole, ct).ConfigureAwait(false);
+        var host = await RequireHostAsync(hostId, ct).ConfigureAwait(false);
+        if (host.InboundDefault == inbound) return;
+        var before = InboundRu(host.InboundDefault);
+        host.InboundDefault = inbound;
+        await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        await audit.WriteAsync(
+                actorLogin,
+                AuditActions.HostInboundDefaultChange,
+                hostId.ToString("D"),
+                before: before,
+                after: InboundRu(inbound),
+                cancellationToken: ct)
+            .ConfigureAwait(false);
+    }
+
+    public async Task<(
+        CompileResult Result,
+        IReadOnlyList<string> OwnSubnets,
+        IReadOnlyList<ContainerPortPreview> ContainerPorts,
+        string? NftText,
+        IReadOnlyList<string> FirewalldWarnings)> PreviewAsync(
+        Guid hostId,
+        CancellationToken ct = default)
+    {
+        var host = await RequireHostAsync(hostId, ct).ConfigureAwait(false);
+        var rules = await db.HostRules.AsNoTracking()
+            .Where(r => r.HostId == hostId)
+            .OrderBy(r => r.Order)
+            .ToListAsync(ct)
+            .ConfigureAwait(false);
+        var own = await GetOwnSubnetsAsync(hostId, ct).ConfigureAwait(false);
+        var input = await BuildCompileInputAsync(host, rules, own, ct).ConfigureAwait(false);
+        var compiled = DesiredStateCompiler.Compile(input);
+        var maps = await GetContainerPortsAsync(hostId, ct).ConfigureAwait(false);
+        var previewPorts = BuildContainerPortPreview(compiled, maps, host.InboundDefault);
+        string? nftText = null;
+        if (compiled.Ok)
+        {
+            var containerMaps = maps.Select(m => new ContainerPortMap
+            {
+                Protocol = m.Protocol,
+                HostPort = m.HostPort,
+                ContainerAddress = m.ContainerAddress,
+                ContainerPort = m.ContainerPort,
+            }).ToList();
+            nftText = NftRulesetBuilder.Build(compiled.Rules, containerMaps);
+        }
+
+        var warnings = await BuildFirewalldAllowWarningsAsync(hostId, compiled, ct).ConfigureAwait(false);
+        return (compiled, own, previewPorts, nftText, warnings);
+    }
+
+    /// <summary>
+    /// Allow на порт, который firewalld хоста не пропускает — MK FW его не откроет.
+    /// </summary>
+    internal async Task<IReadOnlyList<string>> BuildFirewalldAllowWarningsAsync(
+        Guid hostId,
+        CompileResult compiled,
+        CancellationToken ct)
+    {
+        if (!compiled.Ok)
+        {
+            return [];
+        }
+
+        var state = await db.HostStates.AsNoTracking()
+            .FirstOrDefaultAsync(s => s.HostId == hostId, ct)
+            .ConfigureAwait(false);
+        if (state is null || string.IsNullOrWhiteSpace(state.RulesJson))
+        {
+            return [];
+        }
+
+        List<FirewallRuleDto>? snapRules;
+        try
+        {
+            var payload = JsonSerializer.Deserialize<FirewallPayload>(state.RulesJson, JsonOptions);
+            snapRules = payload?.Rules?.ToList();
+        }
+        catch
+        {
+            return [];
+        }
+
+        if (snapRules is null || snapRules.Count == 0)
+        {
+            return [];
+        }
+
+        var openPorts = new HashSet<int>();
+        var zoneAccept = false;
+        foreach (var r in snapRules)
+        {
+            if (string.Equals(r.Source, "MkFw", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(r.ProfileOrZone, "mkfw", StringComparison.OrdinalIgnoreCase)
+                || FirewallRuleFilters.IsContainerZoneOrPolicy(r))
+            {
+                continue;
+            }
+
+            if (string.Equals(r.Action, "Allow", StringComparison.OrdinalIgnoreCase)
+                && (r.Name?.Contains("target", StringComparison.OrdinalIgnoreCase) == true
+                    || string.Equals(r.Action, "Allow", StringComparison.OrdinalIgnoreCase)
+                       && r.Name?.Contains("/target", StringComparison.Ordinal) == true))
+            {
+                if (r.Name?.Contains("target", StringComparison.OrdinalIgnoreCase) == true
+                    && string.Equals(r.Action, "Allow", StringComparison.OrdinalIgnoreCase))
+                {
+                    zoneAccept = true;
+                }
+            }
+
+            if (string.Equals(r.Action, "Allow", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(r.Action, "Accept", StringComparison.OrdinalIgnoreCase))
+            {
+                foreach (var p in ParsePorts(r.LocalPorts))
+                {
+                    openPorts.Add(p);
+                }
+
+                // службы: ssh→22 и т.п. — грубо по имени
+                if (!string.IsNullOrWhiteSpace(r.Service))
+                {
+                    foreach (var p in WellKnownServicePorts(r.Service))
+                    {
+                        openPorts.Add(p);
+                    }
+                }
+
+                if (r.Name?.StartsWith("service:", StringComparison.OrdinalIgnoreCase) == true)
+                {
+                    foreach (var p in WellKnownServicePorts(r.Name["service:".Length..]))
+                    {
+                        openPorts.Add(p);
+                    }
+                }
+            }
+        }
+
+        if (zoneAccept)
+        {
+            return [];
+        }
+
+        var warnings = new List<string>();
+        foreach (var rule in compiled.Rules.Where(r =>
+                     r.Kind == "host"
+                     && string.Equals(r.Action, "Allow", StringComparison.OrdinalIgnoreCase)
+                     && !string.IsNullOrWhiteSpace(r.Port)))
+        {
+            if (!int.TryParse(rule.Port, out var port))
+            {
+                continue;
+            }
+
+            if (!openPorts.Contains(port))
+            {
+                warnings.Add(
+                    $"firewalld хоста закрывает порт {port}; MK FW его не откроет.");
+            }
+        }
+
+        return warnings.Distinct(StringComparer.Ordinal).ToList();
+    }
+
+    private static IEnumerable<int> ParsePorts(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) yield break;
+        foreach (var token in raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (int.TryParse(token, out var p) && p is > 0 and <= 65535)
+            {
+                yield return p;
+            }
+        }
+    }
+
+    private static IEnumerable<int> WellKnownServicePorts(string service)
+    {
+        var s = service.Trim().ToLowerInvariant();
+        return s switch
+        {
+            "ssh" => [22],
+            "http" => [80],
+            "https" => [443],
+            "cockpit" => [9090],
+            "dns" => [53],
+            "dhcpv6-client" => [],
+            _ => [],
+        };
+    }
+
+    public async Task RequestApplyAsync(
+        Guid hostId,
+        string actorLogin,
+        UserRole actorRole,
+        CancellationToken ct = default)
+    {
+        await ActorGuard.RequireActiveAdminAsync(db, actorLogin, actorRole, ct).ConfigureAwait(false);
+        var host = await RequireHostAsync(hostId, ct).ConfigureAwait(false);
+        if (host.Mode != HostMode.Enforce)
+        {
+            throw new InvalidOperationException("Сначала включите режим «Применять».");
+        }
+
+        await RequestApplyCoreAsync(host, actorLogin, ct).ConfigureAwait(false);
+    }
+
+    private async Task RequestApplyCoreAsync(HostEntity host, string actorLogin, CancellationToken ct)
+    {
+        var rules = await db.HostRules.AsNoTracking()
+            .Where(r => r.HostId == host.Id)
+            .OrderBy(r => r.Order)
+            .ToListAsync(ct)
+            .ConfigureAwait(false);
+        var own = await GetOwnSubnetsAsync(host.Id, ct).ConfigureAwait(false);
+        var input = await BuildCompileInputAsync(host, rules, own, ct).ConfigureAwait(false);
+        var compiled = DesiredStateCompiler.Compile(input);
+        if (!compiled.Ok)
+        {
+            throw new InvalidOperationException(compiled.ErrorRu ?? "Компиляция отклонена.");
+        }
+
+        var window = await settings.GetIntAsync(SettingRegistry.ApplyConfirmWindowSecondsKey, ct)
+            .ConfigureAwait(false);
+        host.DesiredVersion += 1;
+        host.DesiredHash = compiled.Hash;
+        host.ApplyStatus = ApplyStatus.Pending;
+        host.ApplyError = null;
+
+        var rulesJson = JsonSerializer.Serialize(compiled.Rules, JsonOptions);
+        var existing = await db.HostDesiredStates.FirstOrDefaultAsync(d => d.HostId == host.Id, ct)
+            .ConfigureAwait(false);
+        if (existing is null)
+        {
+            db.HostDesiredStates.Add(new HostDesiredState
+            {
+                HostId = host.Id,
+                Version = host.DesiredVersion,
+                Hash = compiled.Hash,
+                RulesJson = rulesJson,
+                ConfirmWindowSeconds = window,
+                CreatedAtUtc = DateTimeOffset.UtcNow,
+            });
+        }
+        else
+        {
+            existing.Version = host.DesiredVersion;
+            existing.Hash = compiled.Hash;
+            existing.RulesJson = rulesJson;
+            existing.ConfirmWindowSeconds = window;
+            existing.CreatedAtUtc = DateTimeOffset.UtcNow;
+        }
+
+        await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        await audit.WriteAsync(
+                actorLogin,
+                AuditActions.HostApplyRequested,
+                host.Id.ToString("D"),
+                after: AuditDisplay.ApplyRequestedRu(host.DesiredVersion, compiled.Rules.Count),
+                cancellationToken: ct)
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>Только при ApplyStatus=Pending — замороженный набор, без перекомпиляции.</summary>
+    public async Task<DesiredStateDto?> GetDesiredAsync(Guid hostId, CancellationToken ct = default)
+    {
+        var host = await db.Hosts.AsNoTracking().FirstOrDefaultAsync(h => h.Id == hostId, ct)
+            .ConfigureAwait(false);
+        if (host is null || host.IsRevoked || host.Mode != HostMode.Enforce || host.DesiredVersion <= 0)
+        {
+            return null;
+        }
+
+        if (host.ApplyStatus != ApplyStatus.Pending)
+        {
+            return null;
+        }
+
+        var frozen = await db.HostDesiredStates.AsNoTracking()
+            .FirstOrDefaultAsync(d => d.HostId == hostId, ct)
+            .ConfigureAwait(false);
+        if (frozen is null || frozen.Version != host.DesiredVersion)
+        {
+            return null;
+        }
+
+        List<CompiledFirewallRule>? rules;
+        try
+        {
+            rules = JsonSerializer.Deserialize<List<CompiledFirewallRule>>(frozen.RulesJson, JsonOptions);
+        }
+        catch
+        {
+            return null;
+        }
+
+        if (rules is null)
+        {
+            return null;
+        }
+
+        return new DesiredStateDto
+        {
+            SchemaVersion = 2,
+            Version = frozen.Version,
+            Hash = frozen.Hash,
+            ConfirmWindowSeconds = frozen.ConfirmWindowSeconds,
+            Rules = rules,
+        };
+    }
+
+    public async Task AcceptApplyResultAsync(
+        Guid hostId,
+        ApplyResultRequest request,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var host = await db.Hosts.FirstOrDefaultAsync(h => h.Id == hostId, ct).ConfigureAwait(false);
+        if (host is null || host.IsRevoked)
+        {
+            throw new AgentProtocolException("Хост отозван или не найден.")
+            {
+                StatusCode = StatusCodes.Status403Forbidden,
+            };
+        }
+
+        var status = request.Status?.Trim() ?? string.Empty;
+
+        // Снятие правил: при PendingClear — независимо от version. Список HostRule в БД не трогаем.
+        if (string.Equals(status, nameof(ApplyResultStatus.Cleared), StringComparison.OrdinalIgnoreCase))
+        {
+            if (host.ApplyStatus != ApplyStatus.PendingClear)
+            {
+                await audit.WriteAsync(
+                        "agent",
+                        AuditActions.HostApplyResultStale,
+                        hostId.ToString("D"),
+                        after: $"Снятие не ожидалось (версия {request.Version})",
+                        cancellationToken: ct)
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            host.Mode = HostMode.MonitorOnly;
+            host.ApplyStatus = ApplyStatus.Cleared;
+            host.ApplyError = null;
+            host.DesiredVersion = 0;
+            host.DesiredHash = null;
+            host.AppliedVersion = 0;
+            var frozen = await db.HostDesiredStates.FirstOrDefaultAsync(d => d.HostId == hostId, ct)
+                .ConfigureAwait(false);
+            if (frozen is not null)
+            {
+                db.HostDesiredStates.Remove(frozen);
+            }
+
+            await db.SaveChangesAsync(ct).ConfigureAwait(false);
+            await audit.WriteAsync(
+                    "agent",
+                    AuditActions.HostApplyResult,
+                    hostId.ToString("D"),
+                    after: "Снято",
+                    cancellationToken: ct)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        if (request.Version != host.DesiredVersion)
+        {
+            await audit.WriteAsync(
+                    "agent",
+                    AuditActions.HostApplyResultStale,
+                    hostId.ToString("D"),
+                    after: $"Версия {request.Version} устарела (желаемая {host.DesiredVersion})",
+                    cancellationToken: ct)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        host.ApplyError = Truncate(request.Error, 1024);
+        if (string.Equals(status, nameof(ApplyResultStatus.Applied), StringComparison.OrdinalIgnoreCase))
+        {
+            host.AppliedVersion = request.Version;
+            host.ApplyStatus = ApplyStatus.Applied;
+            host.ApplyError = null;
+        }
+        else if (string.Equals(status, nameof(ApplyResultStatus.Rejected), StringComparison.OrdinalIgnoreCase))
+        {
+            host.ApplyStatus = ApplyStatus.Rejected;
+        }
+        else if (string.Equals(status, nameof(ApplyResultStatus.RolledBack), StringComparison.OrdinalIgnoreCase))
+        {
+            host.ApplyStatus = ApplyStatus.RolledBack;
+        }
+
+        await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        await audit.WriteAsync(
+                "agent",
+                AuditActions.HostApplyResult,
+                hostId.ToString("D"),
+                after: AuditDisplay.ApplyResultRu(status, request.Version, request.Error),
+                cancellationToken: ct)
+            .ConfigureAwait(false);
+    }
+
+    public async Task AcceptConfirmAsync(Guid hostId, ConfirmRequest request, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var host = await db.Hosts.AsNoTracking().FirstOrDefaultAsync(h => h.Id == hostId, ct)
+            .ConfigureAwait(false);
+        if (host is null || host.IsRevoked)
+        {
+            throw new AgentProtocolException("Хост отозван или не найден.")
+            {
+                StatusCode = StatusCodes.Status403Forbidden,
+            };
+        }
+
+        if (request.Version != host.DesiredVersion
+            || !string.Equals(request.Hash, host.DesiredHash, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new AgentProtocolException("Версия или хэш не совпадают.")
+            {
+                StatusCode = StatusCodes.Status409Conflict,
+            };
+        }
+    }
+
+    public async Task<IReadOnlyList<string>> GetOwnSubnetsAsync(Guid hostId, CancellationToken ct = default)
+    {
+        var state = await db.HostStates.AsNoTracking()
+            .FirstOrDefaultAsync(s => s.HostId == hostId, ct)
+            .ConfigureAwait(false);
+        if (state is null || string.IsNullOrWhiteSpace(state.InterfacesJson))
+        {
+            return [];
+        }
+
+        try
+        {
+            var ifaces = JsonSerializer.Deserialize<List<HostInterfaceDto>>(state.InterfacesJson, JsonOptions) ?? [];
+            var raw = ifaces
+                .Where(i => !ContainerBridgeNames.IsContainerBridge(i.Name))
+                .Select(i => $"{i.Address}/{i.PrefixLength}")
+                .ToList();
+            return DesiredStateCompiler.FilterOwnSubnets(raw);
+        }
+        catch
+        {
+            return [];
+        }
+    }
+
+    public async Task<bool> ManagementAddressesEmptyAsync(CancellationToken ct = default)
+    {
+        var raw = await settings.GetStringAsync(SettingRegistry.ApplyManagementAddressesKey, ct)
+            .ConfigureAwait(false);
+        return string.IsNullOrWhiteSpace(raw);
+    }
+
+    private async Task<CompileInput> BuildCompileInputAsync(
+        HostEntity host,
+        IReadOnlyList<HostRule> rules,
+        IReadOnlyList<string> ownSubnets,
+        CancellationToken ct)
+    {
+        var mgmtRaw = await settings.GetStringAsync(SettingRegistry.ApplyManagementAddressesKey, ct)
+            .ConfigureAwait(false);
+        CidrList.TryParse(mgmtRaw, out var mgmtAddrs, out _);
+        var portsRaw = await settings.GetStringAsync(SettingRegistry.ApplyManagementPortsKey, ct)
+            .ConfigureAwait(false);
+        PortList.TryParse(portsRaw, out var ports, out _);
+
+        return new CompileInput
+        {
+            InboundDefault = host.InboundDefault switch
+            {
+                InboundDefault.DenyOwnSubnet => InboundDefaultKind.DenyOwnSubnet,
+                InboundDefault.DenyEverywhere => InboundDefaultKind.DenyEverywhere,
+                _ => InboundDefaultKind.AsIs,
+            },
+            HostRules = rules.Select(r => new HostRuleDraft
+            {
+                Order = r.Order,
+                Direction = r.Direction == HostRuleDirection.Out ? RuleDirection.Out : RuleDirection.In,
+                Action = r.Action == HostRuleAction.Deny ? RuleAction.Deny : RuleAction.Allow,
+                Protocol = r.Protocol switch
+                {
+                    HostRuleProtocol.Udp => RuleProtocol.Udp,
+                    HostRuleProtocol.Icmp => RuleProtocol.Icmp,
+                    HostRuleProtocol.Any => RuleProtocol.Any,
+                    _ => RuleProtocol.Tcp,
+                },
+                Ports = r.Ports,
+                RemoteAddresses = r.RemoteAddresses,
+                Comment = r.Comment,
+                Enabled = r.Enabled,
+            }).ToList(),
+            ManagementAddresses = mgmtAddrs,
+            ManagementPorts = ports,
+            OwnSubnets = ownSubnets,
+        };
+    }
+
+    public async Task<IReadOnlyList<ContainerPortMapDto>> GetContainerPortsAsync(
+        Guid hostId,
+        CancellationToken ct = default)
+    {
+        var state = await db.HostStates.AsNoTracking()
+            .FirstOrDefaultAsync(s => s.HostId == hostId, ct)
+            .ConfigureAwait(false);
+        if (state is null || string.IsNullOrWhiteSpace(state.ContainerPortsJson))
+        {
+            return [];
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize<List<ContainerPortMapDto>>(state.ContainerPortsJson, JsonOptions)
+                   ?? [];
+        }
+        catch
+        {
+            return [];
+        }
+    }
+
+    internal static IReadOnlyList<ContainerPortPreview> BuildContainerPortPreview(
+        CompileResult compiled,
+        IReadOnlyList<ContainerPortMapDto> maps,
+        InboundDefault inbound)
+    {
+        if (maps.Count == 0)
+        {
+            return [];
+        }
+
+        var allowPorts = new HashSet<(string Proto, int Port)>();
+        if (compiled.Ok)
+        {
+            foreach (var r in compiled.Rules.Where(x => x.Kind == "host"
+                                                       && string.Equals(x.Action, "Allow", StringComparison.OrdinalIgnoreCase)))
+            {
+                if (int.TryParse(r.Port, out var p) && p > 0)
+                {
+                    var proto = r.Protocol?.ToLowerInvariant() switch
+                    {
+                        "udp" => "udp",
+                        _ => "tcp",
+                    };
+                    allowPorts.Add((proto, p));
+                }
+            }
+        }
+
+        var denyRu = inbound switch
+        {
+            InboundDefault.DenyOwnSubnet => "запрет из своей подсети (таблица mkfw / prerouting)",
+            InboundDefault.DenyEverywhere => "запрет отовсюду (таблица mkfw / prerouting)",
+            _ => "как есть (нет запрета MK FW на порт контейнера)",
+        };
+
+        return maps.Select(m =>
+        {
+            var proto = (m.Protocol ?? "tcp").ToLowerInvariant();
+            var allowed = allowPorts.Contains((proto, m.HostPort));
+            var effect = allowed
+                ? $"разрешение {proto.ToUpperInvariant()} на порт хоста {m.HostPort} (prerouting до DNAT) → {m.ContainerAddress}:{m.ContainerPort}"
+                : denyRu;
+            return new ContainerPortPreview(
+                $"{m.HostPort} → {m.ContainerAddress}:{m.ContainerPort}",
+                proto.ToUpperInvariant(),
+                effect);
+        }).ToList();
+    }
+
+    private async Task<HostEntity> RequireHostAsync(Guid hostId, CancellationToken ct)
+    {
+        var host = await db.Hosts.FirstOrDefaultAsync(h => h.Id == hostId, ct).ConfigureAwait(false);
+        if (host is null)
+        {
+            throw new InvalidOperationException("Хост не найден.");
+        }
+
+        if (host.IsRevoked)
+        {
+            throw new InvalidOperationException("Хост отозван.");
+        }
+
+        return host;
+    }
+
+    private static void ValidateDraft(HostRuleDraft draft)
+    {
+        ArgumentNullException.ThrowIfNull(draft);
+        if (draft.Direction == RuleDirection.Out)
+        {
+            throw new ArgumentOutOfRangeException(
+                null,
+                "Исходящие правила пока недоступны (исходящие — в следующем этапе).");
+        }
+
+        PortList.ValidateOrThrow(draft.Ports, "Порты");
+        if (draft.Protocol is RuleProtocol.Tcp or RuleProtocol.Udp
+            && string.IsNullOrWhiteSpace(draft.Ports))
+        {
+            throw new ArgumentOutOfRangeException(null, "Для TCP/UDP укажите порты.");
+        }
+
+        if (!string.IsNullOrWhiteSpace(draft.RemoteAddresses)
+            && !CidrList.TryParse(draft.RemoteAddresses, out _, out var err))
+        {
+            throw new ArgumentOutOfRangeException(null, err);
+        }
+    }
+
+    private static HostRuleDirection MapDir(RuleDirection d) =>
+        d == RuleDirection.Out ? HostRuleDirection.Out : HostRuleDirection.In;
+
+    private static HostRuleAction MapAct(RuleAction a) =>
+        a == RuleAction.Deny ? HostRuleAction.Deny : HostRuleAction.Allow;
+
+    private static HostRuleProtocol MapProto(RuleProtocol p) => p switch
+    {
+        RuleProtocol.Udp => HostRuleProtocol.Udp,
+        RuleProtocol.Icmp => HostRuleProtocol.Icmp,
+        RuleProtocol.Any => HostRuleProtocol.Any,
+        _ => HostRuleProtocol.Tcp,
+    };
+
+    private static string InboundRu(InboundDefault inbound) => inbound switch
+    {
+        InboundDefault.DenyOwnSubnet => "Запретить из своей подсети",
+        InboundDefault.DenyEverywhere => "Запретить отовсюду",
+        _ => "Как есть",
+    };
+
+    private static string? Truncate(string? value, int max) =>
+        value is null ? null : value.Length <= max ? value : value[..max];
+}
+
+public sealed record ContainerPortPreview(string Mapping, string Protocol, string EffectRu);

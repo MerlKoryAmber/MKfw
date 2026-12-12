@@ -21,6 +21,18 @@ public sealed class Host
 
     public HostMode Mode { get; set; } = HostMode.MonitorOnly;
 
+    public InboundDefault InboundDefault { get; set; } = InboundDefault.AsIs;
+
+    public long DesiredVersion { get; set; }
+
+    public string? DesiredHash { get; set; }
+
+    public long AppliedVersion { get; set; }
+
+    public ApplyStatus ApplyStatus { get; set; } = ApplyStatus.None;
+
+    public string? ApplyError { get; set; }
+
     public string? Comment { get; set; }
 
     public DateTimeOffset EnrolledAtUtc { get; set; }
@@ -47,5 +59,9 @@ public sealed class Host
     public HostState? State { get; set; }
 
     public List<NetConnection> NetConnections { get; set; } = [];
+
+    public List<HostRule> Rules { get; set; } = [];
+
+    public HostDesiredState? DesiredState { get; set; }
 }
 

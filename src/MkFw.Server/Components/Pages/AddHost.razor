@@ -30,10 +30,12 @@
         <div class="field">
             <span class="label">Тип</span>
             <div class="field-check">
-                <label><input type="radio" name="kind" checked="@(_kind == EnrollTokenKind.Single)" @onchange="() => _kind = EnrollTokenKind.Single" /> Разовый (один хост)</label>
+                <input type="radio" id="kind-single" name="kind" checked="@(_kind == EnrollTokenKind.Single)" @onchange="() => _kind = EnrollTokenKind.Single" />
+                <label for="kind-single">Разовый (один хост)</label>
             </div>
             <div class="field-check">
-                <label><input type="radio" name="kind" checked="@(_kind == EnrollTokenKind.Group)" @onchange="() => _kind = EnrollTokenKind.Group" /> Групповой (несколько хостов)</label>
+                <input type="radio" id="kind-group" name="kind" checked="@(_kind == EnrollTokenKind.Group)" @onchange="() => _kind = EnrollTokenKind.Group" />
+                <label for="kind-group">Групповой (несколько хостов)</label>
             </div>
             <p class="field-hint">Разовый действует ограниченное время и один раз. Групповой — до указанного числа хостов и срока.</p>
         </div>

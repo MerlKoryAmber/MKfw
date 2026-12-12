@@ -1,0 +1,496 @@
+@using MkFw.Contracts.Apply
+@using MkFw.Server.Agents
+@using MkFw.Server.Agents.Apply
+@using MkFw.Server.Data.Entities
+@using MkFw.Server.Users
+@inject HostApplyService Apply
+
+@if (Host is null)
+{
+    return;
+}
+
+@if (!IsAdmin)
+{
+    <p class="muted">Раздел доступен только Администратору.</p>
+    return;
+}
+
+@if (_mgmtEmpty)
+{
+    <p class="form-error">Адреса управления не заданы: порты управления будут открыты отовсюду. Укажите подсети в «Настройки → Применение».</p>
+}
+
+<div class="field">
+    <span class="label">Режим</span>
+    <div class="field-check" style="display:flex;flex-direction:column;gap:6px;margin-top:8px;">
+        <div>
+            <input type="radio" id="mode-monitor" name="mode" checked="@(Host.Mode == HostMode.MonitorOnly)" @onchange="() => AskModeAsync(HostMode.MonitorOnly)" />
+            <label for="mode-monitor">Только наблюдение</label>
+        </div>
+        <div>
+            <input type="radio" id="mode-enforce" name="mode" checked="@(Host.Mode == HostMode.Enforce)" @onchange="() => AskModeAsync(HostMode.Enforce)" />
+            <label for="mode-enforce">Применять</label>
+        </div>
+    </div>
+    <p class="field-hint">В режиме наблюдения агент не меняет файрвол. «Применять» — Linux с nftables (таблица inet mkfw).</p>
+</div>
+
+<div class="field" style="margin-top:16px;">
+    <span class="label">Входящие по умолчанию</span>
+    <div class="field-check" style="display:flex;flex-direction:column;gap:6px;margin-top:8px;">
+        <div>
+            <input type="radio" id="inbound-asis" name="inbound" checked="@(Host.InboundDefault == InboundDefault.AsIs)" @onchange="() => SetInboundAsync(InboundDefault.AsIs)" />
+            <label for="inbound-asis">Как есть</label>
+        </div>
+        <div>
+            <input type="radio" id="inbound-own" name="inbound" checked="@(Host.InboundDefault == InboundDefault.DenyOwnSubnet)" @onchange="() => SetInboundAsync(InboundDefault.DenyOwnSubnet)" />
+            <label for="inbound-own">Запретить из своей подсети</label>
+        </div>
+        <div>
+            <input type="radio" id="inbound-all" name="inbound" checked="@(Host.InboundDefault == InboundDefault.DenyEverywhere)" @onchange="() => SetInboundAsync(InboundDefault.DenyEverywhere)" />
+            <label for="inbound-all">Запретить отовсюду</label>
+        </div>
+    </div>
+    @if (_ownSubnets.Count > 0)
+    {
+        <p class="field-hint">Свои подсети хоста: @string.Join(", ", _ownSubnets)</p>
+    }
+    else
+    {
+        <p class="field-hint">Подсети интерфейсов появятся после снимка агента (мосты контейнеров не учитываются).</p>
+    }
+</div>
+
+<div style="margin-top:16px;">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+        <h3 style="margin:0;">Правила хоста</h3>
+        <button type="button" class="btn btn-sm btn-primary" @onclick="AskAddAsync">Добавить</button>
+    </div>
+    <div class="table-wrap" style="margin-top:8px;">
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th>Порядок</th>
+                    <th>Направление</th>
+                    <th>Действие</th>
+                    <th>Протокол</th>
+                    <th>Порты</th>
+                    <th>Адреса</th>
+                    <th>Вкл</th>
+                    <th></th>
+                </tr>
+            </thead>
+            <tbody>
+            @if (_rules.Count == 0)
+            {
+                <tr><td colspan="8" class="muted">Правил нет — добавьте разрешения после запрета входящих.</td></tr>
+            }
+            else
+            {
+                @foreach (var r in _rules)
+                {
+                    <tr>
+                        <td>@r.Order</td>
+                        <td>@(r.Direction == HostRuleDirection.In ? "Входящая" : "Исходящая")</td>
+                        <td>@(r.Action == HostRuleAction.Allow ? "Разрешить" : "Запретить")</td>
+                        <td>@ProtoRu(r.Protocol)</td>
+                        <td>@(string.IsNullOrWhiteSpace(r.Ports) ? "—" : r.Ports)</td>
+                        <td>@(string.IsNullOrWhiteSpace(r.RemoteAddresses) ? "любой" : RemoteRu(r.RemoteAddresses))</td>
+                        <td>@(r.Enabled ? "да" : "нет")</td>
+                        <td style="white-space:nowrap;">
+                            <button type="button" class="btn btn-sm btn-secondary" @onclick="() => AskEditAsync(r)">Изменить</button>
+                            <button type="button" class="btn btn-sm btn-secondary" @onclick="() => ToggleEnabledAsync(r)">@(r.Enabled ? "Выкл" : "Вкл")</button>
+                            <button type="button" class="btn btn-sm btn-danger" @onclick="() => AskDeleteAsync(r)">Удалить</button>
+                        </td>
+                    </tr>
+                }
+            }
+            </tbody>
+        </table>
+    </div>
+</div>
+
+<HostRuleEditDialog @ref="_ruleDialog" Completed="() => { }" />
+
+<div style="margin-top:16px;">
+    <h3>Предпросмотр</h3>
+    @if (_preview is null)
+    {
+        <p class="muted">Нет данных.</p>
+    }
+    else if (!_preview.Ok)
+    {
+        <p class="form-error">@_preview.ErrorRu</p>
+    }
+    else
+    {
+        <p class="muted">Хэш: @_preview.Hash · правил: @_preview.Rules.Count</p>
+        <div class="table-wrap">
+            <table class="data-table">
+                <thead>
+                    <tr>
+                        <th>Вид</th>
+                        <th>Приоритет</th>
+                        <th>Направление</th>
+                        <th>Действие</th>
+                        <th>Протокол</th>
+                        <th>Порт</th>
+                        <th>Адрес</th>
+                        <th></th>
+                    </tr>
+                </thead>
+                <tbody>
+                @foreach (var r in _preview.Rules)
+                {
+                    <tr>
+                        <td>@KindRu(r.Kind)</td>
+                        <td>@r.Priority</td>
+                        <td>@(r.Direction == "Out" ? "Исходящая" : "Входящая")</td>
+                        <td>@(r.Action == "Deny" ? "Запретить" : "Разрешить")</td>
+                        <td>@ProtoPreviewRu(r.Protocol)</td>
+                        <td>@(r.Port ?? "—")</td>
+                        <td>@AddressPreviewRu(r)</td>
+                        <td>@(r.Kind is "management" or "server" ? "всегда" : "")</td>
+                    </tr>
+                }
+                </tbody>
+            </table>
+        </div>
+        @if (_firewalldWarnings.Count > 0)
+        {
+            <div style="margin-top:12px;">
+                @foreach (var w in _firewalldWarnings)
+                {
+                    <p class="form-error">@w</p>
+                }
+            </div>
+        }
+        @if (_containerPorts.Count > 0)
+        {
+            <h4 style="margin-top:12px;">Порты контейнеров</h4>
+            <div class="table-wrap">
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th>Соответствие</th>
+                            <th>Протокол</th>
+                            <th>Что станет</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                    @foreach (var c in _containerPorts)
+                    {
+                        <tr>
+                            <td>@c.Mapping</td>
+                            <td>@c.Protocol</td>
+                            <td>@c.EffectRu</td>
+                        </tr>
+                    }
+                    </tbody>
+                </table>
+            </div>
+        }
+        @if (!string.IsNullOrWhiteSpace(_nftText))
+        {
+            <details style="margin-top:12px;">
+                <summary>Текст nft</summary>
+                <pre class="code-block" style="white-space:pre-wrap;max-height:320px;overflow:auto;margin-top:8px;">@_nftText</pre>
+            </details>
+        }
+    }
+</div>
+
+<div class="field" style="margin-top:16px;">
+    <span class="label">Статус применения</span>
+    <p>@StatusRu(Host.ApplyStatus)
+        @if (Host.DesiredVersion > 0)
+        {
+            <span class="muted"> · желаемая v@(Host.DesiredVersion) · применена v@(Host.AppliedVersion)</span>
+        }
+    </p>
+    @if (!string.IsNullOrWhiteSpace(Host.ApplyError))
+    {
+        <p class="form-error">@Host.ApplyError</p>
+    }
+    @if (Host.ApplyStatus is ApplyStatus.RolledBack or ApplyStatus.Rejected)
+    {
+        <p class="field-hint">После отката или отказа нажмите «Применить» снова — иначе агент не получит набор.</p>
+    }
+</div>
+
+@if (!string.IsNullOrEmpty(_ok))
+{
+    <p class="form-ok">@_ok</p>
+}
+@if (!string.IsNullOrEmpty(_error))
+{
+    <p class="form-error">@_error</p>
+}
+
+<div class="form-actions" style="margin-top:12px;">
+    <button type="button" class="btn btn-primary" @onclick="AskApplyAsync">Применить</button>
+    <button type="button" class="btn btn-secondary" @onclick="RefreshPreviewAsync">Обновить предпросмотр</button>
+</div>
+
+<ConfirmDialog @ref="_confirm" Completed="() => { }" />
+
+@code {
+    [Parameter] public HostListItem? Host { get; set; }
+    [Parameter] public bool IsAdmin { get; set; }
+    [Parameter] public string Actor { get; set; } = "";
+    [Parameter] public EventCallback OnChanged { get; set; }
+
+    private ConfirmDialog? _confirm;
+    private HostRuleEditDialog? _ruleDialog;
+    private List<HostRule> _rules = [];
+    private CompileResult? _preview;
+    private IReadOnlyList<string> _ownSubnets = [];
+    private IReadOnlyList<ContainerPortPreview> _containerPorts = [];
+    private IReadOnlyList<string> _firewalldWarnings = [];
+    private string? _nftText;
+    private bool _mgmtEmpty;
+    private string? _error;
+    private string? _ok;
+    private Guid? _editId;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (Host is null) return;
+        await ReloadAsync();
+    }
+
+    private async Task ReloadAsync()
+    {
+        if (Host is null) return;
+        _rules = (await Apply.ListRulesAsync(Host.Id)).ToList();
+        _mgmtEmpty = await Apply.ManagementAddressesEmptyAsync();
+        await RefreshPreviewAsync();
+    }
+
+    private async Task RefreshPreviewAsync()
+    {
+        if (Host is null) return;
+        var (result, own, containers, nft, warnings) = await Apply.PreviewAsync(Host.Id);
+        _preview = result;
+        _ownSubnets = own;
+        _containerPorts = containers;
+        _nftText = nft;
+        _firewalldWarnings = warnings;
+    }
+
+    private async Task AskModeAsync(HostMode mode)
+    {
+        if (Host is null || _confirm is null) return;
+        if (mode == Host.Mode) return;
+        var msg = mode == HostMode.Enforce
+            ? "Включить применение правил на этом хосте? Агент создаст на хосте свою таблицу nftables mkfw. Запреты MK FW действуют всегда; разрешения не открывают порты, закрытые самим firewalld."
+            : "Правила MK FW будут сняты с хоста (таблица inet mkfw удалится), он вернётся к своим собственным правилам. Список правил в панели сохранится.";
+        await _confirm.ShowAsync(msg, async () =>
+        {
+            try
+            {
+                await Apply.SetModeAsync(Host.Id, mode, Actor, UserRole.Admin);
+                _ok = mode == HostMode.MonitorOnly
+                    ? "Режим «Только наблюдение»: агент снимет правила на следующем опросе."
+                    : "Режим «Применять»: набор отправлен агенту.";
+                _error = null;
+                await OnChanged.InvokeAsync();
+            }
+            catch (Exception ex)
+            {
+                _error = ex.Message;
+                _ok = null;
+            }
+        }, title: "Смена режима", confirmText: "Продолжить");
+    }
+
+    private async Task SetInboundAsync(InboundDefault inbound)
+    {
+        if (Host is null) return;
+        try
+        {
+            await Apply.SetInboundDefaultAsync(Host.Id, inbound, Actor, UserRole.Admin);
+            _ok = "Сохранено.";
+            _error = null;
+            await OnChanged.InvokeAsync();
+            await RefreshPreviewAsync();
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+            _ok = null;
+        }
+    }
+
+    private async Task AskAddAsync()
+    {
+        if (_ruleDialog is null) return;
+        _editId = null;
+        await _ruleDialog.ShowAddAsync(SaveDraftAsync);
+    }
+
+    private async Task AskEditAsync(HostRule r)
+    {
+        if (_ruleDialog is null) return;
+        _editId = r.Id;
+        await _ruleDialog.ShowEditAsync(
+            r.Action.ToString(),
+            r.Protocol.ToString(),
+            r.Ports,
+            r.RemoteAddresses,
+            r.Comment ?? "",
+            r.Enabled,
+            SaveDraftAsync);
+    }
+
+    private async Task SaveDraftAsync(HostRuleDraft draft)
+    {
+        if (Host is null || _ruleDialog is null) return;
+        try
+        {
+            var order = _editId is Guid id
+                ? _rules.First(r => r.Id == id).Order
+                : (_rules.Count == 0 ? 0 : _rules.Max(r => r.Order) + 1);
+            var withOrder = new HostRuleDraft
+            {
+                Order = order,
+                Direction = draft.Direction,
+                Action = draft.Action,
+                Protocol = draft.Protocol,
+                Ports = draft.Ports,
+                RemoteAddresses = draft.RemoteAddresses,
+                Comment = draft.Comment,
+                Enabled = draft.Enabled,
+            };
+            if (_editId is Guid rid)
+            {
+                await Apply.UpdateRuleAsync(Host.Id, rid, withOrder, Actor, UserRole.Admin);
+            }
+            else
+            {
+                await Apply.AddRuleAsync(Host.Id, withOrder, Actor, UserRole.Admin);
+            }
+
+            _ruleDialog.Close();
+            _ok = "Правило сохранено.";
+            await ReloadAsync();
+            await OnChanged.InvokeAsync();
+        }
+        catch (Exception ex)
+        {
+            _ruleDialog.SetError(ex.Message);
+        }
+    }
+
+    private async Task ToggleEnabledAsync(HostRule r)
+    {
+        if (Host is null) return;
+        var draft = new HostRuleDraft
+        {
+            Order = r.Order,
+            Direction = r.Direction == HostRuleDirection.Out ? RuleDirection.Out : RuleDirection.In,
+            Action = r.Action == HostRuleAction.Deny ? RuleAction.Deny : RuleAction.Allow,
+            Protocol = r.Protocol switch
+            {
+                HostRuleProtocol.Udp => RuleProtocol.Udp,
+                HostRuleProtocol.Icmp => RuleProtocol.Icmp,
+                HostRuleProtocol.Any => RuleProtocol.Any,
+                _ => RuleProtocol.Tcp,
+            },
+            Ports = r.Ports,
+            RemoteAddresses = r.RemoteAddresses,
+            Comment = r.Comment,
+            Enabled = !r.Enabled,
+        };
+        await Apply.UpdateRuleAsync(Host.Id, r.Id, draft, Actor, UserRole.Admin);
+        await ReloadAsync();
+        await OnChanged.InvokeAsync();
+    }
+
+    private async Task AskDeleteAsync(HostRule r)
+    {
+        if (Host is null || _confirm is null) return;
+        await _confirm.ShowAsync(
+            $"Удалить правило ({ProtoRu(r.Protocol)} {r.Ports})?",
+            async () =>
+            {
+                await Apply.DeleteRuleAsync(Host.Id, r.Id, Actor, UserRole.Admin);
+                await ReloadAsync();
+                await OnChanged.InvokeAsync();
+            },
+            title: "Удаление правила",
+            confirmText: "Удалить");
+    }
+
+    private async Task AskApplyAsync()
+    {
+        if (Host is null || _confirm is null) return;
+        await _confirm.ShowAsync(
+            "Применить правила на хосте? Агент запишет таблицу nftables inet mkfw (вход и порты контейнеров до DNAT). При потере связи — откат к прежней таблице.",
+            async () =>
+            {
+                try
+                {
+                    await Apply.RequestApplyAsync(Host.Id, Actor, UserRole.Admin);
+                    _ok = "Запрос отправлен — агент применит на следующем опросе.";
+                    _error = null;
+                    await OnChanged.InvokeAsync();
+                }
+                catch (Exception ex)
+                {
+                    _error = ex.Message;
+                    _ok = null;
+                }
+            },
+            title: "Применение",
+            confirmText: "Применить");
+    }
+
+    private static string ProtoRu(HostRuleProtocol p) => p switch
+    {
+        HostRuleProtocol.Udp => "UDP",
+        HostRuleProtocol.Icmp => "ICMP",
+        HostRuleProtocol.Any => "Любой",
+        _ => "TCP",
+    };
+
+    private static string ProtoPreviewRu(string? protocol) => protocol switch
+    {
+        "Udp" or "UDP" or "udp" => "UDP",
+        "Icmp" or "ICMP" or "icmp" => "ICMP",
+        "Any" or "ANY" or "any" => "Любой",
+        "Tcp" or "TCP" or "tcp" => "TCP",
+        _ => protocol ?? "—",
+    };
+
+    private static string AddressPreviewRu(CompiledFirewallRule r)
+    {
+        var family = string.Equals(r.Family, "ipv6", StringComparison.OrdinalIgnoreCase) ? "IPv6" : "IPv4";
+        var addr = string.IsNullOrWhiteSpace(r.RemoteAddress) ? "любой" : r.RemoteAddress;
+        return $"{family}: {addr}";
+    }
+
+    private static string RemoteRu(string raw) =>
+        raw.Replace(ApplyConstants.OwnSubnetMacro, "своя подсеть", StringComparison.Ordinal);
+
+    private static string KindRu(string kind) => kind switch
+    {
+        "management" => "Адреса управления",
+        "server" => "Сервер управления",
+        "host" => "Правило хоста",
+        "inbound-default" => "Входящие по умолчанию",
+        _ => kind,
+    };
+
+    private static string StatusRu(ApplyStatus s) => s switch
+    {
+        ApplyStatus.Pending => "Ожидает",
+        ApplyStatus.Applied => "Применено",
+        ApplyStatus.RolledBack => "Откат",
+        ApplyStatus.Rejected => "Отклонено агентом",
+        ApplyStatus.PendingClear => "Ожидает снятия",
+        ApplyStatus.Cleared => "Снято",
+        _ => "Нет",
+    };
+}

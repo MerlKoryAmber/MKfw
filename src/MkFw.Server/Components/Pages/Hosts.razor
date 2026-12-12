@@ -179,6 +179,7 @@
     private static string ModeLabel(HostMode mode) => mode switch
     {
         HostMode.MonitorOnly => "Только наблюдение",
+        HostMode.Enforce => "Применять",
         _ => mode.ToString(),
     };
 

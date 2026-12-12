@@ -1,5 +1,6 @@
 using System.Text.Json;
 using MkFw.Contracts.Agent;
+using MkFw.Contracts.Apply;
 
 namespace MkFw.Server.Agents.Monitoring;
 
@@ -25,8 +26,8 @@ public static class RuleDiff
     {
         var oldPayload = ParsePayload(previousRulesJson);
         var newPayload = ParsePayload(newRulesJson);
-        var oldRules = oldPayload.Rules?.ToList() ?? [];
-        var newRules = newPayload.Rules?.ToList() ?? [];
+        var oldRules = FirewallRuleFilters.WithoutContainerZones(oldPayload.Rules).ToList();
+        var newRules = FirewallRuleFilters.WithoutContainerZones(newPayload.Rules).ToList();
 
         var oldByIdentity = oldRules.GroupBy(IdentityKey).ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
         var newByIdentity = newRules.GroupBy(IdentityKey).ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
@@ -55,19 +56,21 @@ public static class RuleDiff
             }
         }
 
-        var metaChanged = !string.Equals(oldPayload.RawText, newPayload.RawText, StringComparison.Ordinal)
-                          || !string.Equals(oldPayload.DetailJson, newPayload.DetailJson, StringComparison.Ordinal);
+        var metaChanged = !string.Equals(
+                               NormalizeMeta(oldPayload),
+                               NormalizeMeta(newPayload),
+                               StringComparison.Ordinal);
 
         var descriptions = new List<string>();
         foreach (var r in added.Take(20))
         {
-            descriptions.Add("+ " + Describe(r));
+            descriptions.Add("+ " + FirewallRuleDescribe.Describe(r));
         }
 
         var room = 20 - descriptions.Count;
         foreach (var r in removed.Take(Math.Max(0, room)))
         {
-            descriptions.Add("− " + Describe(r));
+            descriptions.Add("− " + FirewallRuleDescribe.Describe(r));
         }
 
         room = 20 - descriptions.Count;
@@ -84,55 +87,61 @@ public static class RuleDiff
         return new Result(added.Count, removed.Count, changed.Count, metaChanged, descriptions);
     }
 
-    private static FirewallPayload ParsePayload(string? json)
+    /// <summary>
+    /// Ключ: зона/группа + имя + направление; для rich — полный нормализованный текст.
+    /// </summary>
+    internal static string IdentityKey(FirewallRuleDto r)
     {
-        if (string.IsNullOrWhiteSpace(json))
+        var zone = r.ProfileOrZone ?? "";
+        var group = r.Group ?? "";
+        var name = r.Name ?? "";
+        var dir = r.Direction ?? "";
+
+        if (IsRich(r))
         {
-            return new FirewallPayload { Rules = [] };
+            return string.Join('|', zone, group, name, dir, NormalizeRich(r.Extra));
         }
 
-        try
-        {
-            return JsonSerializer.Deserialize<FirewallPayload>(json, JsonOptions)
-                   ?? new FirewallPayload { Rules = [] };
-        }
-        catch (JsonException)
-        {
-            return new FirewallPayload { Rules = [] };
-        }
-    }
-
-    /// <summary>Стабильная идентичность (без портов/адресов/включения — они в «изменено»).</summary>
-    private static string IdentityKey(FirewallRuleDto r) =>
-        string.Join('|',
-            r.Name ?? "",
-            r.Direction,
+        // зона/группа + имя + направление (+ протокол/приложение/служба — не порты: порты → «изменено»)
+        return string.Join('|',
+            zone,
+            group,
+            name,
+            dir,
             r.Protocol ?? "",
             r.Application ?? "",
-            r.Service ?? "",
-            r.ProfileOrZone ?? "");
+            r.Service ?? "");
+    }
+
+    private static bool IsRich(FirewallRuleDto r) =>
+        string.Equals(r.Name, "rich", StringComparison.OrdinalIgnoreCase)
+        || (!string.IsNullOrWhiteSpace(r.Extra) && r.Extra.Contains("rule ", StringComparison.Ordinal));
+
+    private static string NormalizeRich(string? extra) =>
+        string.IsNullOrWhiteSpace(extra) ? "" : string.Join(' ', extra.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
 
     private static bool ContentEquals(FirewallRuleDto a, FirewallRuleDto b) =>
         a.Enabled == b.Enabled
         && string.Equals(a.Action, b.Action, StringComparison.Ordinal)
-        && string.Equals(a.Extra ?? "", b.Extra ?? "", StringComparison.Ordinal)
         && string.Equals(a.Group ?? "", b.Group ?? "", StringComparison.Ordinal)
         && string.Equals(a.Source ?? "", b.Source ?? "", StringComparison.Ordinal)
         && string.Equals(a.LocalPorts ?? "", b.LocalPorts ?? "", StringComparison.Ordinal)
         && string.Equals(a.RemotePorts ?? "", b.RemotePorts ?? "", StringComparison.Ordinal)
         && string.Equals(a.LocalAddresses ?? "", b.LocalAddresses ?? "", StringComparison.Ordinal)
-        && string.Equals(a.RemoteAddresses ?? "", b.RemoteAddresses ?? "", StringComparison.Ordinal);
+        && string.Equals(a.RemoteAddresses ?? "", b.RemoteAddresses ?? "", StringComparison.Ordinal)
+        // Extra для rich уже в IdentityKey; для прочих — в содержимом
+        && (IsRich(a) || string.Equals(a.Extra ?? "", b.Extra ?? "", StringComparison.Ordinal));
 
     private static string DescribeChange(FirewallRuleDto o, FirewallRuleDto n)
     {
-        var name = string.IsNullOrWhiteSpace(n.Name) ? "без имени" : n.Name!;
         var fields = DiffFields(o, n).Take(3).ToList();
+        var label = FirewallRuleDescribe.Describe(n);
         if (fields.Count == 0)
         {
-            return "~ " + Describe(n);
+            return "~ " + label;
         }
 
-        return "~ " + name + ": " + string.Join(", ", fields);
+        return "~ " + label + ": " + string.Join(", ", fields);
     }
 
     private static IEnumerable<string> DiffFields(FirewallRuleDto o, FirewallRuleDto n)
@@ -172,22 +181,46 @@ public static class RuleDiff
         {
             yield return $"группа: {Disp(o.Group)} → {Disp(n.Group)}";
         }
+    }
 
-        if (!string.Equals(o.Extra ?? "", n.Extra ?? "", StringComparison.Ordinal))
+    private static string NormalizeMeta(FirewallPayload payload)
+    {
+        // activeZones с docker/podman не участвуют — только backend + defaultZone
+        if (string.IsNullOrWhiteSpace(payload.DetailJson) && string.IsNullOrWhiteSpace(payload.RawText))
         {
-            yield return $"доп.: {Disp(o.Extra)} → {Disp(n.Extra)}";
+            return "";
+        }
+
+        try
+        {
+            using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(payload.DetailJson) ? "{}" : payload.DetailJson);
+            var root = doc.RootElement;
+            var backend = root.TryGetProperty("backend", out var b) ? b.GetString() ?? "" : "";
+            var def = root.TryGetProperty("defaultZone", out var d) ? d.GetString() ?? "" : "";
+            return backend + "|" + def + "|" + (payload.RawText ?? "");
+        }
+        catch (JsonException)
+        {
+            return payload.RawText ?? "";
         }
     }
 
-    private static string Describe(FirewallRuleDto r)
+    private static FirewallPayload ParsePayload(string? json)
     {
-        var name = string.IsNullOrWhiteSpace(r.Name) ? "без имени" : r.Name;
-        var dir = DirRu(r.Direction);
-        var act = ActRu(r.Action);
-        var proto = string.IsNullOrWhiteSpace(r.Protocol) ? "" : $" {r.Protocol}";
-        var ports = string.IsNullOrWhiteSpace(r.LocalPorts) ? "" : $" порты {r.LocalPorts}";
-        var en = r.Enabled ? "" : " (выкл.)";
-        return $"{name}: {dir}, {act}{proto}{ports}{en}";
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return new FirewallPayload { Rules = [] };
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize<FirewallPayload>(json, JsonOptions)
+                   ?? new FirewallPayload { Rules = [] };
+        }
+        catch (JsonException)
+        {
+            return new FirewallPayload { Rules = [] };
+        }
     }
 
     private static string EnabledRu(bool enabled) => enabled ? "включено" : "выключено";
@@ -196,21 +229,13 @@ public static class RuleDiff
     {
         "Local" => "локальное",
         "Gpo" or "GPO" => "GPO",
+        "MkFw" => "MK FW",
         "Other" => "другое",
         "Unknown" or null or "" => "—",
         _ => s,
     };
 
     private static string Disp(string? v) => string.IsNullOrWhiteSpace(v) ? "—" : v;
-
-    private static string DirRu(string? d) => d switch
-    {
-        "In" or "Inbound" => "вход",
-        "Out" or "Outbound" => "выход",
-        "Forward" => "транзит",
-        "Unknown" => "—",
-        _ => string.IsNullOrWhiteSpace(d) ? "—" : d,
-    };
 
     private static string ActRu(string? a) => a switch
     {

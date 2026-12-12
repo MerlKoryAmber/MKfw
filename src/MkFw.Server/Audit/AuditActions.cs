@@ -27,6 +27,15 @@ public static class AuditActions
     public const string HostRulesReceived = "host.rules_received";
     public const string HostRulesChanged = "host.rules_changed";
     public const string HostNetStatsOverride = "host.netstats_override";
+    public const string HostRuleAdd = "host.rule_add";
+    public const string HostRuleUpdate = "host.rule_update";
+    public const string HostRuleDelete = "host.rule_delete";
+    public const string HostModeChange = "host.mode_change";
+    public const string HostInboundDefaultChange = "host.inbound_default_change";
+    public const string HostApplyRequested = "host.apply_requested";
+    public const string HostApplyClearRequested = "host.apply_clear_requested";
+    public const string HostApplyResult = "host.apply_result";
+    public const string HostApplyResultStale = "host.apply_result_stale";
 
     private static readonly IReadOnlyDictionary<string, string> DisplayNamesRu =
         new Dictionary<string, string>(StringComparer.Ordinal)
@@ -56,6 +65,15 @@ public static class AuditActions
             [HostRulesReceived] = "Получены правила хоста",
             [HostRulesChanged] = "Правила хоста изменились",
             [HostNetStatsOverride] = "Переопределение статистики сети хоста",
+            [HostRuleAdd] = "Добавлено правило хоста",
+            [HostRuleUpdate] = "Изменено правило хоста",
+            [HostRuleDelete] = "Удалено правило хоста",
+            [HostModeChange] = "Смена режима хоста",
+            [HostInboundDefaultChange] = "Смена входящих по умолчанию",
+            [HostApplyRequested] = "Запрошено применение",
+            [HostApplyClearRequested] = "Запрошено снятие правил MK FW",
+            [HostApplyResult] = "Итог применения на агенте",
+            [HostApplyResultStale] = "Итог применения (устаревшая версия)",
         };
 
     public static IReadOnlyList<(string Code, string DisplayNameRu)> AllForFilter { get; } =

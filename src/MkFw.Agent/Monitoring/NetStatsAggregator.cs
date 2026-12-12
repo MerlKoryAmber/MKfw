@@ -41,6 +41,7 @@ public sealed class NetStatsAggregator
     private string? _dnsHost;
     private TimeSpan _dnsTtl = TimeSpan.FromMinutes(5);
     private HashSet<string> _localAddressKeys = new(StringComparer.OrdinalIgnoreCase);
+    private List<(System.Net.IPAddress Network, int Prefix)> _bridgeCidrs = [];
 
     private sealed class Agg
     {
@@ -61,6 +62,25 @@ public sealed class NetStatsAggregator
         lock (_gate)
         {
             _localAddressKeys = set;
+        }
+    }
+
+    /// <summary>Подсети мостов контейнеров — связи с ними не записываем.</summary>
+    public void ConfigureContainerBridgeCidrs(IEnumerable<string> cidrs)
+    {
+        var list = new List<(IPAddress, int)>();
+        foreach (var c in cidrs)
+        {
+            var slash = c.IndexOf('/');
+            if (slash <= 0) continue;
+            if (!IPAddress.TryParse(c[..slash], out var net)) continue;
+            if (!int.TryParse(c[(slash + 1)..], out var prefix)) continue;
+            list.Add((net, prefix));
+        }
+
+        lock (_gate)
+        {
+            _bridgeCidrs = list;
         }
     }
 
@@ -119,6 +139,11 @@ public sealed class NetStatsAggregator
     {
         var when = at ?? DateTimeOffset.UtcNow;
         if (IsLoopbackOrSelf(remoteAddress))
+        {
+            return;
+        }
+
+        if (IsContainerBridgeAddress(remoteAddress))
         {
             return;
         }
@@ -240,6 +265,32 @@ public sealed class NetStatsAggregator
         {
             return _localAddressKeys.Contains(remoteAddress);
         }
+    }
+
+    private bool IsContainerBridgeAddress(string? remoteAddress)
+    {
+        if (string.IsNullOrWhiteSpace(remoteAddress) || !IPAddress.TryParse(remoteAddress, out var ip))
+        {
+            return false;
+        }
+
+        lock (_gate)
+        {
+            foreach (var (network, prefix) in _bridgeCidrs)
+            {
+                if (network.AddressFamily != ip.AddressFamily)
+                {
+                    continue;
+                }
+
+                if (MkFw.Contracts.Apply.CidrList.ContainsIp($"{network}/{prefix}", ip))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     private bool IsServerTraffic(string direction, string? remoteAddress, int? remotePort, int? localPort)

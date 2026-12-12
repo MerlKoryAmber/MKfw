@@ -1,8 +1,10 @@
 @page "/audit"
 @attribute [Authorize]
+@using Microsoft.EntityFrameworkCore
 @using MkFw.Server.Audit
-@using MkFw.Server.Settings
+@using MkFw.Server.Data
 @inject IAuditService Audit
+@inject MkFwDbContext Db
 @rendermode InteractiveServer
 
 <PageTitle>Журнал — MK FW</PageTitle>
@@ -26,6 +28,17 @@
             </select>
         </div>
         <div class="field">
+            <label for="f-host">Хост</label>
+            <select id="f-host" class="input" @bind="_hostId">
+                <option value="">Все хосты</option>
+                @foreach (var h in _hosts)
+                {
+                    <option value="@h.Id.ToString("D")">@h.Hostname</option>
+                }
+            </select>
+            <p class="field-hint">По имени хоста, не по идентификатору.</p>
+        </div>
+        <div class="field">
             <label for="f-from">С (МСК)</label>
             <input id="f-from" type="datetime-local" class="input" @bind="_fromLocal" />
         </div>
@@ -41,15 +54,15 @@
 
 <div class="panel-card">
     <div class="table-wrap">
-        <table class="data-table">
+        <table class="data-table audit-table">
             <thead>
                 <tr>
-                    <th>Время (МСК)</th>
-                    <th>Кто</th>
-                    <th>Действие</th>
-                    <th>Объект</th>
-                    <th>Было</th>
-                    <th>Стало</th>
+                    <th class="col-time">Время (МСК)</th>
+                    <th class="col-who">Кто</th>
+                    <th class="col-action">Действие</th>
+                    <th class="col-object">Объект</th>
+                    <th class="col-before">Было</th>
+                    <th class="col-after">Стало</th>
                 </tr>
             </thead>
             <tbody>
@@ -65,13 +78,23 @@
             {
                 @foreach (var row in _result.Items)
                 {
+                    var target = AuditDisplay.TargetDisplay(row.Target, row.Action, _hostNames);
                     <tr>
-                        <td>@ToMoscow(row.TimeUtc)</td>
-                        <td>@row.Actor</td>
-                        <td>@AuditActions.ToDisplayNameRu(row.Action)</td>
-                        <td>@TargetDisplay(row.Target)</td>
-                        <td class="cell-wrap">@(row.Before ?? "—")</td>
-                        <td class="cell-wrap">@(row.After ?? "—")</td>
+                        <td class="col-time nowrap">@ToMoscow(row.TimeUtc)</td>
+                        <td class="col-who">@AuditDisplay.ActorRu(row.Actor, row.Target, _hostNames)</td>
+                        <td class="col-action">@AuditActions.ToDisplayNameRu(row.Action)</td>
+                        <td class="col-object" title="@target.Title">
+                            @if (target.Href is not null)
+                            {
+                                <a href="@target.Href">@target.Text</a>
+                            }
+                            else
+                            {
+                                @target.Text
+                            }
+                        </td>
+                        <td class="col-before"><AuditValueCell Text="@AuditDisplay.ValueRu(row.Before, row.Action)" /></td>
+                        <td class="col-after"><AuditValueCell Text="@AuditDisplay.ValueRu(row.After, row.Action)" /></td>
                     </tr>
                 }
             }
@@ -90,30 +113,35 @@
 </div>
 
 @code {
-    // Ключи настроек в журнале — русским названием (§21: snake_case в интерфейсе не показываем).
-    private static string TargetDisplay(string? target) =>
-        string.IsNullOrEmpty(target) ? "—"
-        : SettingRegistry.TryGet(target, out var def) ? $"Настройка «{def.DisplayNameRu}»"
-        : target;
-
     private static readonly TimeZoneInfo Moscow =
         TimeZoneInfo.FindSystemTimeZoneById(
             OperatingSystem.IsWindows() ? "Russian Standard Time" : "Europe/Moscow");
 
     private string? _actor;
     private string? _action;
+    private string _hostId = "";
     private DateTime? _fromLocal;
     private DateTime? _toLocal;
     private int _page = 1;
     private const int PageSize = 50;
     private AuditQueryResult? _result;
+    private List<(Guid Id, string Hostname)> _hosts = [];
+    private Dictionary<Guid, string> _hostNames = new();
 
     private int TotalPages =>
         _result is null || _result.TotalCount == 0
             ? 1
             : (int)Math.Ceiling(_result.TotalCount / (double)PageSize);
 
-    protected override Task OnInitializedAsync() => SearchAsync();
+    protected override async Task OnInitializedAsync()
+    {
+        _hosts = await Db.Hosts.AsNoTracking()
+            .OrderBy(h => h.Hostname)
+            .Select(h => new ValueTuple<Guid, string>(h.Id, h.Hostname))
+            .ToListAsync();
+        _hostNames = _hosts.ToDictionary(h => h.Id, h => h.Hostname);
+        await SearchAsync();
+    }
 
     private async Task GoPageAsync(int page)
     {
@@ -144,6 +172,7 @@
         {
             Actor = string.IsNullOrWhiteSpace(_actor) ? null : _actor,
             Action = string.IsNullOrWhiteSpace(_action) ? null : _action,
+            Target = string.IsNullOrWhiteSpace(_hostId) ? null : _hostId,
             FromUtc = fromUtc,
             ToUtc = toUtc,
             Page = _page,

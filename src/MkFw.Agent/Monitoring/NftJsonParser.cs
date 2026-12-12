@@ -43,6 +43,10 @@ public static class NftJsonParser
                 var family = rule.TryGetProperty("family", out var f) ? f.GetString() : null;
                 var tableName = rule.TryGetProperty("table", out var rt) ? rt.GetString() : currentTable;
                 var chainName = rule.TryGetProperty("chain", out var rc) ? rc.GetString() : currentChain;
+                var comment = GuessComment(rule, expr);
+                var isMkFw = string.Equals(tableName, "mkfw", StringComparison.OrdinalIgnoreCase)
+                             || MkFw.Contracts.Apply.NftRulesetBuilder.IsMkFwComment(comment)
+                             || MkFw.Contracts.Apply.NftRulesetBuilder.IsMkFwComment(expr);
                 var action = GuessAction(expr);
                 var protocol = GuessProtocol(expr);
                 var ports = GuessPorts(expr);
@@ -54,9 +58,11 @@ public static class NftJsonParser
                     Enabled = true,
                     Protocol = protocol,
                     LocalPorts = ports,
-                    ProfileOrZone = family,
-                    Source = "Local",
-                    Extra = Truncate(expr, 500),
+                    ProfileOrZone = string.Equals(tableName, "mkfw", StringComparison.OrdinalIgnoreCase)
+                        ? "mkfw"
+                        : family,
+                    Source = isMkFw ? "MkFw" : "Local",
+                    Extra = Truncate(string.IsNullOrWhiteSpace(comment) ? expr : comment + " " + expr, 500),
                 });
             }
         }
@@ -115,6 +121,22 @@ public static class NftJsonParser
         var end = rest.IndexOfAny([',', '}', ']']);
         var token = end < 0 ? rest : rest[..end];
         return token.Trim().Trim('"');
+    }
+
+    private static string? GuessComment(JsonElement rule, string expr)
+    {
+        if (rule.TryGetProperty("comment", out var c) && c.ValueKind == JsonValueKind.String)
+        {
+            return c.GetString();
+        }
+
+        // comment в expr: {"comment":"mkfw:host:1"}
+        const string marker = "\"comment\":\"";
+        var idx = expr.IndexOf(marker, StringComparison.Ordinal);
+        if (idx < 0) return null;
+        var start = idx + marker.Length;
+        var end = expr.IndexOf('"', start);
+        return end > start ? expr[start..end] : null;
     }
 
     private static string Truncate(string value, int max) =>

@@ -1,0 +1,167 @@
+@using MkFw.Contracts.Apply
+
+@if (_visible)
+{
+    <div class="modal-backdrop" @onclick="Cancel">
+        <div class="modal-card modal-card-wide panel-card" @onclick:stopPropagation="true">
+            <h2 class="modal-title">@(_isEdit ? "Изменить правило" : "Новое правило")</h2>
+
+            <div class="field">
+                <label for="hr-dir">Направление</label>
+                <select id="hr-dir" class="input" @bind="_draftDir">
+                    <option value="In">Входящая</option>
+                    <option value="Out" disabled="disabled">Исходящая — в следующем этапе</option>
+                </select>
+                <p class="field-hint">Исходящие правила в этом этапе не применяются (следующий этап).</p>
+            </div>
+            <div class="field">
+                <label for="hr-act">Действие</label>
+                <select id="hr-act" class="input" @bind="_draftAct">
+                    <option value="Allow">Разрешить</option>
+                    <option value="Deny">Запретить</option>
+                </select>
+            </div>
+            <div class="field">
+                <label for="hr-proto">Протокол</label>
+                <select id="hr-proto" class="input" @bind="_draftProto">
+                    <option value="Tcp">TCP</option>
+                    <option value="Udp">UDP</option>
+                    <option value="Icmp">ICMP</option>
+                    <option value="Any">Любой</option>
+                </select>
+            </div>
+            <div class="field">
+                <label for="hr-ports">Порты</label>
+                <input id="hr-ports" class="input" @bind="_draftPorts" />
+                <p class="field-hint">Формат: 22,80,8000-8100. Для ICMP и «Любой» оставьте пустым.</p>
+            </div>
+            <div class="field">
+                <label for="hr-remote">Удалённые адреса</label>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                    <input id="hr-remote" class="input" style="flex:1;min-width:200px;" @bind="_draftRemote" />
+                    <button type="button" class="btn btn-secondary" @onclick="InsertOwnSubnet">Своя подсеть</button>
+                </div>
+                <p class="field-hint">CIDR/IP через запятую или макрос «своя подсеть». Пусто — любой адрес.</p>
+            </div>
+            <div class="field">
+                <label for="hr-comment">Комментарий</label>
+                <input id="hr-comment" class="input" @bind="_draftComment" />
+            </div>
+            <div class="field-check">
+                <input type="checkbox" id="hr-enabled" @bind="_draftEnabled" />
+                <label for="hr-enabled">Включено</label>
+            </div>
+            @if (!string.IsNullOrEmpty(_error))
+            {
+                <p class="form-error">@_error</p>
+            }
+            <div class="form-actions">
+                <button type="button" class="btn btn-primary" @onclick="SaveAsync">Сохранить</button>
+                <button type="button" class="btn btn-secondary" @onclick="Cancel">Отмена</button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public EventCallback Completed { get; set; }
+
+    private bool _visible;
+    private bool _isEdit;
+    private string? _error;
+    private Func<HostRuleDraft, Task>? _onSave;
+
+    private string _draftDir = "In";
+    private string _draftAct = "Allow";
+    private string _draftProto = "Tcp";
+    private string _draftPorts = "";
+    private string _draftRemote = "";
+    private string _draftComment = "";
+    private bool _draftEnabled = true;
+
+    public Task ShowAddAsync(Func<HostRuleDraft, Task> onSave)
+    {
+        _isEdit = false;
+        _error = null;
+        _onSave = onSave;
+        _draftDir = "In";
+        _draftAct = "Allow";
+        _draftProto = "Tcp";
+        _draftPorts = "";
+        _draftRemote = "";
+        _draftComment = "";
+        _draftEnabled = true;
+        _visible = true;
+        return InvokeAsync(StateHasChanged);
+    }
+
+    public Task ShowEditAsync(
+        string act,
+        string proto,
+        string ports,
+        string remote,
+        string comment,
+        bool enabled,
+        Func<HostRuleDraft, Task> onSave)
+    {
+        _isEdit = true;
+        _error = null;
+        _onSave = onSave;
+        _draftDir = "In";
+        _draftAct = act;
+        _draftProto = proto;
+        _draftPorts = ports;
+        _draftRemote = remote;
+        _draftComment = comment;
+        _draftEnabled = enabled;
+        _visible = true;
+        return InvokeAsync(StateHasChanged);
+    }
+
+    public void SetError(string? error)
+    {
+        _error = error;
+        _ = InvokeAsync(StateHasChanged);
+    }
+
+    public void Close()
+    {
+        _visible = false;
+        _onSave = null;
+        _error = null;
+    }
+
+    private void InsertOwnSubnet() =>
+        _draftRemote = string.IsNullOrWhiteSpace(_draftRemote)
+            ? ApplyConstants.OwnSubnetMacro
+            : _draftRemote.TrimEnd(',', ' ') + "," + ApplyConstants.OwnSubnetMacro;
+
+    private Task Cancel()
+    {
+        Close();
+        return InvokeAsync(StateHasChanged);
+    }
+
+    private async Task SaveAsync()
+    {
+        if (_onSave is null) return;
+        var draft = new HostRuleDraft
+        {
+            Direction = RuleDirection.In,
+            Action = _draftAct == "Deny" ? RuleAction.Deny : RuleAction.Allow,
+            Protocol = _draftProto switch
+            {
+                "Udp" => RuleProtocol.Udp,
+                "Icmp" => RuleProtocol.Icmp,
+                "Any" => RuleProtocol.Any,
+                _ => RuleProtocol.Tcp,
+            },
+            Ports = _draftPorts,
+            RemoteAddresses = _draftRemote,
+            Comment = _draftComment,
+            Enabled = _draftEnabled,
+        };
+        await _onSave(draft);
+        await Completed.InvokeAsync();
+    }
+}

@@ -3,22 +3,24 @@ using System.Text;
 
 namespace MkFw.Agent.Monitoring;
 
-/// <summary>Запуск внешних команд чтения: stdout/stderr асинхронно, таймаут через CT, ArgumentList.</summary>
+/// <summary>Запуск внешних команд: stdout/stderr асинхронно, таймаут через CT, ArgumentList; опционально stdin.</summary>
 internal static class ProcessRunner
 {
     public static (int ExitCode, string Stdout, string Stderr) Run(
         string fileName,
         IEnumerable<string> arguments,
-        TimeSpan timeout)
+        TimeSpan timeout,
+        string? stdin = null)
     {
         using var cts = new CancellationTokenSource(timeout);
-        return RunAsync(fileName, arguments, cts.Token).GetAwaiter().GetResult();
+        return RunAsync(fileName, arguments, cts.Token, stdin).GetAwaiter().GetResult();
     }
 
     public static async Task<(int ExitCode, string Stdout, string Stderr)> RunAsync(
         string fileName,
         IEnumerable<string> arguments,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? stdin = null)
     {
         try
         {
@@ -29,6 +31,7 @@ internal static class ProcessRunner
                     FileName = fileName,
                     RedirectStandardOutput = true,
                     RedirectStandardError = true,
+                    RedirectStandardInput = stdin is not null,
                     UseShellExecute = false,
                     CreateNoWindow = true,
                 },
@@ -60,6 +63,26 @@ internal static class ProcessRunner
 
             p.BeginOutputReadLine();
             p.BeginErrorReadLine();
+
+            if (stdin is not null)
+            {
+                try
+                {
+                    await p.StandardInput.WriteAsync(stdin.AsMemory(), cancellationToken).ConfigureAwait(false);
+                    await p.StandardInput.FlushAsync(cancellationToken).ConfigureAwait(false);
+                    p.StandardInput.Close();
+                }
+                catch (OperationCanceledException)
+                {
+                    try { p.Kill(entireProcessTree: true); } catch { /* */ }
+                    return (-1, stdout.ToString(), stderr.ToString());
+                }
+                catch
+                {
+                    try { p.Kill(entireProcessTree: true); } catch { /* */ }
+                    return (-1, stdout.ToString(), stderr.ToString());
+                }
+            }
 
             try
             {

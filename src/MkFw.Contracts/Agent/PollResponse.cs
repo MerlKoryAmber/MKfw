@@ -21,5 +21,11 @@ public sealed class PollResponse
     public int NetStatsMaxPerBatch { get; init; }
 
     public int NetStatsAgentBufferMb { get; init; }
+
+    /// <summary>Версия желаемого состояния; 0 — не применять.</summary>
+    public long DesiredVersion { get; init; }
+
+    /// <summary>Снять все правила MK FW на хосте (кнопка панели).</summary>
+    public bool ClearRules { get; init; }
 }
 

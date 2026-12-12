@@ -1,5 +1,7 @@
 using System.Text.Json;
 using MkFw.Contracts.Agent;
+using MkFw.Contracts.Apply;
+using MkFw.Server.Agents.Apply;
 using MkFw.Server.Agents.Monitoring;
 
 namespace MkFw.Server.Agents;
@@ -210,6 +212,99 @@ public static class AgentEndpointMapper
             try
             {
                 await netStats.AcceptBatchAsync(hostId, body, ct).ConfigureAwait(false);
+                return Results.Ok();
+            }
+            catch (AgentProtocolException ex)
+            {
+                return Results.Json(new { error = ex.Message }, JsonOptions, statusCode: ex.StatusCode);
+            }
+        });
+
+        group.MapGet("/desired", async (
+            HttpContext http,
+            HostApplyService apply,
+            CancellationToken ct) =>
+        {
+            if (!TryGetMtls(http, out var hostId, out _))
+            {
+                return Results.Unauthorized();
+            }
+
+            var desired = await apply.GetDesiredAsync(hostId, ct).ConfigureAwait(false);
+            if (desired is null)
+            {
+                return Results.NoContent();
+            }
+
+            return Results.Json(desired, JsonOptions);
+        });
+
+        group.MapPost("/apply-result", async (
+            HttpContext http,
+            HostApplyService apply,
+            CancellationToken ct) =>
+        {
+            if (!TryGetMtls(http, out var hostId, out _))
+            {
+                return Results.Unauthorized();
+            }
+
+            ApplyResultRequest? body;
+            try
+            {
+                body = await JsonSerializer.DeserializeAsync<ApplyResultRequest>(http.Request.Body, JsonOptions, ct)
+                    .ConfigureAwait(false);
+            }
+            catch (JsonException)
+            {
+                return Results.BadRequest(new { error = "Некорректный JSON." });
+            }
+
+            if (body is null)
+            {
+                return Results.BadRequest(new { error = "Пустое тело." });
+            }
+
+            try
+            {
+                await apply.AcceptApplyResultAsync(hostId, body, ct).ConfigureAwait(false);
+                return Results.Ok();
+            }
+            catch (AgentProtocolException ex)
+            {
+                return Results.Json(new { error = ex.Message }, JsonOptions, statusCode: ex.StatusCode);
+            }
+        });
+
+        group.MapPost("/confirm", async (
+            HttpContext http,
+            HostApplyService apply,
+            CancellationToken ct) =>
+        {
+            if (!TryGetMtls(http, out var hostId, out _))
+            {
+                return Results.Unauthorized();
+            }
+
+            ConfirmRequest? body;
+            try
+            {
+                body = await JsonSerializer.DeserializeAsync<ConfirmRequest>(http.Request.Body, JsonOptions, ct)
+                    .ConfigureAwait(false);
+            }
+            catch (JsonException)
+            {
+                return Results.BadRequest(new { error = "Некорректный JSON." });
+            }
+
+            if (body is null)
+            {
+                return Results.BadRequest(new { error = "Пустое тело." });
+            }
+
+            try
+            {
+                await apply.AcceptConfirmAsync(hostId, body, ct).ConfigureAwait(false);
                 return Results.Ok();
             }
             catch (AgentProtocolException ex)

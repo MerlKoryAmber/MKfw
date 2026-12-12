@@ -26,6 +26,10 @@ public static class SettingRegistry
     public const string NetStatsAgentBufferMbKey = "netstats.agent_buffer_mb";
     public const string NetStatsRetentionDaysKey = "netstats.retention_days";
 
+    public const string ApplyManagementAddressesKey = "apply.management_addresses";
+    public const string ApplyManagementPortsKey = "apply.management_ports";
+    public const string ApplyConfirmWindowSecondsKey = "apply.confirm_window_seconds";
+
     public const int AgentPollIntervalSecondsDefault = 300;
     public const string AgentPublicAddressDefault = "";
     public const int AgentEnrollTokenTtlMinutesDefault = 60;
@@ -49,6 +53,10 @@ public static class SettingRegistry
     public const int NetStatsMaxPerBatchDefault = 5000;
     public const int NetStatsAgentBufferMbDefault = 50;
     public const int NetStatsRetentionDaysDefault = 30;
+
+    public const string ApplyManagementAddressesDefault = "";
+    public const string ApplyManagementPortsDefault = "22,9090";
+    public const int ApplyConfirmWindowSecondsDefault = 60;
 
     public static readonly SettingDefinition AgentPollIntervalSeconds = new()
     {
@@ -377,6 +385,48 @@ public static class SettingRegistry
         DefaultValue = NetStatsRetentionDaysDefault.ToString(),
     };
 
+    public static readonly SettingDefinition ApplyManagementAddresses = new()
+    {
+        Key = ApplyManagementAddressesKey,
+        GroupKey = "apply",
+        GroupNameRu = "Применение",
+        GroupOrder = 40,
+        Order = 10,
+        DisplayNameRu = "Адреса управления",
+        DescriptionRu = "Подсети/IP, с которых всегда разрешены порты управления (SSH, cockpit и т.п.). Пусто — порты открыты отовсюду (в панели будет предупреждение). Меняет только Администратор.",
+        ValueType = SettingValueType.String,
+        DefaultValue = ApplyManagementAddressesDefault,
+    };
+
+    public static readonly SettingDefinition ApplyManagementPorts = new()
+    {
+        Key = ApplyManagementPortsKey,
+        GroupKey = "apply",
+        GroupNameRu = "Применение",
+        GroupOrder = 40,
+        Order = 20,
+        DisplayNameRu = "Порты управления",
+        DescriptionRu = "Порты, которые остаются доступны с адресов управления при запрете входящих. Формат: 22,9090 или 8000-8100.",
+        ValueType = SettingValueType.String,
+        DefaultValue = ApplyManagementPortsDefault,
+    };
+
+    public static readonly SettingDefinition ApplyConfirmWindowSeconds = new()
+    {
+        Key = ApplyConfirmWindowSecondsKey,
+        GroupKey = "apply",
+        GroupNameRu = "Применение",
+        GroupOrder = 40,
+        Order = 30,
+        DisplayNameRu = "Окно подтверждения после применения",
+        DescriptionRu = "Сколько секунд агент ждёт подтверждение связи с сервером после runtime-применения. Нет ответа — откат runtime.",
+        ValueType = SettingValueType.Integer,
+        UnitRu = "с",
+        Min = 15,
+        Max = 600,
+        DefaultValue = ApplyConfirmWindowSecondsDefault.ToString(),
+    };
+
     private static readonly IReadOnlyDictionary<string, SettingDefinition> ByKey =
         new Dictionary<string, SettingDefinition>(StringComparer.Ordinal)
         {
@@ -401,6 +451,9 @@ public static class SettingRegistry
             [NetStatsMaxPerBatch.Key] = NetStatsMaxPerBatch,
             [NetStatsAgentBufferMb.Key] = NetStatsAgentBufferMb,
             [NetStatsRetentionDays.Key] = NetStatsRetentionDays,
+            [ApplyManagementAddresses.Key] = ApplyManagementAddresses,
+            [ApplyManagementPorts.Key] = ApplyManagementPorts,
+            [ApplyConfirmWindowSeconds.Key] = ApplyConfirmWindowSeconds,
         };
 
     public static IReadOnlyList<SettingDefinition> All { get; } =

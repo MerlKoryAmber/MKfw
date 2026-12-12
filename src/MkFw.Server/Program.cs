@@ -69,6 +69,7 @@ builder.Services.AddScoped<EnrollTokenService>();
 builder.Services.AddScoped<HostAdminService>();
 builder.Services.AddScoped<HostStateService>();
 builder.Services.AddScoped<NetStatsService>();
+builder.Services.AddScoped<MkFw.Server.Agents.Apply.HostApplyService>();
 builder.Services.AddHostedService<LastSeenFlushWorker>();
 builder.Services.AddHostedService<NetStatsRetentionWorker>();
 

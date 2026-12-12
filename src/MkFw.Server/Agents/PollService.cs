@@ -144,12 +144,17 @@ public sealed class PollService(
             PollIntervalSeconds = pollInterval,
             JitterPercent = jitter,
             RenewCertificate = renew,
-            Mode = nameof(HostMode.MonitorOnly),
+            Mode = host.Mode.ToString(),
             SendState = sendState,
             NetStatsEnabled = netEnabled,
             NetStatsBatchIntervalMinutes = batchInterval,
             NetStatsMaxPerBatch = maxPerBatch,
             NetStatsAgentBufferMb = bufferMb,
+            DesiredVersion = host.Mode == HostMode.Enforce
+                             && host.ApplyStatus != ApplyStatus.PendingClear
+                ? host.DesiredVersion
+                : 0,
+            ClearRules = host.ApplyStatus == ApplyStatus.PendingClear,
         };
     }
 

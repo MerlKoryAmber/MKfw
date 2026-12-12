@@ -1,0 +1,173 @@
+@using System.Globalization
+@using MkFw.Contracts.Agent
+@using MkFw.Server.Data.Entities
+
+@if (_state is null && _rules.Count == 0 && string.IsNullOrWhiteSpace(_rawRules))
+{
+    <p class="muted">Правил пока нет — агент ещё не прислал снимок.</p>
+}
+else
+{
+    <p class="muted">Снимок: @FormatMsk(_state?.CollectedAtUtc) · бэкенд: @(_state?.Backend ?? "—")</p>
+    @if (_rules.Count == 0 && string.IsNullOrWhiteSpace(_rawRules))
+    {
+        <p class="muted">Правил пока нет — агент ещё не прислал снимок.</p>
+    }
+    else
+    {
+        <div class="field" style="margin-bottom:12px;">
+            <label for="rules-filter">Фильтр</label>
+            <input id="rules-filter" class="input" @bind="_rulesFilter" @bind:event="oninput" />
+            <p class="field-hint">Подстрока по имени, портам, приложению, зоне.</p>
+        </div>
+        @if (_rules.Count(IsAppOrContainerRule) > 0 || _showAllRules)
+        {
+            <div class="field-check" style="margin-bottom:12px;">
+                <label>
+                    <input type="checkbox" @bind="_showAllRules" />
+                    показать все (@(_rules.Count(IsAppOrContainerRule)) скрыто: приложения и контейнерные зоны)
+                </label>
+            </div>
+        }
+        @if (!string.IsNullOrWhiteSpace(_rawRules) && _rules.Count == 0)
+        {
+            <pre class="code-block" style="white-space:pre-wrap;font-family:ui-monospace,monospace;font-size:12px;max-height:480px;overflow:auto;">@_rawRules</pre>
+        }
+        else
+        {
+            <div class="table-wrap">
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th>Имя</th>
+                            <th>Направление</th>
+                            <th>Действие</th>
+                            <th>Протокол</th>
+                            <th>Порты</th>
+                            <th>Адреса</th>
+                            <th>Приложение / служба</th>
+                            <th>Профиль / зона</th>
+                            <th>Источник</th>
+                            <th>MK FW</th>
+                            <th>Вкл</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                    @foreach (var r in FilteredRules())
+                    {
+                        <tr>
+                            <td>@(r.Name ?? "—")</td>
+                            <td>@DirRu(r.Direction)</td>
+                            <td>@ActRu(r.Action)</td>
+                            <td>@(r.Protocol ?? "—")</td>
+                            <td>@(r.LocalPorts ?? "—")</td>
+                            <td>@(r.RemoteAddresses ?? r.LocalAddresses ?? "—")</td>
+                            <td>@(r.Application ?? r.Service ?? "—")</td>
+                            <td>@(r.ProfileOrZone ?? "—")</td>
+                            <td>@SourceRu(r.Source)</td>
+                            <td>@(IsMkFw(r) ? "MK FW" : "не MK FW")</td>
+                            <td>@(r.Enabled ? "да" : "нет")</td>
+                        </tr>
+                    }
+                    </tbody>
+                </table>
+            </div>
+            @if (!string.IsNullOrWhiteSpace(_rawRules))
+            {
+                <details style="margin-top:12px;">
+                    <summary>Исходный текст</summary>
+                    <pre class="code-block" style="white-space:pre-wrap;font-family:ui-monospace,monospace;font-size:12px;">@_rawRules</pre>
+                </details>
+            }
+        }
+    }
+}
+
+@code {
+    [Parameter] public HostState? State { get; set; }
+    [Parameter] public List<FirewallRuleDto> Rules { get; set; } = [];
+    [Parameter] public string? RawRules { get; set; }
+
+    private HostState? _state;
+    private List<FirewallRuleDto> _rules = [];
+    private string? _rawRules;
+    private string _rulesFilter = "";
+    private bool _showAllRules;
+
+    protected override void OnParametersSet()
+    {
+        _state = State;
+        _rules = Rules;
+        _rawRules = RawRules;
+    }
+
+    private IEnumerable<FirewallRuleDto> FilteredRules()
+    {
+        IEnumerable<FirewallRuleDto> q = _rules;
+        if (!_showAllRules)
+        {
+            q = q.Where(r => !IsAppOrContainerRule(r));
+        }
+
+        if (string.IsNullOrWhiteSpace(_rulesFilter))
+        {
+            return q;
+        }
+
+        var f = _rulesFilter.Trim();
+        return q.Where(r =>
+            Contains(r.Name, f) || Contains(r.LocalPorts, f) || Contains(r.RemotePorts, f)
+            || Contains(r.Application, f) || Contains(r.Service, f) || Contains(r.ProfileOrZone, f)
+            || Contains(r.Extra, f));
+    }
+
+    private static bool IsMkFw(FirewallRuleDto r) =>
+        string.Equals(r.Source, "MkFw", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsAppOrContainerRule(FirewallRuleDto r) =>
+        !string.IsNullOrWhiteSpace(r.Application)
+        || MkFw.Contracts.Apply.FirewallRuleFilters.IsContainerZoneOrPolicy(r);
+
+    private static bool Contains(string? value, string needle) =>
+        value is not null && value.Contains(needle, StringComparison.OrdinalIgnoreCase);
+
+    private static string DirRu(string? d) => d switch
+    {
+        "In" or "Inbound" => "Входящая",
+        "Out" or "Outbound" => "Исходящая",
+        "Forward" => "Транзит",
+        "Unknown" => "—",
+        _ => string.IsNullOrWhiteSpace(d) ? "—" : d,
+    };
+
+    private static string ActRu(string? a) => a switch
+    {
+        "Allow" or "ACCEPT" or "accept" => "Разрешить",
+        "Block" or "DROP" or "drop" => "Запретить",
+        "Reject" or "REJECT" or "reject" or "%%REJECT%%" => "Отклонить",
+        "default" or "DEFAULT" => "По умолчанию (отклонить)",
+        "Unknown" => "—",
+        _ => string.IsNullOrWhiteSpace(a) ? "—" : a,
+    };
+
+    private static string SourceRu(string? s) => s switch
+    {
+        "Local" => "Локальное",
+        "Gpo" or "GPO" => "GPO",
+        "MkFw" => "MK FW",
+        "Other" => "Прочее",
+        "Unknown" => "—",
+        _ => string.IsNullOrWhiteSpace(s) ? "—" : s,
+    };
+
+    private static string FormatMsk(DateTimeOffset? utc)
+    {
+        if (utc is null) return "—";
+        var msk = TimeZoneInfo.ConvertTime(utc.Value, Msk);
+        return msk.ToString("dd.MM.yyyy HH:mm", CultureInfo.GetCultureInfo("ru-RU")) + " МСК";
+    }
+
+    private static readonly TimeZoneInfo Msk =
+        TimeZoneInfo.FindSystemTimeZoneById(
+            OperatingSystem.IsWindows() ? "Russian Standard Time" : "Europe/Moscow");
+}

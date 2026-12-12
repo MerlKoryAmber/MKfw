@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using MkFw.Contracts.Agent;
+using MkFw.Contracts.Apply;
 using MkFw.Server.Audit;
 using MkFw.Server.Data;
 using MkFw.Server.Data.Entities;
@@ -19,7 +20,7 @@ public sealed class HostStateService(MkFwDbContext db, IAuditService audit)
         DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull,
     };
 
-    public async Task AcceptAsync(Guid hostId, AgentStateRequest request, CancellationToken cancellationToken)
+    public async Task AcceptAsync(Guid hostId, AgentStateRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
 
@@ -43,14 +44,21 @@ public sealed class HostStateService(MkFwDbContext db, IAuditService audit)
         }
 
         var firewallJson = JsonSerializer.Serialize(request.Firewall ?? new FirewallPayload(), JsonOptions);
-        var portsSorted = (request.ListeningPorts ?? [])
-            .OrderBy(p => StableJsonHash.CanonicalJson(p), StringComparer.Ordinal)
-            .ToList();
+        var portsSorted = StateHashes.SortPorts(request.ListeningPorts);
         var portsJson = JsonSerializer.Serialize(portsSorted, JsonOptions);
+        var interfaces = StateHashes.NormalizeInterfaces(request.Interfaces);
+        var interfacesJson = JsonSerializer.Serialize(interfaces, JsonOptions);
+        var containerPorts = (request.ContainerPorts ?? [])
+            .OrderBy(p => p.Protocol, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(p => p.HostPort)
+            .ThenBy(p => p.ContainerAddress, StringComparer.Ordinal)
+            .ToList();
+        var containerPortsJson = JsonSerializer.Serialize(containerPorts, JsonOptions);
 
         var rulesForHash = NormalizeFirewallForHash(request.Firewall);
         var rulesHash = StableJsonHash.Sha256Hex(rulesForHash);
-        var portsHash = StableJsonHash.Sha256Hex(portsSorted);
+        // порты + интерфейсы: смена интерфейсов тоже вызывает повторную отправку снимка
+        var portsHash = StateHashes.PortsAndInterfaces(request.ListeningPorts, request.Interfaces, request.ContainerPorts);
 
         var now = DateTimeOffset.UtcNow;
         var existing = await db.HostStates.FirstOrDefaultAsync(s => s.HostId == hostId, cancellationToken)
@@ -72,6 +80,8 @@ public sealed class HostStateService(MkFwDbContext db, IAuditService audit)
                 RulesHash = rulesHash,
                 PortsJson = portsJson,
                 PortsHash = portsHash,
+                InterfacesJson = interfacesJson,
+                ContainerPortsJson = containerPortsJson,
                 CollectedAtUtc = request.CollectedAtUtc.ToUniversalTime(),
                 ReceivedAtUtc = now,
             });
@@ -83,6 +93,8 @@ public sealed class HostStateService(MkFwDbContext db, IAuditService audit)
             existing.RulesHash = rulesHash;
             existing.PortsJson = portsJson;
             existing.PortsHash = portsHash;
+            existing.InterfacesJson = interfacesJson;
+            existing.ContainerPortsJson = containerPortsJson;
             existing.CollectedAtUtc = request.CollectedAtUtc.ToUniversalTime();
             existing.ReceivedAtUtc = now;
         }
@@ -147,7 +159,8 @@ public sealed class HostStateService(MkFwDbContext db, IAuditService audit)
             return new { rules = Array.Empty<object>(), rawText = (string?)null, detailJson = (string?)null };
         }
 
-        var rules = (firewall.Rules ?? [])
+        // контейнерные зоны/политики не в хэше (появление docker в activeZones — не изменение правил хоста)
+        var rules = FirewallRuleFilters.WithoutContainerZones(firewall.Rules)
             .OrderBy(r => StableJsonHash.CanonicalJson(r), StringComparer.Ordinal)
             .ToList();
 
@@ -155,8 +168,30 @@ public sealed class HostStateService(MkFwDbContext db, IAuditService audit)
         {
             rules,
             rawText = firewall.RawText,
-            detailJson = firewall.DetailJson,
+            detailJson = NormalizeDetailForHash(firewall.DetailJson),
         };
+    }
+
+    /// <summary>Только backend + defaultZone — без activeZones (docker/podman).</summary>
+    private static string? NormalizeDetailForHash(string? detailJson)
+    {
+        if (string.IsNullOrWhiteSpace(detailJson))
+        {
+            return null;
+        }
+
+        try
+        {
+            using var doc = JsonDocument.Parse(detailJson);
+            var root = doc.RootElement;
+            var backend = root.TryGetProperty("backend", out var b) ? b.GetString() : null;
+            var def = root.TryGetProperty("defaultZone", out var d) ? d.GetString() : null;
+            return JsonSerializer.Serialize(new { backend, defaultZone = def }, JsonOptions);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
     }
 
     private static int CountRules(FirewallPayload? firewall) => firewall?.Rules?.Count ?? 0;
