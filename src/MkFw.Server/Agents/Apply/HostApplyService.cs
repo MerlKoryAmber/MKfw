@@ -14,7 +14,8 @@ namespace MkFw.Server.Agents.Apply;
 public sealed class HostApplyService(
     MkFwDbContext db,
     ISettingsService settings,
-    IAuditService audit)
+    IAuditService audit,
+    EffectiveHostConfigService effective)
 {
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -50,8 +51,12 @@ public sealed class HostApplyService(
             Direction = MapDir(draft.Direction),
             Action = MapAct(draft.Action),
             Protocol = MapProto(draft.Protocol),
-            Ports = draft.Ports?.Trim() ?? string.Empty,
-            RemoteAddresses = draft.RemoteAddresses?.Trim() ?? string.Empty,
+            ServiceObjectId = draft.ServiceObjectId,
+            AddressObjectId = draft.AddressObjectId,
+            Ports = draft.ServiceObjectId is null ? (draft.Ports?.Trim() ?? string.Empty) : string.Empty,
+            RemoteAddresses = draft.AddressObjectId is null
+                ? (draft.RemoteAddresses?.Trim() ?? string.Empty)
+                : string.Empty,
             Comment = Truncate(draft.Comment, 512),
             Enabled = draft.Enabled,
             CreatedBy = actorLogin.Trim(),
@@ -88,8 +93,12 @@ public sealed class HostApplyService(
         rule.Direction = MapDir(draft.Direction);
         rule.Action = MapAct(draft.Action);
         rule.Protocol = MapProto(draft.Protocol);
-        rule.Ports = draft.Ports?.Trim() ?? string.Empty;
-        rule.RemoteAddresses = draft.RemoteAddresses?.Trim() ?? string.Empty;
+        rule.ServiceObjectId = draft.ServiceObjectId;
+        rule.AddressObjectId = draft.AddressObjectId;
+        rule.Ports = draft.ServiceObjectId is null ? (draft.Ports?.Trim() ?? string.Empty) : string.Empty;
+        rule.RemoteAddresses = draft.AddressObjectId is null
+            ? (draft.RemoteAddresses?.Trim() ?? string.Empty)
+            : string.Empty;
         rule.Comment = Truncate(draft.Comment, 512);
         rule.Enabled = draft.Enabled;
         rule.UpdatedBy = actorLogin.Trim();
@@ -150,6 +159,7 @@ public sealed class HostApplyService(
         }
 
         var before = AuditDisplay.ModeRu(host.Mode);
+        host.ModeInherited = false;
         host.Mode = mode;
 
         if (mode == HostMode.MonitorOnly)
@@ -198,6 +208,28 @@ public sealed class HostApplyService(
         await RequestApplyCoreAsync(host, actorLogin, ct).ConfigureAwait(false);
     }
 
+    public async Task SetModeInheritedAsync(
+        Guid hostId,
+        bool inherited,
+        string actorLogin,
+        UserRole actorRole,
+        CancellationToken ct = default)
+    {
+        await ActorGuard.RequireActiveAdminAsync(db, actorLogin, actorRole, ct).ConfigureAwait(false);
+        var host = await RequireHostAsync(hostId, ct).ConfigureAwait(false);
+        if (host.ModeInherited == inherited) return;
+        host.ModeInherited = inherited;
+        await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        var cfg = await effective.ResolveAsync(host, ct).ConfigureAwait(false);
+        await audit.WriteAsync(
+                actorLogin,
+                AuditActions.HostModeChange,
+                hostId.ToString("D"),
+                after: inherited ? $"наследование ({cfg.ModeSourceRu})" : AuditDisplay.ModeRu(host.Mode),
+                cancellationToken: ct)
+            .ConfigureAwait(false);
+    }
+
     public async Task SetInboundDefaultAsync(
         Guid hostId,
         InboundDefault inbound,
@@ -207,8 +239,9 @@ public sealed class HostApplyService(
     {
         await ActorGuard.RequireActiveAdminAsync(db, actorLogin, actorRole, ct).ConfigureAwait(false);
         var host = await RequireHostAsync(hostId, ct).ConfigureAwait(false);
-        if (host.InboundDefault == inbound) return;
-        var before = InboundRu(host.InboundDefault);
+        if (!host.InboundDefaultInherited && host.InboundDefault == inbound) return;
+        var before = host.InboundDefaultInherited ? "наследование" : InboundRu(host.InboundDefault);
+        host.InboundDefaultInherited = false;
         host.InboundDefault = inbound;
         await db.SaveChangesAsync(ct).ConfigureAwait(false);
         await audit.WriteAsync(
@@ -221,23 +254,41 @@ public sealed class HostApplyService(
             .ConfigureAwait(false);
     }
 
+    public async Task SetInboundDefaultInheritedAsync(
+        Guid hostId,
+        bool inherited,
+        string actorLogin,
+        UserRole actorRole,
+        CancellationToken ct = default)
+    {
+        await ActorGuard.RequireActiveAdminAsync(db, actorLogin, actorRole, ct).ConfigureAwait(false);
+        var host = await RequireHostAsync(hostId, ct).ConfigureAwait(false);
+        if (host.InboundDefaultInherited == inherited) return;
+        host.InboundDefaultInherited = inherited;
+        await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        var cfg = await effective.ResolveAsync(host, ct).ConfigureAwait(false);
+        await audit.WriteAsync(
+                actorLogin,
+                AuditActions.HostInboundDefaultChange,
+                hostId.ToString("D"),
+                after: inherited ? $"наследование ({cfg.InboundDefaultSourceRu})" : InboundRu(host.InboundDefault),
+                cancellationToken: ct)
+            .ConfigureAwait(false);
+    }
+
     public async Task<ApplyPreview> PreviewAsync(
         Guid hostId,
         CancellationToken ct = default)
     {
         var host = await RequireHostAsync(hostId, ct).ConfigureAwait(false);
-        var rules = await db.HostRules.AsNoTracking()
-            .Where(r => r.HostId == hostId)
-            .OrderBy(r => r.Order)
-            .ToListAsync(ct)
-            .ConfigureAwait(false);
+        var cfg = await effective.ResolveAsync(host, ct).ConfigureAwait(false);
         var own = await GetOwnSubnetsAsync(hostId, ct).ConfigureAwait(false);
-        var input = await BuildCompileInputAsync(host, rules, own, ct).ConfigureAwait(false);
+        var input = await BuildCompileInputAsync(host, cfg, own, ct).ConfigureAwait(false);
         var compiled = DesiredStateCompiler.Compile(input);
         var maps = await GetContainerPortsAsync(hostId, ct).ConfigureAwait(false);
         var previewPorts = host.OsFamily == OsFamily.Windows
             ? Array.Empty<ContainerPortPreview>()
-            : BuildContainerPortPreview(compiled, maps, host.InboundDefault);
+            : BuildContainerPortPreview(compiled, maps, cfg.InboundDefault);
         string? nftText = null;
         IReadOnlyList<WindowsFirewallRuleSpec> winRules = [];
         IReadOnlyList<WindowsProfilePreview> profilesNow = [];
@@ -269,7 +320,7 @@ public sealed class HostApplyService(
             : Array.Empty<string>();
         var gpo = await GetWindowsGpoBlockAsync(hostId, ct).ConfigureAwait(false);
         return new ApplyPreview(
-            compiled, own, previewPorts, nftText, warnings, winRules, profilesNow, profilesAfter, gpo);
+            compiled, own, previewPorts, nftText, warnings, winRules, profilesNow, profilesAfter, gpo, cfg);
     }
 
     public async Task<WindowsGpoBlockInfo> GetWindowsGpoBlockAsync(
@@ -531,15 +582,17 @@ public sealed class HostApplyService(
         };
     }
 
-    public async Task RequestApplyAsync(
+    public async Task<long> RequestApplyAsync(
         Guid hostId,
         string actorLogin,
         UserRole actorRole,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        Func<long, string>? auditAfterFactory = null)
     {
         await ActorGuard.RequireActiveAdminAsync(db, actorLogin, actorRole, ct).ConfigureAwait(false);
         var host = await RequireHostAsync(hostId, ct).ConfigureAwait(false);
-        if (host.Mode != HostMode.Enforce)
+        var cfg = await effective.ResolveAsync(host, ct).ConfigureAwait(false);
+        if (cfg.Mode != HostMode.Enforce)
         {
             throw new InvalidOperationException("Сначала включите режим «Применять».");
         }
@@ -551,18 +604,18 @@ public sealed class HostApplyService(
                 ?? "Локальные правила файрвола запрещены групповой политикой домена");
         }
 
-        await RequestApplyCoreAsync(host, actorLogin, ct).ConfigureAwait(false);
+        return await RequestApplyCoreAsync(host, actorLogin, ct, auditAfterFactory).ConfigureAwait(false);
     }
 
-    private async Task RequestApplyCoreAsync(HostEntity host, string actorLogin, CancellationToken ct)
+    private async Task<long> RequestApplyCoreAsync(
+        HostEntity host,
+        string actorLogin,
+        CancellationToken ct,
+        Func<long, string>? auditAfterFactory = null)
     {
-        var rules = await db.HostRules.AsNoTracking()
-            .Where(r => r.HostId == host.Id)
-            .OrderBy(r => r.Order)
-            .ToListAsync(ct)
-            .ConfigureAwait(false);
+        var cfg = await effective.ResolveAsync(host, ct).ConfigureAwait(false);
         var own = await GetOwnSubnetsAsync(host.Id, ct).ConfigureAwait(false);
-        var input = await BuildCompileInputAsync(host, rules, own, ct).ConfigureAwait(false);
+        var input = await BuildCompileInputAsync(host, cfg, own, ct).ConfigureAwait(false);
         var compiled = DesiredStateCompiler.Compile(input);
         if (!compiled.Ok)
         {
@@ -601,13 +654,16 @@ public sealed class HostApplyService(
         }
 
         await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        var after = auditAfterFactory?.Invoke(host.DesiredVersion)
+                    ?? AuditDisplay.ApplyRequestedRu(host.DesiredVersion, compiled.Rules.Count);
         await audit.WriteAsync(
                 actorLogin,
                 AuditActions.HostApplyRequested,
                 host.Id.ToString("D"),
-                after: AuditDisplay.ApplyRequestedRu(host.DesiredVersion, compiled.Rules.Count),
+                after: after,
                 cancellationToken: ct)
             .ConfigureAwait(false);
+        return host.DesiredVersion;
     }
 
     /// <summary>Только при ApplyStatus=Pending — замороженный набор, без перекомпиляции.</summary>
@@ -615,7 +671,13 @@ public sealed class HostApplyService(
     {
         var host = await db.Hosts.AsNoTracking().FirstOrDefaultAsync(h => h.Id == hostId, ct)
             .ConfigureAwait(false);
-        if (host is null || host.IsRevoked || host.Mode != HostMode.Enforce || host.DesiredVersion <= 0)
+        if (host is null || host.IsRevoked || host.DesiredVersion <= 0)
+        {
+            return null;
+        }
+
+        var cfgMode = await effective.ResolveAsync(host, ct).ConfigureAwait(false);
+        if (cfgMode.Mode != HostMode.Enforce)
         {
             return null;
         }
@@ -809,7 +871,7 @@ public sealed class HostApplyService(
 
     private async Task<CompileInput> BuildCompileInputAsync(
         HostEntity host,
-        IReadOnlyList<HostRule> rules,
+        EffectiveHostConfig cfg,
         IReadOnlyList<string> ownSubnets,
         CancellationToken ct)
     {
@@ -824,29 +886,13 @@ public sealed class HostApplyService(
 
         return new CompileInput
         {
-            InboundDefault = host.InboundDefault switch
+            InboundDefault = cfg.InboundDefault switch
             {
                 InboundDefault.DenyOwnSubnet => InboundDefaultKind.DenyOwnSubnet,
                 InboundDefault.DenyEverywhere => InboundDefaultKind.DenyEverywhere,
                 _ => InboundDefaultKind.AsIs,
             },
-            HostRules = rules.Select(r => new HostRuleDraft
-            {
-                Order = r.Order,
-                Direction = r.Direction == HostRuleDirection.Out ? RuleDirection.Out : RuleDirection.In,
-                Action = r.Action == HostRuleAction.Deny ? RuleAction.Deny : RuleAction.Allow,
-                Protocol = r.Protocol switch
-                {
-                    HostRuleProtocol.Udp => RuleProtocol.Udp,
-                    HostRuleProtocol.Icmp => RuleProtocol.Icmp,
-                    HostRuleProtocol.Any => RuleProtocol.Any,
-                    _ => RuleProtocol.Tcp,
-                },
-                Ports = r.Ports,
-                RemoteAddresses = r.RemoteAddresses,
-                Comment = r.Comment,
-                Enabled = r.Enabled,
-            }).ToList(),
+            HostRules = cfg.ToCompilerDrafts(),
             ManagementAddresses = mgmtAddrs,
             ManagementPorts = ports,
             OwnSubnets = ownSubnets,
@@ -951,14 +997,18 @@ public sealed class HostApplyService(
                 "Исходящие правила пока недоступны (исходящие — в следующем этапе).");
         }
 
-        PortList.ValidateOrThrow(draft.Ports, "Порты");
-        if (draft.Protocol is RuleProtocol.Tcp or RuleProtocol.Udp
-            && string.IsNullOrWhiteSpace(draft.Ports))
+        if (draft.ServiceObjectId is null)
         {
-            throw new ArgumentOutOfRangeException(null, "Для TCP/UDP укажите порты.");
+            PortList.ValidateOrThrow(draft.Ports, "Порты");
+            if (draft.Protocol is RuleProtocol.Tcp or RuleProtocol.Udp
+                && string.IsNullOrWhiteSpace(draft.Ports))
+            {
+                throw new ArgumentOutOfRangeException(null, "Для TCP/UDP укажите порты или объект-сервис.");
+            }
         }
 
-        if (!string.IsNullOrWhiteSpace(draft.RemoteAddresses)
+        if (draft.AddressObjectId is null
+            && !string.IsNullOrWhiteSpace(draft.RemoteAddresses)
             && !CidrList.TryParse(draft.RemoteAddresses, out _, out var err))
         {
             throw new ArgumentOutOfRangeException(null, err);
@@ -1012,4 +1062,5 @@ public sealed record ApplyPreview(
     IReadOnlyList<WindowsFirewallRuleSpec> WindowsRules,
     IReadOnlyList<WindowsProfilePreview> ProfilesNow,
     IReadOnlyList<WindowsProfilePreview> ProfilesAfter,
-    WindowsGpoBlockInfo GpoBlock);
+    WindowsGpoBlockInfo GpoBlock,
+    EffectiveHostConfig? Effective = null);

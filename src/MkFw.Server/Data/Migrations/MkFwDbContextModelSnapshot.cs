@@ -196,6 +196,9 @@ namespace MkFw.Server.Data.Migrations
                         .HasMaxLength(32)
                         .HasColumnType("TEXT");
 
+                    b.Property<bool>("InboundDefaultInherited")
+                        .HasColumnType("INTEGER");
+
                     b.Property<string>("IpAddresses")
                         .IsRequired()
                         .HasColumnType("TEXT");
@@ -215,6 +218,9 @@ namespace MkFw.Server.Data.Migrations
                         .IsRequired()
                         .HasMaxLength(32)
                         .HasColumnType("TEXT");
+
+                    b.Property<bool>("ModeInherited")
+                        .HasColumnType("INTEGER");
 
                     b.Property<string>("NetStatsOverride")
                         .IsRequired()
@@ -288,6 +294,102 @@ namespace MkFw.Server.Data.Migrations
                     b.ToTable("host_desired_states", (string)null);
                 });
 
+            modelBuilder.Entity("MkFw.Server.Data.Entities.HostGroup", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT");
+
+                    b.Property<long>("CreatedAtUtc")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("CreatedBy")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Description")
+                        .HasMaxLength(512)
+                        .HasColumnType("TEXT");
+
+                    b.Property<bool?>("HostRulesEnabled")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("InboundDefault")
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Mode")
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("NetStatsOverride")
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("Order")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("OsFilter")
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT");
+
+                    b.Property<long?>("UpdatedAtUtc")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("UpdatedBy")
+                        .HasMaxLength(128)
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Name")
+                        .IsUnique();
+
+                    b.HasIndex("Order");
+
+                    b.ToTable("host_groups", (string)null);
+                });
+
+            modelBuilder.Entity("MkFw.Server.Data.Entities.HostGroupMember", b =>
+                {
+                    b.Property<Guid>("HostGroupId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("HostId")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("HostGroupId", "HostId");
+
+                    b.HasIndex("HostId");
+
+                    b.ToTable("host_group_members", (string)null);
+                });
+
+            modelBuilder.Entity("MkFw.Server.Data.Entities.HostGroupTag", b =>
+                {
+                    b.Property<Guid>("HostGroupId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("TagNormalized")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("TagDisplay")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("HostGroupId", "TagNormalized");
+
+                    b.ToTable("host_group_tags", (string)null);
+                });
+
             modelBuilder.Entity("MkFw.Server.Data.Entities.HostRule", b =>
                 {
                     b.Property<Guid>("Id")
@@ -297,6 +399,9 @@ namespace MkFw.Server.Data.Migrations
                     b.Property<string>("Action")
                         .IsRequired()
                         .HasMaxLength(16)
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid?>("AddressObjectId")
                         .HasColumnType("TEXT");
 
                     b.Property<string>("Comment")
@@ -340,6 +445,9 @@ namespace MkFw.Server.Data.Migrations
                         .HasMaxLength(1024)
                         .HasColumnType("TEXT");
 
+                    b.Property<Guid?>("ServiceObjectId")
+                        .HasColumnType("TEXT");
+
                     b.Property<long?>("UpdatedAtUtc")
                         .HasColumnType("INTEGER");
 
@@ -348,6 +456,10 @@ namespace MkFw.Server.Data.Migrations
                         .HasColumnType("TEXT");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("AddressObjectId");
+
+                    b.HasIndex("ServiceObjectId");
 
                     b.HasIndex("HostId", "Order");
 
@@ -399,6 +511,25 @@ namespace MkFw.Server.Data.Migrations
                     b.HasKey("HostId");
 
                     b.ToTable("host_states", (string)null);
+                });
+
+            modelBuilder.Entity("MkFw.Server.Data.Entities.HostTag", b =>
+                {
+                    b.Property<Guid>("HostId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("TagNormalized")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("TagDisplay")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("HostId", "TagNormalized");
+
+                    b.ToTable("host_tags", (string)null);
                 });
 
             modelBuilder.Entity("MkFw.Server.Data.Entities.NetConnection", b =>
@@ -453,6 +584,181 @@ namespace MkFw.Server.Data.Migrations
                         .IsUnique();
 
                     b.ToTable("net_connections", (string)null);
+                });
+
+            modelBuilder.Entity("MkFw.Server.Data.Entities.NetObject", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT");
+
+                    b.Property<long>("CreatedAtUtc")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("CreatedBy")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Description")
+                        .HasMaxLength(512)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("TEXT");
+
+                    b.Property<long?>("UpdatedAtUtc")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("UpdatedBy")
+                        .HasMaxLength(128)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Value")
+                        .IsRequired()
+                        .HasMaxLength(2048)
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Name")
+                        .IsUnique();
+
+                    b.ToTable("net_objects", (string)null);
+                });
+
+            modelBuilder.Entity("MkFw.Server.Data.Entities.Policy", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT");
+
+                    b.Property<long>("CreatedAtUtc")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("CreatedBy")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Description")
+                        .HasMaxLength(512)
+                        .HasColumnType("TEXT");
+
+                    b.Property<bool>("Enabled")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("InboundDefault")
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("TEXT");
+
+                    b.Property<long?>("UpdatedAtUtc")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("UpdatedBy")
+                        .HasMaxLength(128)
+                        .HasColumnType("TEXT");
+
+                    b.Property<long>("Version")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Name")
+                        .IsUnique();
+
+                    b.ToTable("policies", (string)null);
+                });
+
+            modelBuilder.Entity("MkFw.Server.Data.Entities.PolicyAssignment", b =>
+                {
+                    b.Property<Guid>("PolicyId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("HostGroupId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<bool>("Enabled")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("PolicyId", "HostGroupId");
+
+                    b.HasIndex("HostGroupId");
+
+                    b.ToTable("policy_assignments", (string)null);
+                });
+
+            modelBuilder.Entity("MkFw.Server.Data.Entities.PolicyRule", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Action")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid?>("AddressObjectId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Comment")
+                        .HasMaxLength(512)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Direction")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("TEXT");
+
+                    b.Property<bool>("Enabled")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("Order")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<Guid>("PolicyId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Ports")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Protocol")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("RemoteAddresses")
+                        .IsRequired()
+                        .HasMaxLength(1024)
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid?>("ServiceObjectId")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("AddressObjectId");
+
+                    b.HasIndex("ServiceObjectId");
+
+                    b.HasIndex("PolicyId", "Order");
+
+                    b.ToTable("policy_rules", (string)null);
                 });
 
             modelBuilder.Entity("MkFw.Server.Data.Entities.Setting", b =>
@@ -554,15 +860,59 @@ namespace MkFw.Server.Data.Migrations
                     b.Navigation("Host");
                 });
 
+            modelBuilder.Entity("MkFw.Server.Data.Entities.HostGroupMember", b =>
+                {
+                    b.HasOne("MkFw.Server.Data.Entities.HostGroup", "HostGroup")
+                        .WithMany("Members")
+                        .HasForeignKey("HostGroupId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("MkFw.Server.Data.Entities.Host", "Host")
+                        .WithMany("GroupMemberships")
+                        .HasForeignKey("HostId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Host");
+
+                    b.Navigation("HostGroup");
+                });
+
+            modelBuilder.Entity("MkFw.Server.Data.Entities.HostGroupTag", b =>
+                {
+                    b.HasOne("MkFw.Server.Data.Entities.HostGroup", "HostGroup")
+                        .WithMany("Tags")
+                        .HasForeignKey("HostGroupId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("HostGroup");
+                });
+
             modelBuilder.Entity("MkFw.Server.Data.Entities.HostRule", b =>
                 {
+                    b.HasOne("MkFw.Server.Data.Entities.NetObject", "AddressObject")
+                        .WithMany()
+                        .HasForeignKey("AddressObjectId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("MkFw.Server.Data.Entities.Host", "Host")
                         .WithMany("Rules")
                         .HasForeignKey("HostId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
 
+                    b.HasOne("MkFw.Server.Data.Entities.NetObject", "ServiceObject")
+                        .WithMany()
+                        .HasForeignKey("ServiceObjectId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.Navigation("AddressObject");
+
                     b.Navigation("Host");
+
+                    b.Navigation("ServiceObject");
                 });
 
             modelBuilder.Entity("MkFw.Server.Data.Entities.HostState", b =>
@@ -570,6 +920,17 @@ namespace MkFw.Server.Data.Migrations
                     b.HasOne("MkFw.Server.Data.Entities.Host", "Host")
                         .WithOne("State")
                         .HasForeignKey("MkFw.Server.Data.Entities.HostState", "HostId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Host");
+                });
+
+            modelBuilder.Entity("MkFw.Server.Data.Entities.HostTag", b =>
+                {
+                    b.HasOne("MkFw.Server.Data.Entities.Host", "Host")
+                        .WithMany("Tags")
+                        .HasForeignKey("HostId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
 
@@ -587,17 +948,81 @@ namespace MkFw.Server.Data.Migrations
                     b.Navigation("Host");
                 });
 
+            modelBuilder.Entity("MkFw.Server.Data.Entities.PolicyAssignment", b =>
+                {
+                    b.HasOne("MkFw.Server.Data.Entities.HostGroup", "HostGroup")
+                        .WithMany("PolicyAssignments")
+                        .HasForeignKey("HostGroupId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("MkFw.Server.Data.Entities.Policy", "Policy")
+                        .WithMany("Assignments")
+                        .HasForeignKey("PolicyId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("HostGroup");
+
+                    b.Navigation("Policy");
+                });
+
+            modelBuilder.Entity("MkFw.Server.Data.Entities.PolicyRule", b =>
+                {
+                    b.HasOne("MkFw.Server.Data.Entities.NetObject", "AddressObject")
+                        .WithMany()
+                        .HasForeignKey("AddressObjectId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("MkFw.Server.Data.Entities.Policy", "Policy")
+                        .WithMany("Rules")
+                        .HasForeignKey("PolicyId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("MkFw.Server.Data.Entities.NetObject", "ServiceObject")
+                        .WithMany()
+                        .HasForeignKey("ServiceObjectId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.Navigation("AddressObject");
+
+                    b.Navigation("Policy");
+
+                    b.Navigation("ServiceObject");
+                });
+
             modelBuilder.Entity("MkFw.Server.Data.Entities.Host", b =>
                 {
                     b.Navigation("Certificates");
 
                     b.Navigation("DesiredState");
 
+                    b.Navigation("GroupMemberships");
+
                     b.Navigation("NetConnections");
 
                     b.Navigation("Rules");
 
                     b.Navigation("State");
+
+                    b.Navigation("Tags");
+                });
+
+            modelBuilder.Entity("MkFw.Server.Data.Entities.HostGroup", b =>
+                {
+                    b.Navigation("Members");
+
+                    b.Navigation("PolicyAssignments");
+
+                    b.Navigation("Tags");
+                });
+
+            modelBuilder.Entity("MkFw.Server.Data.Entities.Policy", b =>
+                {
+                    b.Navigation("Assignments");
+
+                    b.Navigation("Rules");
                 });
 #pragma warning restore 612, 618
         }

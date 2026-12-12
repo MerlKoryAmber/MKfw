@@ -14,6 +14,12 @@ public class MkFwWebApplicationFactory : WebApplicationFactory<Program>
     {
         Directory.CreateDirectory(_dataDir);
         builder.UseEnvironment("Testing");
+        // UseSetting надёжнее in-memory: Program читает MkFw:DataDir до части callback-ов.
+        builder.UseSetting("MkFw:DataDir", _dataDir);
+        builder.UseSetting("MkFw:PanelPort", "8443");
+        builder.UseSetting("MkFw:AgentPort", "8444");
+        builder.UseSetting("MkFw:DevPasswordlessLogin", DevPasswordless ? "true" : "false");
+        builder.UseSetting("MkFw:TestOnlyAllowClientCertHeader", "true");
         builder.ConfigureAppConfiguration((_, config) =>
         {
             config.AddInMemoryCollection(new Dictionary<string, string?>

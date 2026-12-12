@@ -6,6 +6,7 @@
 @using MkFw.Server.Data.Entities
 @using MkFw.Server.Users
 @inject HostAdminService HostAdmin
+@inject MkFw.Server.Agents.Apply.HostTagService Tags
 @inject AuthenticationStateProvider AuthState
 @inject NavigationManager Nav
 @rendermode InteractiveServer
@@ -33,36 +34,75 @@
         </div>
     </div>
 
+    <div class="form-actions" style="gap:8px;margin-bottom:8px;flex-wrap:wrap;">
+        <div class="field" style="margin:0;">
+            <label for="f-group">Группа</label>
+            <select id="f-group" class="input" @bind="_filterGroup">
+                <option value="">Все</option>
+                @foreach (var g in _groupNames)
+                {
+                    <option value="@g">@g</option>
+                }
+            </select>
+        </div>
+        <div class="field" style="margin:0;">
+            <label for="f-tag">Тег</label>
+            <select id="f-tag" class="input" @bind="_filterTag">
+                <option value="">Все</option>
+                @foreach (var t in _tagNames)
+                {
+                    <option value="@t">@t</option>
+                }
+            </select>
+        </div>
+        @if (_isAdmin)
+        {
+            <div class="field" style="margin:0;">
+                <label for="bulk-tag">Массово добавить тег</label>
+                <div style="display:flex;gap:6px;">
+                    <input id="bulk-tag" class="input" @bind="_bulkTag" />
+                    <button type="button" class="btn btn-sm btn-secondary" @onclick="AddBulkTagAsync">Добавить</button>
+                </div>
+            </div>
+        }
+    </div>
     <div class="table-wrap">
         <table class="data-table">
             <thead>
                 <tr>
+                    @if (_isAdmin) { <th></th> }
                     <th>Имя</th>
                     <th>ОС</th>
+                    <th>Группы</th>
+                    <th>Теги</th>
                     <th>IP</th>
-                    <th>Версия агента</th>
                     <th>Режим</th>
                     <th>Состояние</th>
                     <th>Последний контакт</th>
-                    <th>Срок сертификата</th>
                 </tr>
             </thead>
             <tbody>
-            @if (_items.Count == 0)
+            @if (Filtered.Count == 0)
             {
-                <tr><td colspan="8" class="muted">Хостов пока нет. Добавьте через токен регистрации.</td></tr>
+                <tr><td colspan="9" class="muted">Хостов пока нет. Добавьте через токен регистрации.</td></tr>
             }
-            @foreach (var h in _items)
+            @foreach (var h in Filtered)
             {
                 <tr class="@(HostId == h.Id ? "row-selected" : null)" @onclick="() => Open(h.Id)" style="cursor:pointer;">
+                    @if (_isAdmin)
+                    {
+                        <td @onclick:stopPropagation="true">
+                            <input type="checkbox" checked="@_checked.Contains(h.Id)" @onchange="e => ToggleSel(h.Id, (bool)(e.Value ?? false))" />
+                        </td>
+                    }
                     <td>@h.Hostname</td>
                     <td>@OsLabel(h)</td>
+                    <td>@(h.Groups is { Count: > 0 } ? string.Join(", ", h.Groups) : "—")</td>
+                    <td>@(h.Tags is { Count: > 0 } ? string.Join(", ", h.Tags) : "—")</td>
                     <td>@string.Join(", ", h.IpAddresses)</td>
-                    <td>@h.AgentVersion</td>
                     <td>@ModeLabel(h.Mode)</td>
                     <td>@StatusLabel(h)</td>
                     <td>@FormatMsk(h.LastSeenAtUtc)</td>
-                    <td>@FormatMsk(h.CertNotAfterUtc)</td>
                 </tr>
             }
             </tbody>
@@ -92,6 +132,17 @@
     private string? _ok;
     private ConfirmDialog? _confirm;
     private string _actor = "";
+    private string _filterGroup = "";
+    private string _filterTag = "";
+    private string _bulkTag = "";
+    private HashSet<Guid> _checked = [];
+    private List<string> _groupNames = [];
+    private List<string> _tagNames = [];
+
+    private List<HostListItem> Filtered => _items
+        .Where(h => string.IsNullOrEmpty(_filterGroup) || (h.Groups?.Contains(_filterGroup) ?? false))
+        .Where(h => string.IsNullOrEmpty(_filterTag) || (h.Tags?.Any(t => string.Equals(t, _filterTag, StringComparison.OrdinalIgnoreCase)) ?? false))
+        .ToList();
 
     protected override async Task OnInitializedAsync()
     {
@@ -112,9 +163,38 @@
     private async Task ReloadAsync()
     {
         _items = (await HostAdmin.ListAsync()).ToList();
+        _groupNames = _items.SelectMany(h => h.Groups ?? []).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => x).ToList();
+        _tagNames = _items.SelectMany(h => h.Tags ?? []).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => x).ToList();
         if (HostId is Guid id)
         {
             _selected = _items.FirstOrDefault(x => x.Id == id);
+        }
+    }
+
+    private void ToggleSel(Guid id, bool on)
+    {
+        if (on) _checked.Add(id); else _checked.Remove(id);
+    }
+
+    private async Task AddBulkTagAsync()
+    {
+        if (_checked.Count == 0 || string.IsNullOrWhiteSpace(_bulkTag))
+        {
+            _error = "Выделите хосты и укажите тег.";
+            return;
+        }
+
+        try
+        {
+            await Tags.AddBulkAsync(_checked.ToList(), _bulkTag, _actor, UserRole.Admin);
+            _ok = "Тег добавлен.";
+            _error = null;
+            _bulkTag = "";
+            await ReloadAsync();
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
         }
     }
 

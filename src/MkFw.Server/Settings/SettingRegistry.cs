@@ -31,6 +31,8 @@ public static class SettingRegistry
     public const string ApplyManagementPortsWindowsKey = "apply.management_ports_windows";
     public const string ApplyConfirmWindowSecondsKey = "apply.confirm_window_seconds";
 
+    public const string PolicyHostRulesEnabledKey = "policy.host_rules_enabled";
+
     public const int AgentPollIntervalSecondsDefault = 300;
     public const string AgentPublicAddressDefault = "";
     public const int AgentEnrollTokenTtlMinutesDefault = 60;
@@ -59,6 +61,7 @@ public static class SettingRegistry
     public const string ApplyManagementPortsDefault = "22,9090";
     public const string ApplyManagementPortsWindowsDefault = "22,3389,5985,5986";
     public const int ApplyConfirmWindowSecondsDefault = 60;
+    public const bool PolicyHostRulesEnabledDefault = true;
 
     public static readonly SettingDefinition AgentPollIntervalSeconds = new()
     {
@@ -442,6 +445,19 @@ public static class SettingRegistry
         DefaultValue = ApplyConfirmWindowSecondsDefault.ToString(),
     };
 
+    public static readonly SettingDefinition PolicyHostRulesEnabled = new()
+    {
+        Key = PolicyHostRulesEnabledKey,
+        GroupKey = "policies",
+        GroupNameRu = "Политики",
+        GroupOrder = 50,
+        Order = 10,
+        DisplayNameRu = "Учитывать правила из карточки хоста",
+        DescriptionRu = "Общий дефолт. Группа может переопределить: учитывать / не учитывать / как в общих настройках. Выключено — в набор хоста входят только правила политик его групп.",
+        ValueType = SettingValueType.Boolean,
+        DefaultValue = "true",
+    };
+
     private static readonly IReadOnlyDictionary<string, SettingDefinition> ByKey =
         new Dictionary<string, SettingDefinition>(StringComparer.Ordinal)
         {
@@ -470,6 +486,7 @@ public static class SettingRegistry
             [ApplyManagementPorts.Key] = ApplyManagementPorts,
             [ApplyManagementPortsWindows.Key] = ApplyManagementPortsWindows,
             [ApplyConfirmWindowSeconds.Key] = ApplyConfirmWindowSeconds,
+            [PolicyHostRulesEnabled.Key] = PolicyHostRulesEnabled,
         };
 
     public static IReadOnlyList<SettingDefinition> All { get; } =

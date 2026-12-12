@@ -42,18 +42,8 @@ public sealed partial class NetStatsService
 
     public async Task<bool> IsEffectivelyEnabledAsync(Data.Entities.Host host, CancellationToken cancellationToken)
     {
-        if (host.NetStatsOverride == NetStatsOverride.Disabled)
-        {
-            return false;
-        }
-
-        if (host.NetStatsOverride == NetStatsOverride.Enabled)
-        {
-            return true;
-        }
-
-        return await settings.GetBoolAsync(SettingRegistry.NetStatsEnabledKey, cancellationToken)
-            .ConfigureAwait(false);
+        var cfg = await effective.ResolveAsync(host, cancellationToken).ConfigureAwait(false);
+        return cfg.NetStatsEnabled;
     }
 
     public async Task<int> PurgeExpiredAsync(CancellationToken cancellationToken = default)

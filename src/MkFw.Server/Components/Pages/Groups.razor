@@ -1,0 +1,299 @@
+@page "/groups"
+@attribute [Authorize]
+@using MkFw.Server.Agents
+@using MkFw.Server.Agents.Apply
+@using MkFw.Server.Auth
+@using MkFw.Server.Data.Entities
+@using MkFw.Server.Users
+@inject HostGroupService GroupSvc
+@inject HostAdminService HostAdmin
+@inject AuthenticationStateProvider AuthState
+@rendermode InteractiveServer
+
+<PageTitle>Группы — MK FW</PageTitle>
+
+@if (!string.IsNullOrEmpty(_error)) { <p class="form-error">@_error</p> }
+@if (!string.IsNullOrEmpty(_ok)) { <p class="form-ok">@_ok</p> }
+
+<div class="panel-card">
+    <div class="form-actions" style="justify-content:space-between;margin-bottom:12px;">
+        <h2 style="margin:0;">Группы хостов</h2>
+        <div>
+            <a class="btn btn-secondary btn-sm" href="/policies">Политики</a>
+            @if (_isAdmin)
+            {
+                <button type="button" class="btn btn-primary btn-sm" @onclick="ShowCreate">Создать</button>
+            }
+        </div>
+    </div>
+    <p class="field-hint">Порядок сверху вниз — приоритет переопределений (верхняя группа с заданным значением побеждает).</p>
+    <div class="table-wrap">
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th>Порядок</th>
+                    <th>Имя</th>
+                    <th>Хостов</th>
+                    <th>Политик</th>
+                    <th></th>
+                </tr>
+            </thead>
+            <tbody>
+            @if (_list.Count == 0)
+            {
+                <tr><td colspan="5" class="muted">Групп пока нет.</td></tr>
+            }
+            @foreach (var g in _list)
+            {
+                <tr style="cursor:pointer;" @onclick="() => OpenAsync(g.Id)">
+                    <td>@g.Order</td>
+                    <td>@g.Name</td>
+                    <td>@g.HostCount</td>
+                    <td>@g.PolicyCount</td>
+                    <td @onclick:stopPropagation="true">
+                        @if (_isAdmin)
+                        {
+                            <button type="button" class="btn btn-sm btn-secondary" @onclick="() => MoveAsync(g.Id, -1)">↑</button>
+                            <button type="button" class="btn btn-sm btn-secondary" @onclick="() => MoveAsync(g.Id, 1)">↓</button>
+                        }
+                    </td>
+                </tr>
+            }
+            </tbody>
+        </table>
+    </div>
+</div>
+
+@if (_detail is not null)
+{
+    <div class="panel-card" style="margin-top:16px;">
+        <div class="form-actions" style="justify-content:space-between;">
+            <h2 style="margin:0;">@_detail.Name</h2>
+            <button type="button" class="btn btn-secondary btn-sm" @onclick="() => _detail = null">Закрыть</button>
+        </div>
+
+        @if (_isAdmin)
+        {
+            <div class="field"><label>Имя</label><input class="input" @bind="_name" /></div>
+            <div class="field"><label>Описание</label><input class="input" @bind="_desc" /></div>
+            <div class="field">
+                <label>ОС</label>
+                <select class="input" @bind="_os">
+                    <option value="">Любая (только статика/теги)</option>
+                    <option value="Linux">Только Linux</option>
+                    <option value="Windows">Только Windows</option>
+                </select>
+                <p class="field-hint">Если задана ОС без статики и тегов — все хосты этой ОС. Иначе ОС — доп. фильтр.</p>
+            </div>
+            <div class="field">
+                <label>Теги членства (через запятую)</label>
+                <input class="input" @bind="_tags" />
+                <p class="field-hint">Хост входит в группу, если есть любой из тегов.</p>
+            </div>
+            <div class="field">
+                <span class="label">Хосты вручную</span>
+                @foreach (var h in _hosts)
+                {
+                    var on = _staticIds.Contains(h.Id);
+                    <div class="field-check">
+                        <input type="checkbox" id="hm-@h.Id" checked="@on" @onchange="e => ToggleHost(h.Id, (bool)(e.Value ?? false))" />
+                        <label for="hm-@h.Id">@h.Hostname</label>
+                    </div>
+                }
+            </div>
+            <h3>Переопределения</h3>
+            <div class="field">
+                <label>Режим</label>
+                <select class="input" @bind="_mode">
+                    <option value="">Не задано</option>
+                    <option value="MonitorOnly">Только наблюдение</option>
+                    <option value="Enforce">Применять</option>
+                </select>
+            </div>
+            <div class="field">
+                <label>Входящие по умолчанию</label>
+                <select class="input" @bind="_inbound">
+                    <option value="">Не задано</option>
+                    <option value="AsIs">Как есть</option>
+                    <option value="DenyOwnSubnet">Запретить из своей подсети</option>
+                    <option value="DenyEverywhere">Запретить отовсюду</option>
+                </select>
+            </div>
+            <div class="field">
+                <label>Статистика сети</label>
+                <select class="input" @bind="_net">
+                    <option value="">Не задано</option>
+                    <option value="Enabled">Включено</option>
+                    <option value="Disabled">Выключено</option>
+                </select>
+            </div>
+            <div class="field">
+                <label>Правила из карточки хоста</label>
+                <select class="input" @bind="_hostRules">
+                    <option value="">Как в общих настройках</option>
+                    <option value="true">Учитывать</option>
+                    <option value="false">Не учитывать</option>
+                </select>
+            </div>
+            <div class="form-actions">
+                <button type="button" class="btn btn-primary" @onclick="SaveAsync">Сохранить</button>
+                <button type="button" class="btn btn-danger" @onclick="AskDeleteAsync">Удалить</button>
+            </div>
+        }
+
+        <h3 style="margin-top:16px;">Хосты с итоговым членством</h3>
+        <ul>
+            @foreach (var m in _detail.Members)
+            {
+                <li>@m.Hostname — @m.ReasonsRu</li>
+            }
+        </ul>
+        <h3>Политики группы</h3>
+        <ul>
+            @foreach (var p in _detail.Policies)
+            {
+                <li>@p.Name @(p.Enabled ? "" : "(выкл)")</li>
+            }
+        </ul>
+    </div>
+}
+
+@if (_showCreate)
+{
+    <div class="modal-backdrop" @onclick="() => _showCreate = false">
+        <div class="modal-card panel-card" @onclick:stopPropagation="true">
+            <h2 class="modal-title">Новая группа</h2>
+            <div class="field"><label>Имя</label><input class="input" @bind="_newName" /></div>
+            <div class="form-actions">
+                <button type="button" class="btn btn-primary" @onclick="CreateAsync">Создать</button>
+                <button type="button" class="btn btn-secondary" @onclick="() => _showCreate = false">Отмена</button>
+            </div>
+        </div>
+    </div>
+}
+
+<ConfirmDialog @ref="_confirm" Completed="() => { }" />
+
+@code {
+    private List<HostGroupListItem> _list = [];
+    private HostGroupDetail? _detail;
+    private List<HostListItem> _hosts = [];
+    private HashSet<Guid> _staticIds = [];
+    private bool _isAdmin;
+    private string _actor = "";
+    private string? _error;
+    private string? _ok;
+    private bool _showCreate;
+    private string _newName = "";
+    private string _name = "";
+    private string _desc = "";
+    private string _os = "";
+    private string _tags = "";
+    private string _mode = "";
+    private string _inbound = "";
+    private string _net = "";
+    private string _hostRules = "";
+    private ConfirmDialog? _confirm;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var state = await AuthState.GetAuthenticationStateAsync();
+        _actor = state.User.Identity?.Name ?? "";
+        _isAdmin = PanelClaims.GetRole(state.User) == UserRole.Admin;
+        _hosts = (await HostAdmin.ListAsync()).Where(h => h.Status != HostConnectionStatus.Revoked).ToList();
+        await ReloadAsync();
+    }
+
+    private async Task ReloadAsync() => _list = (await GroupSvc.ListAsync()).ToList();
+
+    private void ShowCreate() { _newName = ""; _showCreate = true; }
+
+    private async Task CreateAsync()
+    {
+        try
+        {
+            var g = await GroupSvc.CreateAsync(
+                new HostGroupDraft(_newName, null, -1, null, null, null, null, null, [], []),
+                _actor, UserRole.Admin);
+            _showCreate = false;
+            await ReloadAsync();
+            await OpenAsync(g.Id);
+        }
+        catch (Exception ex) { _error = ex.Message; }
+    }
+
+    private async Task OpenAsync(Guid id)
+    {
+        _detail = await GroupSvc.GetAsync(id);
+        if (_detail is null) return;
+        _name = _detail.Name;
+        _desc = _detail.Description ?? "";
+        _os = _detail.OsFilter?.ToString() ?? "";
+        _tags = string.Join(", ", _detail.Tags);
+        _staticIds = _detail.StaticHostIds.ToHashSet();
+        _mode = _detail.Mode?.ToString() ?? "";
+        _inbound = _detail.InboundDefault?.ToString() ?? "";
+        _net = _detail.NetStatsOverride is NetStatsOverride.Enabled or NetStatsOverride.Disabled
+            ? _detail.NetStatsOverride.Value.ToString() : "";
+        _hostRules = _detail.HostRulesEnabled is null ? "" : (_detail.HostRulesEnabled.Value ? "true" : "false");
+    }
+
+    private void ToggleHost(Guid id, bool on)
+    {
+        if (on) _staticIds.Add(id); else _staticIds.Remove(id);
+    }
+
+    private async Task SaveAsync()
+    {
+        if (_detail is null) return;
+        try
+        {
+            OsFamily? os = _os switch { "Linux" => OsFamily.Linux, "Windows" => OsFamily.Windows, _ => null };
+            HostMode? mode = _mode switch { "MonitorOnly" => HostMode.MonitorOnly, "Enforce" => HostMode.Enforce, _ => null };
+            InboundDefault? inbound = _inbound switch
+            {
+                "AsIs" => InboundDefault.AsIs,
+                "DenyOwnSubnet" => InboundDefault.DenyOwnSubnet,
+                "DenyEverywhere" => InboundDefault.DenyEverywhere,
+                _ => null,
+            };
+            NetStatsOverride? net = _net switch
+            {
+                "Enabled" => NetStatsOverride.Enabled,
+                "Disabled" => NetStatsOverride.Disabled,
+                _ => null,
+            };
+            bool? hostRules = _hostRules switch { "true" => true, "false" => false, _ => null };
+            var tags = _tags.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
+            await GroupSvc.UpdateAsync(_detail.Id, new HostGroupDraft(
+                _name, _desc, _detail.Order, os, mode, inbound, net, hostRules, _staticIds.ToList(), tags),
+                _actor, UserRole.Admin);
+            _ok = "Сохранено.";
+            await ReloadAsync();
+            await OpenAsync(_detail.Id);
+        }
+        catch (Exception ex) { _error = ex.Message; }
+    }
+
+    private async Task MoveAsync(Guid id, int delta)
+    {
+        try
+        {
+            await GroupSvc.MoveOrderAsync(id, delta, _actor, UserRole.Admin);
+            await ReloadAsync();
+        }
+        catch (Exception ex) { _error = ex.Message; }
+    }
+
+    private async Task AskDeleteAsync()
+    {
+        if (_confirm is null || _detail is null) return;
+        var id = _detail.Id;
+        await _confirm.ShowAsync($"Удалить группу «{_detail.Name}»?", async () =>
+        {
+            await GroupSvc.DeleteAsync(id, _actor, UserRole.Admin);
+            _detail = null;
+            await ReloadAsync();
+        }, title: "Удаление группы", confirmText: "Удалить");
+    }
+}

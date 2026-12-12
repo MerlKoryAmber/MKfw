@@ -16,11 +16,19 @@ public sealed class HostRule
 
     public HostRuleProtocol Protocol { get; set; }
 
-    /// <summary>«22,80,8000-8100»; пусто для ICMP/Any.</summary>
+    /// <summary>«22,80,8000-8100»; пусто для ICMP/Any или при ServiceObjectId.</summary>
     public string Ports { get; set; } = string.Empty;
 
-    /// <summary>CIDR/IP через запятую или макрос @own-subnet.</summary>
+    /// <summary>CIDR/IP через запятую или макрос @own-subnet; пусто при AddressObjectId.</summary>
     public string RemoteAddresses { get; set; } = string.Empty;
+
+    public Guid? ServiceObjectId { get; set; }
+
+    public NetObject? ServiceObject { get; set; }
+
+    public Guid? AddressObjectId { get; set; }
+
+    public NetObject? AddressObject { get; set; }
 
     public string? Comment { get; set; }
 
@@ -60,6 +68,15 @@ public enum InboundDefault
     AsIs,
     DenyOwnSubnet,
     DenyEverywhere,
+}
+
+/// <summary>Три состояния переключателя «правила карточки» на группе.</summary>
+public enum HostRulesEnabledMode
+{
+    /// <summary>Как в общих настройках (policy.host_rules_enabled).</summary>
+    Inherit = 0,
+    Include = 1,
+    Exclude = 2,
 }
 
 public enum ApplyStatus

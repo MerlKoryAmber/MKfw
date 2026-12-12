@@ -1,8 +1,431 @@
 @page "/policies"
 @attribute [Authorize]
+@using MkFw.Contracts.Apply
+@using MkFw.Server.Agents.Apply
+@using MkFw.Server.Auth
+@using MkFw.Server.Data.Entities
+@using MkFw.Server.Users
+@inject PolicyService PoliciesSvc
+@inject HostGroupService GroupSvc
+@inject NetObjectService ObjectSvc
+@inject AuthenticationStateProvider AuthState
+@rendermode InteractiveServer
 
 <PageTitle>Политики — MK FW</PageTitle>
 
+@if (!string.IsNullOrEmpty(_error))
+{
+    <p class="form-error">@_error</p>
+}
+@if (!string.IsNullOrEmpty(_ok))
+{
+    <p class="form-ok">@_ok</p>
+}
+
 <div class="panel-card">
-    <p class="stub-note">Появится на этапе 5a</p>
+    <div class="form-actions" style="justify-content:space-between;margin-bottom:12px;">
+        <h2 style="margin:0;">Политики</h2>
+        <div>
+            <a class="btn btn-secondary btn-sm" href="/objects">Объекты</a>
+            <a class="btn btn-secondary btn-sm" href="/groups">Группы</a>
+            @if (_isAdmin)
+            {
+                <button type="button" class="btn btn-primary btn-sm" @onclick="ShowCreate">Создать</button>
+            }
+        </div>
+    </div>
+    <div class="table-wrap">
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th>Имя</th>
+                    <th>Правил</th>
+                    <th>Групп</th>
+                    <th>Хостов</th>
+                    <th>Изменена</th>
+                </tr>
+            </thead>
+            <tbody>
+            @if (_list.Count == 0)
+            {
+                <tr><td colspan="5" class="muted">Политик пока нет.</td></tr>
+            }
+            @foreach (var p in _list)
+            {
+                <tr style="cursor:pointer;" @onclick="() => OpenAsync(p.Id)">
+                    <td>@p.Name @(p.Enabled ? "" : "(выкл)")</td>
+                    <td>@p.RuleCount</td>
+                    <td>@p.GroupCount</td>
+                    <td>@p.HostCount</td>
+                    <td>@p.ChangedAtUtc.ToOffset(TimeSpan.FromHours(3)).ToString("dd.MM.yyyy HH:mm") МСК</td>
+                </tr>
+            }
+            </tbody>
+        </table>
+    </div>
 </div>
+
+@if (_detail is not null)
+{
+    <div class="panel-card" style="margin-top:16px;">
+        <div class="form-actions" style="justify-content:space-between;">
+            <h2 style="margin:0;">@_detail.Name</h2>
+            <button type="button" class="btn btn-secondary btn-sm" @onclick="() => _detail = null">Закрыть</button>
+        </div>
+        <p class="muted">Версия @_detail.Version · входящие: @InboundLabel(_detail.InboundDefault)</p>
+
+        @if (_isAdmin)
+        {
+            <div class="field" style="margin-top:12px;">
+                <label for="pol-name">Имя</label>
+                <input id="pol-name" class="input" @bind="_editName" />
+            </div>
+            <div class="field">
+                <label for="pol-desc">Описание</label>
+                <input id="pol-desc" class="input" @bind="_editDesc" />
+            </div>
+            <div class="field">
+                <span class="label">Входящие по умолчанию</span>
+                <select class="input" @bind="_editInbound">
+                    <option value="">Не задаёт</option>
+                    <option value="AsIs">Как есть</option>
+                    <option value="DenyOwnSubnet">Запретить из своей подсети</option>
+                    <option value="DenyEverywhere">Запретить отовсюду</option>
+                </select>
+                <p class="field-hint">Если группа не задаёт входящие — берётся самое строгое среди политик групп хоста.</p>
+            </div>
+            <div class="field-check">
+                <input type="checkbox" id="pol-en" @bind="_editEnabled" />
+                <label for="pol-en">Включена</label>
+            </div>
+            <div class="form-actions">
+                <button type="button" class="btn btn-primary btn-sm" @onclick="SaveMetaAsync">Сохранить</button>
+                <button type="button" class="btn btn-danger btn-sm" @onclick="AskDeleteAsync">Удалить</button>
+            </div>
+        }
+
+        <h3 style="margin-top:20px;">Правила</h3>
+        @if (_isAdmin)
+        {
+            <button type="button" class="btn btn-sm btn-primary" @onclick="AskAddRuleAsync">Добавить правило</button>
+        }
+        <div class="table-wrap" style="margin-top:8px;">
+            <table class="data-table">
+                <thead>
+                    <tr>
+                        <th>#</th>
+                        <th>Действие</th>
+                        <th>Протокол</th>
+                        <th>Порты</th>
+                        <th>Адреса</th>
+                        <th>Вкл</th>
+                        <th></th>
+                    </tr>
+                </thead>
+                <tbody>
+                @foreach (var r in _detail.Rules)
+                {
+                    <tr>
+                        <td>@r.Order</td>
+                        <td>@(r.Action == HostRuleAction.Allow ? "Разрешить" : "Запретить")</td>
+                        <td>@r.Protocol</td>
+                        <td>@(r.ServiceObjectId is not null ? "объект" : (string.IsNullOrWhiteSpace(r.Ports) ? "—" : r.Ports))</td>
+                        <td>@(r.AddressObjectId is not null ? "объект" : (string.IsNullOrWhiteSpace(r.RemoteAddresses) ? "любой" : r.RemoteAddresses))</td>
+                        <td>@(r.Enabled ? "да" : "нет")</td>
+                        <td>
+                            @if (_isAdmin)
+                            {
+                                <button type="button" class="btn btn-sm btn-secondary" @onclick="() => AskEditRuleAsync(r)">Изменить</button>
+                                <button type="button" class="btn btn-sm btn-danger" @onclick="() => AskDeleteRuleAsync(r)">Удалить</button>
+                            }
+                        </td>
+                    </tr>
+                }
+                </tbody>
+            </table>
+        </div>
+
+        <h3 style="margin-top:20px;">Назначенные группы</h3>
+        @if (_isAdmin)
+        {
+            <div class="field">
+                @foreach (var g in _allGroups)
+                {
+                    var on = _assignIds.Contains(g.Id);
+                    <div class="field-check">
+                        <input type="checkbox" id="ag-@g.Id" checked="@on" @onchange="e => ToggleAssign(g.Id, (bool)(e.Value ?? false))" />
+                        <label for="ag-@g.Id">@g.Name</label>
+                    </div>
+                }
+            </div>
+            <button type="button" class="btn btn-sm btn-primary" @onclick="SaveAssignAsync">Сохранить назначения</button>
+        }
+        else
+        {
+            <ul>
+                @foreach (var g in _detail.Groups)
+                {
+                    <li>@g.GroupName @(g.Enabled ? "" : "(выкл)")</li>
+                }
+            </ul>
+        }
+
+        <h3 style="margin-top:20px;">Затронутые хосты</h3>
+        <div class="table-wrap">
+            <table class="data-table">
+                <thead>
+                    <tr>
+                        <th>Хост</th>
+                        <th>Группа</th>
+                        <th>Режим</th>
+                        <th>Изменение набора</th>
+                    </tr>
+                </thead>
+                <tbody>
+                @if (_detail.AffectedHosts.Count == 0)
+                {
+                    <tr><td colspan="4" class="muted">Нет затронутых хостов (назначьте группы).</td></tr>
+                }
+                @foreach (var h in _detail.AffectedHosts)
+                {
+                    <tr>
+                        <td>@h.Hostname</td>
+                        <td>@(h.GroupName ?? "—")</td>
+                        <td>@(h.EffectiveMode == HostMode.Enforce ? "Применять" : "Наблюдение")</td>
+                        <td>@h.ChangeRu</td>
+                    </tr>
+                }
+                </tbody>
+            </table>
+        </div>
+        @{
+            var n = _detail.AffectedHosts.Count(h => h.WillApply);
+        }
+        @if (_isAdmin && n > 0)
+        {
+            <div class="form-actions" style="margin-top:12px;">
+                <button type="button" class="btn btn-primary" @onclick="AskApplyBatchAsync">Применить на @n хостов</button>
+            </div>
+        }
+    </div>
+}
+
+@if (_showCreate)
+{
+    <div class="modal-backdrop" @onclick="() => _showCreate = false">
+        <div class="modal-card panel-card" @onclick:stopPropagation="true">
+            <h2 class="modal-title">Новая политика</h2>
+            <div class="field">
+                <label for="np-name">Имя</label>
+                <input id="np-name" class="input" @bind="_newName" />
+            </div>
+            <div class="field">
+                <label for="np-desc">Описание</label>
+                <input id="np-desc" class="input" @bind="_newDesc" />
+            </div>
+            <div class="form-actions">
+                <button type="button" class="btn btn-primary" @onclick="CreateAsync">Создать</button>
+                <button type="button" class="btn btn-secondary" @onclick="() => _showCreate = false">Отмена</button>
+            </div>
+        </div>
+    </div>
+}
+
+<HostRuleEditDialog @ref="_ruleDialog" Completed="() => { }" />
+<ConfirmDialog @ref="_confirm" Completed="() => { }" />
+
+@code {
+    private List<PolicyListItem> _list = [];
+    private PolicyDetail? _detail;
+    private List<HostGroupListItem> _allGroups = [];
+    private HashSet<Guid> _assignIds = [];
+    private bool _isAdmin;
+    private string _actor = "";
+    private string? _error;
+    private string? _ok;
+    private bool _showCreate;
+    private string _newName = "";
+    private string _newDesc = "";
+    private string _editName = "";
+    private string _editDesc = "";
+    private string _editInbound = "";
+    private bool _editEnabled = true;
+    private HostRuleEditDialog? _ruleDialog;
+    private ConfirmDialog? _confirm;
+    private Guid? _editRuleId;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var state = await AuthState.GetAuthenticationStateAsync();
+        _actor = state.User.Identity?.Name ?? "";
+        _isAdmin = PanelClaims.GetRole(state.User) == UserRole.Admin;
+        await ReloadListAsync();
+    }
+
+    private async Task ReloadListAsync() => _list = (await PoliciesSvc.ListAsync()).ToList();
+
+    private void ShowCreate()
+    {
+        _newName = "";
+        _newDesc = "";
+        _showCreate = true;
+    }
+
+    private async Task CreateAsync()
+    {
+        try
+        {
+            var p = await PoliciesSvc.CreateAsync(_newName, _newDesc, null, _actor, UserRole.Admin);
+            _showCreate = false;
+            _ok = "Политика создана.";
+            _error = null;
+            await ReloadListAsync();
+            await OpenAsync(p.Id);
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+    }
+
+    private async Task OpenAsync(Guid id)
+    {
+        _detail = await PoliciesSvc.GetAsync(id);
+        if (_detail is null) return;
+        _editName = _detail.Name;
+        _editDesc = _detail.Description ?? "";
+        _editInbound = _detail.InboundDefault?.ToString() ?? "";
+        _editEnabled = _detail.Enabled;
+        _allGroups = (await GroupSvc.ListAsync()).ToList();
+        _assignIds = _detail.Groups.Where(g => g.Enabled).Select(g => g.GroupId).ToHashSet();
+        await ReloadListAsync();
+    }
+
+    private async Task SaveMetaAsync()
+    {
+        if (_detail is null) return;
+        try
+        {
+            InboundDefault? inbound = _editInbound switch
+            {
+                "AsIs" => InboundDefault.AsIs,
+                "DenyOwnSubnet" => InboundDefault.DenyOwnSubnet,
+                "DenyEverywhere" => InboundDefault.DenyEverywhere,
+                _ => null,
+            };
+            await PoliciesSvc.UpdateAsync(_detail.Id, _editName, _editDesc, inbound, _editEnabled, _actor, UserRole.Admin);
+            _ok = "Сохранено.";
+            await OpenAsync(_detail.Id);
+        }
+        catch (Exception ex) { _error = ex.Message; }
+    }
+
+    private void ToggleAssign(Guid id, bool on)
+    {
+        if (on) _assignIds.Add(id); else _assignIds.Remove(id);
+    }
+
+    private async Task SaveAssignAsync()
+    {
+        if (_detail is null) return;
+        try
+        {
+            await PoliciesSvc.SetAssignmentsAsync(
+                _detail.Id,
+                _assignIds.Select(id => (id, true)).ToList(),
+                _actor,
+                UserRole.Admin);
+            _ok = "Назначения сохранены.";
+            await OpenAsync(_detail.Id);
+        }
+        catch (Exception ex) { _error = ex.Message; }
+    }
+
+    private async Task AskAddRuleAsync()
+    {
+        if (_ruleDialog is null) return;
+        _editRuleId = null;
+        var addrs = await ObjectSvc.ListAsync(NetObjectKind.Addresses);
+        var svcs = await ObjectSvc.ListAsync(NetObjectKind.Service);
+        await _ruleDialog.ShowAddAsync(SaveRuleAsync, addrs, svcs);
+    }
+
+    private async Task AskEditRuleAsync(PolicyRule r)
+    {
+        if (_ruleDialog is null) return;
+        _editRuleId = r.Id;
+        var addrs = await ObjectSvc.ListAsync(NetObjectKind.Addresses);
+        var svcs = await ObjectSvc.ListAsync(NetObjectKind.Service);
+        await _ruleDialog.ShowEditAsync(
+            r.Action.ToString(), r.Protocol.ToString(), r.Ports, r.RemoteAddresses,
+            r.Comment ?? "", r.Enabled, SaveRuleAsync, addrs, svcs, r.AddressObjectId, r.ServiceObjectId);
+    }
+
+    private async Task SaveRuleAsync(HostRuleDraft draft)
+    {
+        if (_detail is null || _ruleDialog is null) return;
+        try
+        {
+            if (_editRuleId is Guid rid)
+            {
+                await PoliciesSvc.UpdateRuleAsync(_detail.Id, rid, draft, _actor, UserRole.Admin);
+            }
+            else
+            {
+                await PoliciesSvc.AddRuleAsync(_detail.Id, draft, _actor, UserRole.Admin);
+            }
+            _ruleDialog.Close();
+            await OpenAsync(_detail.Id);
+        }
+        catch (Exception ex)
+        {
+            _ruleDialog.SetError(ex.Message);
+        }
+    }
+
+    private async Task AskDeleteRuleAsync(PolicyRule r)
+    {
+        if (_confirm is null || _detail is null) return;
+        await _confirm.ShowAsync($"Удалить правило {r.Order}?", async () =>
+        {
+            await PoliciesSvc.DeleteRuleAsync(_detail.Id, r.Id, _actor, UserRole.Admin);
+            await OpenAsync(_detail.Id);
+        }, title: "Удаление правила", confirmText: "Удалить");
+    }
+
+    private async Task AskDeleteAsync()
+    {
+        if (_confirm is null || _detail is null) return;
+        var id = _detail.Id;
+        await _confirm.ShowAsync($"Удалить политику «{_detail.Name}»?", async () =>
+        {
+            await PoliciesSvc.DeleteAsync(id, _actor, UserRole.Admin);
+            _detail = null;
+            await ReloadListAsync();
+        }, title: "Удаление политики", confirmText: "Удалить");
+    }
+
+    private async Task AskApplyBatchAsync()
+    {
+        if (_confirm is null || _detail is null) return;
+        var n = _detail.AffectedHosts.Count(h => h.WillApply);
+        await _confirm.ShowAsync(
+            $"Применить политику «{_detail.Name}» на {n} хостов в режиме «Применять»?",
+            async () =>
+            {
+                var applied = await PoliciesSvc.ApplyToAffectedAsync(_detail.Id, _actor, UserRole.Admin);
+                _ok = $"Запрошено применение на {applied} хостов.";
+                await OpenAsync(_detail.Id);
+            },
+            title: "Выкатка политики",
+            confirmText: "Применить");
+    }
+
+    private static string InboundLabel(InboundDefault? v) => v switch
+    {
+        InboundDefault.AsIs => "как есть",
+        InboundDefault.DenyOwnSubnet => "запрет из своей подсети",
+        InboundDefault.DenyEverywhere => "запрет отовсюду",
+        _ => "не задаёт",
+    };
+}

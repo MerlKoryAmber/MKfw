@@ -13,7 +13,8 @@ public sealed class HostAdminService(
     IAuditService audit,
     AgentCertStatusCache certCache,
     LastSeenStore lastSeen,
-    AgentCertificateIssuer issuer)
+    AgentCertificateIssuer issuer,
+    Apply.EffectiveHostConfigService effective)
 {
     public async Task<IReadOnlyList<HostListItem>> ListAsync(CancellationToken cancellationToken = default)
     {
@@ -26,11 +27,18 @@ public sealed class HostAdminService(
 
         var hosts = await db.Hosts.AsNoTracking()
             .Include(h => h.Certificates)
+            .Include(h => h.Tags)
             .OrderBy(h => h.Hostname)
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
 
-        return hosts.Select(h => ToListItem(h, now, offlineAfter)).ToList();
+        var list = new List<HostListItem>();
+        foreach (var h in hosts)
+        {
+            list.Add(await ToListItemAsync(h, now, offlineAfter, cancellationToken).ConfigureAwait(false));
+        }
+
+        return list;
     }
 
     public async Task<HostListItem?> GetAsync(Guid hostId, CancellationToken cancellationToken = default)
@@ -44,9 +52,12 @@ public sealed class HostAdminService(
 
         var host = await db.Hosts.AsNoTracking()
             .Include(h => h.Certificates)
+            .Include(h => h.Tags)
             .FirstOrDefaultAsync(h => h.Id == hostId, cancellationToken)
             .ConfigureAwait(false);
-        return host is null ? null : ToListItem(host, now, offlineAfter);
+        return host is null
+            ? null
+            : await ToListItemAsync(host, now, offlineAfter, cancellationToken).ConfigureAwait(false);
     }
 
     public async Task RevokeAsync(
@@ -171,10 +182,37 @@ public sealed class HostAdminService(
         return $"{host}:{agentPort}";
     }
 
-    private HostListItem ToListItem(Data.Entities.Host host, DateTimeOffset now, TimeSpan offlineAfter)
+    private async Task<HostListItem> ToListItemAsync(
+        Data.Entities.Host host,
+        DateTimeOffset now,
+        TimeSpan offlineAfter,
+        CancellationToken cancellationToken)
     {
-        var mem = lastSeen.Get(host.Id);
-        var lastSeenAt = mem ?? host.LastSeenAtUtc;
+        var baseItem = ToListItemCore(host, now, offlineAfter);
+        var cfg = await effective.ResolveAsync(host, cancellationToken).ConfigureAwait(false);
+        return baseItem with
+        {
+            Mode = cfg.Mode,
+            ModeInherited = host.ModeInherited,
+            InboundDefault = cfg.InboundDefault,
+            InboundDefaultInherited = host.InboundDefaultInherited,
+            Tags = host.Tags.OrderBy(t => t.TagNormalized).Select(t => t.TagDisplay).ToList(),
+            Groups = cfg.Groups.Select(g => g.GroupName).ToList(),
+            ModeSourceRu = cfg.ModeSourceRu,
+            InboundDefaultSourceRu = cfg.InboundDefaultSourceRu,
+            NetStatsSourceRu = cfg.NetStatsSourceRu,
+            HostRulesEnabled = cfg.HostRulesEnabled,
+            HostRulesEnabledSourceRu = cfg.HostRulesEnabledSourceRu,
+            GroupDetails = cfg.Groups,
+        };
+    }
+
+    private HostListItem ToListItemCore(
+        Data.Entities.Host host,
+        DateTimeOffset now,
+        TimeSpan offlineAfter)
+    {
+        var lastSeenAt = lastSeen.Get(host.Id) ?? host.LastSeenAtUtc;
         HostConnectionStatus status;
         int? offlineMinutes = null;
         if (host.IsRevoked)
@@ -224,7 +262,17 @@ public sealed class HostAdminService(
             DesiredHash: host.DesiredHash,
             AppliedVersion: host.AppliedVersion,
             ApplyStatus: host.ApplyStatus,
-            ApplyError: host.ApplyError);
+            ApplyError: host.ApplyError,
+            ModeInherited: host.ModeInherited,
+            InboundDefaultInherited: host.InboundDefaultInherited,
+            Tags: host.Tags?.Select(t => t.TagDisplay).ToList() ?? [],
+            Groups: [],
+            ModeSourceRu: null,
+            InboundDefaultSourceRu: null,
+            NetStatsSourceRu: null,
+            HostRulesEnabled: true,
+            HostRulesEnabledSourceRu: null,
+            GroupDetails: []);
     }
 }
 
@@ -260,6 +308,16 @@ public sealed record HostListItem(
     string? DesiredHash,
     long AppliedVersion,
     ApplyStatus ApplyStatus,
-    string? ApplyError);
+    string? ApplyError,
+    bool ModeInherited = false,
+    bool InboundDefaultInherited = false,
+    IReadOnlyList<string>? Tags = null,
+    IReadOnlyList<string>? Groups = null,
+    string? ModeSourceRu = null,
+    string? InboundDefaultSourceRu = null,
+    string? NetStatsSourceRu = null,
+    bool HostRulesEnabled = true,
+    string? HostRulesEnabledSourceRu = null,
+    IReadOnlyList<Apply.HostGroupMembershipInfo>? GroupDetails = null);
 
 public sealed record HostDashboardStats(int Online, int Offline, int Revoked);

@@ -21,7 +21,16 @@ public sealed class Host
 
     public HostMode Mode { get; set; } = HostMode.MonitorOnly;
 
+    /// <summary>
+    /// true — Mode берётся из групп/умолчания (Host.Mode хранит последнее явное;
+    /// эффективный Mode считает EffectiveHostConfigService).
+    /// </summary>
+    public bool ModeInherited { get; set; }
+
     public InboundDefault InboundDefault { get; set; } = InboundDefault.AsIs;
+
+    /// <summary>true — InboundDefault из групп/политик, не с карточки.</summary>
+    public bool InboundDefaultInherited { get; set; }
 
     public long DesiredVersion { get; set; }
 
@@ -61,6 +70,10 @@ public sealed class Host
     public List<NetConnection> NetConnections { get; set; } = [];
 
     public List<HostRule> Rules { get; set; } = [];
+
+    public List<HostTag> Tags { get; set; } = [];
+
+    public List<HostGroupMember> GroupMemberships { get; set; } = [];
 
     public HostDesiredState? DesiredState { get; set; }
 }

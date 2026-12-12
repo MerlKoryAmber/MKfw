@@ -1,4 +1,5 @@
 @using MkFw.Contracts.Apply
+@using MkFw.Server.Data.Entities
 
 @if (_visible)
 {
@@ -22,27 +23,55 @@
                 </select>
             </div>
             <div class="field">
-                <label for="hr-proto">Протокол</label>
-                <select id="hr-proto" class="input" @bind="_draftProto">
-                    <option value="Tcp">TCP</option>
-                    <option value="Udp">UDP</option>
-                    <option value="Icmp">ICMP</option>
-                    <option value="Any">Любой</option>
+                <label for="hr-svc">Сервис</label>
+                <select id="hr-svc" class="input" @bind="_serviceObjectId">
+                    <option value="">Вручную (протокол и порты ниже)</option>
+                    @foreach (var o in _services)
+                    {
+                        <option value="@o.Id.ToString("D")">@o.Name — @o.Value</option>
+                    }
                 </select>
+                <p class="field-hint">Объект-сервис или значения вручную — взаимоисключающе.</p>
             </div>
-            <div class="field">
-                <label for="hr-ports">Порты</label>
-                <input id="hr-ports" class="input" @bind="_draftPorts" />
-                <p class="field-hint">Формат: 22,80,8000-8100. Для ICMP и «Любой» оставьте пустым.</p>
-            </div>
-            <div class="field">
-                <label for="hr-remote">Удалённые адреса</label>
-                <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                    <input id="hr-remote" class="input" style="flex:1;min-width:200px;" @bind="_draftRemote" />
-                    <button type="button" class="btn btn-secondary" @onclick="InsertOwnSubnet">Своя подсеть</button>
+            @if (string.IsNullOrEmpty(_serviceObjectId))
+            {
+                <div class="field">
+                    <label for="hr-proto">Протокол</label>
+                    <select id="hr-proto" class="input" @bind="_draftProto">
+                        <option value="Tcp">TCP</option>
+                        <option value="Udp">UDP</option>
+                        <option value="Icmp">ICMP</option>
+                        <option value="Any">Любой</option>
+                    </select>
                 </div>
-                <p class="field-hint">CIDR/IP через запятую или макрос «своя подсеть». Пусто — любой адрес.</p>
+                <div class="field">
+                    <label for="hr-ports">Порты</label>
+                    <input id="hr-ports" class="input" @bind="_draftPorts" />
+                    <p class="field-hint">Формат: 22,80,8000-8100. Для ICMP и «Любой» оставьте пустым.</p>
+                </div>
+            }
+            <div class="field">
+                <label for="hr-addr">Адреса</label>
+                <select id="hr-addr" class="input" @bind="_addressObjectId">
+                    <option value="">Вручную (поле ниже)</option>
+                    @foreach (var o in _addresses)
+                    {
+                        <option value="@o.Id.ToString("D")">@o.Name — @o.Value</option>
+                    }
+                </select>
+                <p class="field-hint">Объект-адреса или список вручную.</p>
             </div>
+            @if (string.IsNullOrEmpty(_addressObjectId))
+            {
+                <div class="field">
+                    <label for="hr-remote">Удалённые адреса</label>
+                    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                        <input id="hr-remote" class="input" style="flex:1;min-width:200px;" @bind="_draftRemote" />
+                        <button type="button" class="btn btn-secondary" @onclick="InsertOwnSubnet">Своя подсеть</button>
+                    </div>
+                    <p class="field-hint">CIDR/IP через запятую или макрос «своя подсеть». Пусто — любой адрес.</p>
+                </div>
+            }
             <div class="field">
                 <label for="hr-comment">Комментарий</label>
                 <input id="hr-comment" class="input" @bind="_draftComment" />
@@ -70,6 +99,8 @@
     private bool _isEdit;
     private string? _error;
     private Func<HostRuleDraft, Task>? _onSave;
+    private IReadOnlyList<NetObject> _addresses = [];
+    private IReadOnlyList<NetObject> _services = [];
 
     private string _draftDir = "In";
     private string _draftAct = "Allow";
@@ -78,20 +109,15 @@
     private string _draftRemote = "";
     private string _draftComment = "";
     private bool _draftEnabled = true;
+    private string _serviceObjectId = "";
+    private string _addressObjectId = "";
 
-    public Task ShowAddAsync(Func<HostRuleDraft, Task> onSave)
+    public Task ShowAddAsync(
+        Func<HostRuleDraft, Task> onSave,
+        IReadOnlyList<NetObject>? addresses = null,
+        IReadOnlyList<NetObject>? services = null)
     {
-        _isEdit = false;
-        _error = null;
-        _onSave = onSave;
-        _draftDir = "In";
-        _draftAct = "Allow";
-        _draftProto = "Tcp";
-        _draftPorts = "";
-        _draftRemote = "";
-        _draftComment = "";
-        _draftEnabled = true;
-        _visible = true;
+        Reset(false, onSave, addresses, services);
         return InvokeAsync(StateHasChanged);
     }
 
@@ -102,20 +128,45 @@
         string remote,
         string comment,
         bool enabled,
-        Func<HostRuleDraft, Task> onSave)
+        Func<HostRuleDraft, Task> onSave,
+        IReadOnlyList<NetObject>? addresses = null,
+        IReadOnlyList<NetObject>? services = null,
+        Guid? addressObjectId = null,
+        Guid? serviceObjectId = null)
     {
-        _isEdit = true;
-        _error = null;
-        _onSave = onSave;
-        _draftDir = "In";
+        Reset(true, onSave, addresses, services);
         _draftAct = act;
         _draftProto = proto;
         _draftPorts = ports;
         _draftRemote = remote;
         _draftComment = comment;
         _draftEnabled = enabled;
-        _visible = true;
+        _addressObjectId = addressObjectId?.ToString("D") ?? "";
+        _serviceObjectId = serviceObjectId?.ToString("D") ?? "";
         return InvokeAsync(StateHasChanged);
+    }
+
+    private void Reset(
+        bool edit,
+        Func<HostRuleDraft, Task> onSave,
+        IReadOnlyList<NetObject>? addresses,
+        IReadOnlyList<NetObject>? services)
+    {
+        _isEdit = edit;
+        _error = null;
+        _onSave = onSave;
+        _addresses = addresses ?? [];
+        _services = services ?? [];
+        _draftDir = "In";
+        _draftAct = "Allow";
+        _draftProto = "Tcp";
+        _draftPorts = "";
+        _draftRemote = "";
+        _draftComment = "";
+        _draftEnabled = true;
+        _serviceObjectId = "";
+        _addressObjectId = "";
+        _visible = true;
     }
 
     public void SetError(string? error)
@@ -145,6 +196,8 @@
     private async Task SaveAsync()
     {
         if (_onSave is null) return;
+        Guid? svc = Guid.TryParse(_serviceObjectId, out var s) ? s : null;
+        Guid? addr = Guid.TryParse(_addressObjectId, out var a) ? a : null;
         var draft = new HostRuleDraft
         {
             Direction = RuleDirection.In,
@@ -156,8 +209,10 @@
                 "Any" => RuleProtocol.Any,
                 _ => RuleProtocol.Tcp,
             },
-            Ports = _draftPorts,
-            RemoteAddresses = _draftRemote,
+            Ports = svc is null ? _draftPorts : "",
+            RemoteAddresses = addr is null ? _draftRemote : "",
+            ServiceObjectId = svc,
+            AddressObjectId = addr,
             Comment = _draftComment,
             Enabled = _draftEnabled,
         };
