@@ -597,3 +597,6 @@ a:hover { color: var(--ir-accent-hover); }
 }
 .dev-login { display: grid; gap: 8px; margin-bottom: 8px; }
 .dev-login-btn { width: 100%; }
+/* Кнопки-ссылки: a:hover не должен перекрашивать текст кнопки (золото на золоте) */
+a.btn-primary, a.btn-primary:hover, a.btn-primary:visited { color: var(--on-accent); }
+a.btn-secondary, a.btn-secondary:hover, a.btn-secondary:visited { color: var(--fg); }

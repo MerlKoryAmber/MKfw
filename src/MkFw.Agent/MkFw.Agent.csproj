@@ -2,6 +2,7 @@
 
   <PropertyGroup>
     <UserSecretsId>dotnet-MkFw.Agent-0f5252bd-4950-4ba2-a735-782180eb375e</UserSecretsId>
+    <OutputType>Exe</OutputType>
   </PropertyGroup>
 
   <ItemGroup>

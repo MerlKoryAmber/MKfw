@@ -1,0 +1,8 @@
+{
+  "MkFwAgent": {
+    "ServerUrl": "",
+    "TrustCaPath": "/var/lib/mkfw-agent/ca.pem",
+    "DataDir": "/var/lib/mkfw-agent",
+    "CaFingerprintSha256": ""
+  }
+}

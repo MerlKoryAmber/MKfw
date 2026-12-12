@@ -15,6 +15,15 @@ public static class AuditActions
     public const string UserEnable = "user.enable";
     public const string UserDelete = "user.delete";
     public const string SettingChange = "setting.change";
+    public const string HostEnroll = "host.enroll";
+    public const string HostReenroll = "host.reenroll";
+    public const string HostDuplicateSuspected = "host.duplicate_suspected";
+    public const string HostIdentityChange = "host.identity_change";
+    public const string HostRevoke = "host.revoke";
+    public const string HostDelete = "host.delete";
+    public const string EnrollTokenCreate = "enroll_token.create";
+    public const string EnrollTokenRevoke = "enroll_token.revoke";
+    public const string AgentCertRenew = "agent.cert_renew";
 
     private static readonly IReadOnlyDictionary<string, string> DisplayNamesRu =
         new Dictionary<string, string>(StringComparer.Ordinal)
@@ -32,6 +41,15 @@ public static class AuditActions
             [UserEnable] = "Включение пользователя",
             [UserDelete] = "Удаление пользователя",
             [SettingChange] = "Изменение настройки",
+            [HostEnroll] = "Регистрация хоста",
+            [HostReenroll] = "Повторная регистрация хоста",
+            [HostDuplicateSuspected] = "Возможен клон ВМ",
+            [HostIdentityChange] = "Смена имени или IP хоста",
+            [HostRevoke] = "Отзыв хоста",
+            [HostDelete] = "Удаление хоста",
+            [EnrollTokenCreate] = "Создание токена регистрации",
+            [EnrollTokenRevoke] = "Отзыв токена регистрации",
+            [AgentCertRenew] = "Обновление сертификата агента",
         };
 
     public static IReadOnlyList<(string Code, string DisplayNameRu)> AllForFilter { get; } =

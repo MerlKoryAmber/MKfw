@@ -19,6 +19,14 @@
     private string _confirmText = "Подтвердить";
     private Func<Task>? _onConfirm;
 
+    /// <summary>
+    /// Колбэк страницы-владельца: вызывается после действия, чтобы Blazor перерисовал страницу
+    /// (иначе меняется только диалог — список на странице остаётся старым). Задавать в разметке:
+    /// &lt;ConfirmDialog @ref="_confirm" Completed="() => { }" /&gt;.
+    /// </summary>
+    [Parameter]
+    public EventCallback Completed { get; set; }
+
     public Task ShowAsync(string message, Func<Task> onConfirm, string title = "Подтверждение", string confirmText = "Подтвердить")
     {
         _message = message;
@@ -38,6 +46,8 @@
         {
             await action();
         }
+
+        await Completed.InvokeAsync();
     }
 
     private Task OnCancelAsync()

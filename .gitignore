@@ -15,3 +15,7 @@ publish/
 *.pfx
 *.key
 graphify-out/
+tools/.cache/
+*.wixpdb
+installer/windows/.wix/
+/.wix/

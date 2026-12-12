@@ -33,12 +33,12 @@
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\publish.ps1
 ```
 
-Артефакты: `dist/<версия>/{server-linux-x64,agent-linux-x64,agent-win-x64}`.
+Артефакты: `dist/<версия>/{server-linux-x64,agent-linux-x64,agent-win-x64,packages}`; пакеты агента (MSI, .rpm, .deb + `.sha256`) кладутся и в `server-linux-x64/agents/packages/` — их раздаёт панель. Сборка пакетов: WiX 5 (`dotnet tool`), nFPM (закреплённая версия, кэш `tools/.cache/`).
 
 ## Установка сервера (AlmaLinux 10)
 
 ```bash
-sudo bash scripts/install.sh --from dist/0.1.0/server-linux-x64
+sudo bash scripts/install.sh --from dist/<версия>/server-linux-x64
 ```
 
 Свой сертификат панели (8443), например от корпоративного CA: `--panel-cert <PEM лист+цепочка> --panel-key <PEM ключ>` — копируется в `/var/lib/mkfw/pki/panel.*` и сохраняется при обновлениях. Без него панель на внутреннем CA MK FW; канал агентов (8444) — всегда внутренний CA.
@@ -47,4 +47,14 @@ sudo bash scripts/install.sh --from dist/0.1.0/server-linux-x64
 
 Юнит `mkfw-server`, пользователь `mkfw`, `/opt/mkfw/current`, данные `/var/lib/mkfw`. Порты 8443/8444 добавляются в firewalld без `--reload`. Снятие: `scripts/uninstall.sh` (`--purge` удаляет данные).
 
-После install: `curl -sk https://127.0.0.1:8443/health` (вход `admin`/`admin` — этап 1).
+После install: `curl -sk https://127.0.0.1:8443/health` (вход `admin`/`admin`).
+
+## Установка агента
+
+Панель → «Хосты» → «Добавить хост»: токен (разовый или групповой), кнопки «Скачать MSI / RPM / DEB» с SHA-256 и готовые команды.
+
+- **Windows** (cmd от администратора): `msiexec /i mkfw-agent-<ver>-x64.msi SERVER=<хост:8444> CA_FINGERPRINT=<hex> TOKEN=<токен> /qn` — подходит для GPO/SCCM/Intune. Токен не пишется в журнал msiexec. Обновление — MSI новой версии без свойств; удаление — «Программы и компоненты» / `msiexec /x`.
+- **RHEL / AlmaLinux / Rocky / CentOS Stream**: `sudo dnf install ./mkfw-agent-<ver>.x86_64.rpm`, затем `printf '%s' '<токен>' | sudo mkfw-agent configure --server <хост:8444> --ca-fingerprint <hex> --token-file -`.
+- **Debian / Ubuntu**: `sudo apt install ./mkfw-agent_<ver>_amd64.deb` + та же `configure`.
+
+Агент сам скачивает CA сервера, сверяет SHA-256 с `CA_FINGERPRINT` и дальше доверяет только ему. Повторная установка с новым токеном = перерегистрация в ту же запись хоста (по ID ОС). Подпись кода пакетов — пока нет.

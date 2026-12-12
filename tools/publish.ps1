@@ -1,7 +1,8 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-  Publish MK FW server (linux-x64) and agent (linux-x64, win-x64) into dist/<version>/…
+  Publish MK FW: агенты → пакеты (MSI/RPM/DEB) → server-linux-x64/agents/…
+  Точка для подписи кода — после сборки пакетов (пока нет).
 #>
 $ErrorActionPreference = "Stop"
 $repoRoot = Split-Path -Parent $PSScriptRoot
@@ -9,6 +10,12 @@ $dotnet = Join-Path $env:USERPROFILE ".dotnet\dotnet.exe"
 if (-not (Test-Path $dotnet)) {
     throw "Не найден SDK: $dotnet"
 }
+
+# nFPM: закреплённая версия + SHA-256 Windows x86_64 zip
+$NfpmVersion = "2.49.2"
+$NfpmZipName = "nfpm_${NfpmVersion}_Windows_x86_64.zip"
+$NfpmSha256 = "bff0281ea31e9606b203809750309073b7a721bac09e6d866b9b917125c73aa0"
+$NfpmUrl = "https://github.com/goreleaser/nfpm/releases/download/v$NfpmVersion/$NfpmZipName"
 
 function Get-ProductVersion {
     $propsPath = Join-Path $repoRoot "Directory.Build.props"
@@ -20,39 +27,223 @@ function Get-ProductVersion {
     return $version.Trim()
 }
 
+function Get-FileSha256Hex([string]$path) {
+    $hash = Get-FileHash -LiteralPath $path -Algorithm SHA256
+    return $hash.Hash.ToLowerInvariant()
+}
+
+function Write-Sha256Sidecar([string]$path) {
+    $name = Split-Path -Leaf $path
+    $sha = Get-FileSha256Hex $path
+    Set-Content -LiteralPath ($path + ".sha256") -Value "$sha  $name" -Encoding ASCII
+}
+
+function Publish-Agent {
+    param(
+        [string]$Rid,
+        [string]$OutDir,
+        [string]$BinaryName
+    )
+    if (Test-Path $OutDir) {
+        Remove-Item -LiteralPath $OutDir -Recurse -Force
+    }
+    New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
+
+    Write-Host "publish agent ($Rid) → $OutDir"
+    & $dotnet publish (Join-Path $repoRoot "src\MkFw.Agent\MkFw.Agent.csproj") `
+        -c Release `
+        -r $Rid `
+        --self-contained true `
+        -p:PublishSingleFile=true `
+        -p:IncludeNativeLibrariesForSelfExtract=true `
+        -o $OutDir
+    if ($LASTEXITCODE -ne 0) {
+        throw "publish agent failed: $Rid"
+    }
+
+    $published = Get-ChildItem -LiteralPath $OutDir -File | Where-Object {
+        $_.Name -match '^MkFw\.Agent(\.exe)?$'
+    } | Select-Object -First 1
+    if ($null -eq $published) {
+        throw "Не найден бинарник агента в $OutDir"
+    }
+
+    $target = Join-Path $OutDir $BinaryName
+    if ($published.FullName -ne $target) {
+        Move-Item -LiteralPath $published.FullName -Destination $target -Force
+    }
+
+    Write-Sha256Sidecar $target
+}
+
+function Ensure-Nfpm {
+    $cacheDir = Join-Path $repoRoot "tools\.cache\nfpm\$NfpmVersion"
+    $exe = Join-Path $cacheDir "nfpm.exe"
+    if (Test-Path $exe) {
+        return $exe
+    }
+
+    New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null
+    $zipPath = Join-Path $cacheDir $NfpmZipName
+    Write-Host "Скачивание nFPM $NfpmVersion…"
+    try {
+        Invoke-WebRequest -Uri $NfpmUrl -OutFile $zipPath -UseBasicParsing
+    }
+    catch {
+        throw "Не удалось скачать nFPM ($NfpmUrl). Нужна сеть или положите $NfpmZipName в $cacheDir. $_"
+    }
+
+    $actual = Get-FileSha256Hex $zipPath
+    if ($actual -ne $NfpmSha256) {
+        Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue
+        throw "SHA-256 nFPM не совпал (ожидалось $NfpmSha256, получено $actual)."
+    }
+
+    Expand-Archive -LiteralPath $zipPath -DestinationPath $cacheDir -Force
+    if (-not (Test-Path $exe)) {
+        throw "После распаковки не найден $exe"
+    }
+    return $exe
+}
+
+function Build-Msi {
+    param(
+        [string]$AgentWinDir,
+        [string]$OutMsi,
+        [string]$Version
+    )
+    Write-Host "wix build → $OutMsi"
+    Push-Location $repoRoot
+    try {
+        & $dotnet tool restore | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw "dotnet tool restore failed" }
+
+        & $dotnet wix extension add "WixToolset.Util.wixext/5.0.2" 2>&1 | Out-Host
+
+        $wixArgs = @(
+            "wix", "build",
+            (Join-Path $repoRoot "installer\windows\Package.wxs"),
+            "-arch", "x64",
+            "-ext", "WixToolset.Util.wixext/5.0.2",
+            "-d", "AgentPublishDir=$AgentWinDir",
+            "-d", "ProductVersion=$Version",
+            "-o", $OutMsi,
+            "-pdbtype", "none"
+        )
+        & $dotnet @wixArgs
+        if ($LASTEXITCODE -ne 0) {
+            throw "wix build failed"
+        }
+    }
+    finally {
+        Pop-Location
+    }
+
+    Write-Host "wix msi validate…"
+    & $dotnet wix msi validate $OutMsi
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warning "wix msi validate вернул код $LASTEXITCODE (продолжаем)."
+    }
+}
+
+function Build-LinuxPackages {
+    param(
+        [string]$AgentLinuxBin,
+        [string]$PackagesDir,
+        [string]$Version
+    )
+    $nfpm = Ensure-Nfpm
+    $linuxDir = Join-Path $repoRoot "installer\linux"
+    $template = Get-Content -LiteralPath (Join-Path $linuxDir "nfpm.yaml") -Raw -Encoding UTF8
+    $rendered = $template.
+        Replace('${VERSION}', $Version).
+        Replace('${AGENT_BIN}', ($AgentLinuxBin -replace '\\', '/')).
+        Replace('${SERVICE_UNIT}', ((Join-Path $linuxDir "mkfw-agent.service") -replace '\\', '/')).
+        Replace('${SCRIPTS_DIR}', ((Join-Path $linuxDir "scripts") -replace '\\', '/')).
+        Replace('${DEFAULT_CONFIG}', ((Join-Path $linuxDir "agent.json.default") -replace '\\', '/'))
+
+    $tmpYaml = Join-Path $PackagesDir "nfpm.generated.yaml"
+    Set-Content -LiteralPath $tmpYaml -Value $rendered -Encoding UTF8
+
+    $rpmName = "mkfw-agent-$Version.x86_64.rpm"
+    $debName = "mkfw-agent_${Version}_amd64.deb"
+    $rpmOut = Join-Path $PackagesDir $rpmName
+    $debOut = Join-Path $PackagesDir $debName
+
+    Write-Host "nfpm package rpm → $rpmOut"
+    & $nfpm package -f $tmpYaml -p rpm -t $rpmOut
+    if ($LASTEXITCODE -ne 0) { throw "nfpm rpm failed" }
+
+    Write-Host "nfpm package deb → $debOut"
+    & $nfpm package -f $tmpYaml -p deb -t $debOut
+    if ($LASTEXITCODE -ne 0) { throw "nfpm deb failed" }
+
+    Write-Sha256Sidecar $rpmOut
+    Write-Sha256Sidecar $debOut
+    Remove-Item -LiteralPath $tmpYaml -Force -ErrorAction SilentlyContinue
+}
+
 $version = Get-ProductVersion
 $outRoot = Join-Path $repoRoot "dist\$version"
 Write-Host "Версия: $version"
 Write-Host "Выход:  $outRoot"
 
-$targets = @(
-    @{ Project = "src\MkFw.Server\MkFw.Server.csproj"; Rid = "linux-x64"; Folder = "server-linux-x64" },
-    @{ Project = "src\MkFw.Agent\MkFw.Agent.csproj"; Rid = "linux-x64"; Folder = "agent-linux-x64" },
-    @{ Project = "src\MkFw.Agent\MkFw.Agent.csproj"; Rid = "win-x64"; Folder = "agent-win-x64" }
-)
-
-foreach ($t in $targets) {
-    $outDir = Join-Path $outRoot $t.Folder
-    if (Test-Path $outDir) {
-        Remove-Item -LiteralPath $outDir -Recurse -Force
-    }
-    New-Item -ItemType Directory -Path $outDir -Force | Out-Null
-
-    Write-Host "publish $($t.Project) ($($t.Rid)) → $($t.Folder)"
-    & $dotnet publish (Join-Path $repoRoot $t.Project) `
-        -c Release `
-        -r $t.Rid `
-        --self-contained true `
-        -p:PublishSingleFile=true `
-        -p:IncludeNativeLibrariesForSelfExtract=true `
-        -o $outDir
-    if ($LASTEXITCODE -ne 0) {
-        throw "publish failed: $($t.Project) $($t.Rid)"
-    }
+if (Test-Path $outRoot) {
+    Remove-Item -LiteralPath $outRoot -Recurse -Force
 }
+New-Item -ItemType Directory -Path $outRoot -Force | Out-Null
+
+$agentLinuxDist = Join-Path $outRoot "agent-linux-x64"
+$agentWinDist = Join-Path $outRoot "agent-win-x64"
+Publish-Agent -Rid "linux-x64" -OutDir $agentLinuxDist -BinaryName "mkfw-agent"
+Publish-Agent -Rid "win-x64" -OutDir $agentWinDist -BinaryName "mkfw-agent.exe"
+
+$packagesDir = Join-Path $outRoot "packages"
+New-Item -ItemType Directory -Path $packagesDir -Force | Out-Null
+
+$msiName = "mkfw-agent-$version-x64.msi"
+$msiPath = Join-Path $packagesDir $msiName
+Build-Msi -AgentWinDir $agentWinDist -OutMsi $msiPath -Version $version
+Write-Sha256Sidecar $msiPath
+
+# Точка для подписи кода (Authenticode / rpm --addsign / debsigs) — пока нет.
+Build-LinuxPackages -AgentLinuxBin (Join-Path $agentLinuxDist "mkfw-agent") -PackagesDir $packagesDir -Version $version
+
+$serverDir = Join-Path $outRoot "server-linux-x64"
+New-Item -ItemType Directory -Path $serverDir -Force | Out-Null
+Write-Host "publish server → server-linux-x64"
+& $dotnet publish (Join-Path $repoRoot "src\MkFw.Server\MkFw.Server.csproj") `
+    -c Release `
+    -r linux-x64 `
+    --self-contained true `
+    -p:PublishSingleFile=true `
+    -p:IncludeNativeLibrariesForSelfExtract=true `
+    -o $serverDir
+if ($LASTEXITCODE -ne 0) {
+    throw "publish server failed"
+}
+
+$agentsInServer = Join-Path $serverDir "agents"
+New-Item -ItemType Directory -Path (Join-Path $agentsInServer "linux-x64") -Force | Out-Null
+New-Item -ItemType Directory -Path (Join-Path $agentsInServer "win-x64") -Force | Out-Null
+$packagesInServer = Join-Path $agentsInServer "packages"
+New-Item -ItemType Directory -Path $packagesInServer -Force | Out-Null
+
+Copy-Item -LiteralPath (Join-Path $agentLinuxDist "mkfw-agent") -Destination (Join-Path $agentsInServer "linux-x64\mkfw-agent") -Force
+Copy-Item -LiteralPath (Join-Path $agentLinuxDist "mkfw-agent.sha256") -Destination (Join-Path $agentsInServer "linux-x64\mkfw-agent.sha256") -Force
+Copy-Item -LiteralPath (Join-Path $agentWinDist "mkfw-agent.exe") -Destination (Join-Path $agentsInServer "win-x64\mkfw-agent.exe") -Force
+Copy-Item -LiteralPath (Join-Path $agentWinDist "mkfw-agent.exe.sha256") -Destination (Join-Path $agentsInServer "win-x64\mkfw-agent.exe.sha256") -Force
+# только пакеты и их .sha256 (-LiteralPath не раскрывает маску — раньше не копировалось ничего)
+Get-ChildItem -LiteralPath $packagesDir -File |
+    Where-Object { $_.Name -match '\.(msi|rpm|deb)(\.sha256)?$' } |
+    Copy-Item -Destination $packagesInServer -Force
 
 Write-Host "Готово:"
 Get-ChildItem -LiteralPath $outRoot -Directory | ForEach-Object {
     $size = (Get-ChildItem -LiteralPath $_.FullName -Recurse -File | Measure-Object -Property Length -Sum).Sum
     "{0,-22} {1:N1} МБ" -f $_.Name, ($size / 1MB)
+}
+Write-Host "Пакеты:"
+Get-ChildItem -LiteralPath $packagesDir -File | ForEach-Object {
+    "{0,-40} {1:N1} КБ" -f $_.Name, ($_.Length / 1KB)
 }

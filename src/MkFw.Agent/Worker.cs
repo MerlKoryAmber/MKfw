@@ -1,9 +1,11 @@
-using System.Net.Security;
+using System.Net;
+using System.Net.Http.Json;
+using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using Microsoft.Extensions.Options;
 using MkFw.Agent.Configuration;
-using MkFw.Contracts;
+using MkFw.Contracts.Agent;
 
 namespace MkFw.Agent;
 
@@ -11,113 +13,276 @@ public sealed class Worker(
     ILogger<Worker> logger,
     IOptions<AgentOptions> options) : BackgroundService
 {
-    // этап 1: интервал из ответа сервера
-    private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(300);
-
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNameCaseInsensitive = true,
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
     };
+
+    private int _pollIntervalSeconds = 300;
+    private int _jitterPercent = 10;
+    private bool _revokedLogged;
+    private TimeSpan _errorBackoff = TimeSpan.FromSeconds(5);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         var opts = options.Value;
         if (string.IsNullOrWhiteSpace(opts.ServerUrl))
         {
-            logger.LogWarning("MkFwAgent:ServerUrl пуст — опрос не выполняется (заполните конфиг агента).");
-            try
-            {
-                await Task.Delay(Timeout.Infinite, stoppingToken).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-            {
-            }
-
+            logger.LogWarning("MkFwAgent:ServerUrl пуст — опрос не выполняется.");
+            await IdleForeverAsync(stoppingToken).ConfigureAwait(false);
             return;
         }
 
-        using var handler = CreateHandler(opts);
-        using var http = new HttpClient(handler)
-        {
-            BaseAddress = new Uri(opts.ServerUrl.TrimEnd('/') + "/"),
-            Timeout = TimeSpan.FromSeconds(30),
-        };
+        var dataDir = AgentPaths.ResolveDataDir(opts);
+        Directory.CreateDirectory(dataDir);
+        AgentIdentity.RestrictDataDir(dataDir);
+        opts.TrustCaPath = CaBootstrap.ResolveCaPath(opts, dataDir);
 
-        logger.LogInformation("Агент MK FW: опрос {Url} каждые {Seconds} с", opts.ServerUrl, PollInterval.TotalSeconds);
+        logger.LogInformation("Агент MK FW: сервер {Url}, данные {DataDir}", opts.ServerUrl, dataDir);
 
         while (!stoppingToken.IsCancellationRequested)
         {
             try
             {
-                using var response = await http.GetAsync("health", stoppingToken).ConfigureAwait(false);
-                var body = await response.Content.ReadAsStringAsync(stoppingToken).ConfigureAwait(false);
-                if (response.IsSuccessStatusCode)
+                await CaBootstrap.EnsureCaAsync(
+                        opts,
+                        dataDir,
+                        new HttpCaDownloader(),
+                        logger,
+                        stoppingToken)
+                    .ConfigureAwait(false);
+                await EnsureEnrolledAsync(opts, dataDir, stoppingToken).ConfigureAwait(false);
+                await PollOnceAsync(opts, dataDir, stoppingToken).ConfigureAwait(false);
+                _errorBackoff = TimeSpan.FromSeconds(5);
+                _revokedLogged = false;
+            }
+            catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.Forbidden)
+            {
+                if (!_revokedLogged)
                 {
-                    var health = JsonSerializer.Deserialize<HealthResponse>(body, JsonOptions);
-                    logger.LogInformation(
-                        "health OK: status={Status} version={Version} component={Component}",
-                        health?.Status,
-                        health?.Version,
-                        health?.Component);
+                    logger.LogError("Агент отозван сервером (403). Дальше — тихие повторы.");
+                    _revokedLogged = true;
                 }
-                else
-                {
-                    logger.LogWarning("health HTTP {Code}: {Body}", (int)response.StatusCode, Truncate(body));
-                }
+
+                await DelayPollAsync(stoppingToken).ConfigureAwait(false);
+                continue;
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                logger.LogWarning(ex, "Ошибка опроса /health");
-            }
-
-            try
-            {
-                await Task.Delay(PollInterval, stoppingToken).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-            {
-                break;
-            }
-        }
-    }
-
-    private static HttpClientHandler CreateHandler(AgentOptions opts)
-    {
-        var handler = new HttpClientHandler();
-
-        if (!string.IsNullOrWhiteSpace(opts.TrustCaPath))
-        {
-            var ca = X509CertificateLoader.LoadCertificateFromFile(opts.TrustCaPath);
-            handler.ServerCertificateCustomValidationCallback = (_, cert, chain, errors) =>
-            {
-                if (cert is null || chain is null)
+                logger.LogWarning(ex, "Сбой цикла агента; пауза {Seconds} с", _errorBackoff.TotalSeconds);
+                try
                 {
-                    return false;
+                    await Task.Delay(_errorBackoff, stoppingToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                {
+                    break;
                 }
 
-                chain.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
-                chain.ChainPolicy.CustomTrustStore.Clear();
-                chain.ChainPolicy.CustomTrustStore.Add(ca);
-                chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
-                return chain.Build(cert);
-            };
-            return handler;
-        }
+                var next = TimeSpan.FromSeconds(Math.Min(_pollIntervalSeconds, _errorBackoff.TotalSeconds * 2));
+                _errorBackoff = next;
+                continue;
+            }
 
-        if (opts.AllowUntrustedServerForStage0)
-        {
-            // [RULE-EXCEPTION: этап 0] уберётся на этапе 1 (enroll + CA)
-            handler.ServerCertificateCustomValidationCallback =
-                static (_, _, _, _) => true;
+            await DelayPollAsync(stoppingToken).ConfigureAwait(false);
         }
-        else
-        {
-            handler.ServerCertificateCustomValidationCallback =
-                static (_, _, _, errors) => errors == SslPolicyErrors.None;
-        }
-
-        return handler;
     }
+
+    private async Task EnsureEnrolledAsync(AgentOptions opts, string dataDir, CancellationToken ct)
+    {
+        var certPath = AgentPaths.CertPath(dataDir);
+        var keyPath = AgentPaths.KeyPath(dataDir);
+        var tokenPath = AgentPaths.TokenPath(dataDir);
+        // Есть свежий токен (повторный запуск установщика) — перерегистрация, даже если сертификат уже есть (аудит 1b, M2).
+        if (File.Exists(certPath) && File.Exists(keyPath) && !File.Exists(tokenPath))
+        {
+            return;
+        }
+
+        if (!File.Exists(tokenPath))
+        {
+            throw new InvalidOperationException("Нет сертификата и нет enroll.token — зарегистрируйте агента заново.");
+        }
+
+        var token = (await File.ReadAllTextAsync(tokenPath, ct).ConfigureAwait(false)).Trim();
+        if (string.IsNullOrWhiteSpace(token))
+        {
+            throw new InvalidOperationException("enroll.token пуст.");
+        }
+
+        using var ecdsa = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var request = new CertificateRequest("CN=mkfw-agent-temp", ecdsa, HashAlgorithmName.SHA256);
+        var csrPem = request.CreateSigningRequestPem();
+
+        var enrollBody = new EnrollRequest
+        {
+            Token = token,
+            MachineId = MachineId.Read(),
+            Hostname = Dns.GetHostName(),
+            OsFamily = OperatingSystem.IsWindows() ? "Windows" : "Linux",
+            OsName = AgentIdentity.GetOsName(),
+            OsVersion = AgentIdentity.GetOsVersion(),
+            AgentVersion = AgentIdentity.GetAgentVersion(),
+            IpAddresses = AgentIdentity.GetLocalIps(),
+            CsrPem = csrPem,
+        };
+
+        using var handler = AgentHttp.CreateHandler(opts);
+        using var http = CreateClient(opts, handler);
+        using var response = await http.PostAsJsonAsync("api/agent/enroll", enrollBody, JsonOptions, ct)
+            .ConfigureAwait(false);
+        var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+        {
+            // Перерегистрация отклонена (токен исчерпан/отозван/истёк — 4xx), а прежняя регистрация есть:
+            // не выпадать из управления — убрать непригодный токен и работать дальше со старым сертификатом.
+            var code = (int)response.StatusCode;
+            if (code is >= 400 and < 500 && code != 429 && File.Exists(certPath) && File.Exists(keyPath))
+            {
+                logger.LogError(
+                    "Перерегистрация отклонена сервером (HTTP {Code}: {Body}). Токен удалён, агент работает с прежней регистрацией.",
+                    code,
+                    Truncate(body));
+                File.Delete(tokenPath);
+                return;
+            }
+
+            throw new HttpRequestException(
+                $"enroll HTTP {code}: {Truncate(body)}",
+                null,
+                response.StatusCode);
+        }
+
+        var enroll = JsonSerializer.Deserialize<EnrollResponse>(body, JsonOptions)
+            ?? throw new InvalidOperationException("Пустой ответ enroll.");
+
+        await AgentIdentity.WriteSecretAsync(keyPath, ecdsa.ExportPkcs8PrivateKeyPem(), ct).ConfigureAwait(false);
+        await AgentIdentity.WriteSecretAsync(certPath, enroll.CertificatePem, ct).ConfigureAwait(false);
+        AgentIdentity.RestrictFile(keyPath);
+        AgentIdentity.RestrictFile(certPath);
+        await File.WriteAllTextAsync(AgentPaths.HostIdPath(dataDir), enroll.HostId.ToString("D"), ct)
+            .ConfigureAwait(false);
+        File.Delete(tokenPath);
+        await File.WriteAllTextAsync(AgentPaths.EnrolledOkPath(dataDir), DateTimeOffset.UtcNow.ToString("O"), ct)
+            .ConfigureAwait(false);
+
+        _pollIntervalSeconds = Math.Max(30, enroll.PollIntervalSeconds);
+        _jitterPercent = Math.Clamp(enroll.JitterPercent, 0, 50);
+        logger.LogInformation("Регистрация успешна, hostId={HostId}", enroll.HostId);
+    }
+
+    private async Task PollOnceAsync(AgentOptions opts, string dataDir, CancellationToken ct)
+    {
+        using var clientCert = AgentIdentity.LoadClientCert(dataDir);
+        using var handler = AgentHttp.CreateHandler(opts, clientCert);
+        using var http = CreateClient(opts, handler);
+
+        var pollBody = new PollRequest
+        {
+            AgentVersion = AgentIdentity.GetAgentVersion(),
+            Hostname = Dns.GetHostName(),
+            OsName = AgentIdentity.GetOsName(),
+            OsVersion = AgentIdentity.GetOsVersion(),
+            IpAddresses = AgentIdentity.GetLocalIps(),
+        };
+
+        using var response = await http.PostAsJsonAsync("api/agent/poll", pollBody, JsonOptions, ct)
+            .ConfigureAwait(false);
+        var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        if (response.StatusCode == HttpStatusCode.Forbidden)
+        {
+            throw new HttpRequestException(body, null, response.StatusCode);
+        }
+
+        if (!response.IsSuccessStatusCode)
+        {
+            throw new HttpRequestException(
+                $"poll HTTP {(int)response.StatusCode}: {Truncate(body)}",
+                null,
+                response.StatusCode);
+        }
+
+        var poll = JsonSerializer.Deserialize<PollResponse>(body, JsonOptions)
+            ?? throw new InvalidOperationException("Пустой ответ poll.");
+
+        _pollIntervalSeconds = Math.Max(30, poll.PollIntervalSeconds);
+        _jitterPercent = Math.Clamp(poll.JitterPercent, 0, 50);
+        logger.LogDebug("poll OK: interval={Interval}s renew={Renew}", poll.PollIntervalSeconds, poll.RenewCertificate);
+
+        if (poll.RenewCertificate)
+        {
+            await RenewAsync(opts, dataDir, ct).ConfigureAwait(false);
+        }
+    }
+
+    private async Task RenewAsync(AgentOptions opts, string dataDir, CancellationToken ct)
+    {
+        logger.LogInformation("Обновление клиентского сертификата…");
+        using var ecdsa = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var request = new CertificateRequest("CN=mkfw-agent-temp", ecdsa, HashAlgorithmName.SHA256);
+        var csrPem = request.CreateSigningRequestPem();
+
+        using var oldCert = AgentIdentity.LoadClientCert(dataDir);
+        using var handler = AgentHttp.CreateHandler(opts, oldCert);
+        using var http = CreateClient(opts, handler);
+        using var response = await http.PostAsJsonAsync(
+                "api/agent/renew",
+                new RenewRequest { CsrPem = csrPem },
+                JsonOptions,
+                ct)
+            .ConfigureAwait(false);
+        var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+        {
+            throw new HttpRequestException(
+                $"renew HTTP {(int)response.StatusCode}: {Truncate(body)}",
+                null,
+                response.StatusCode);
+        }
+
+        var renew = JsonSerializer.Deserialize<RenewResponse>(body, JsonOptions)
+            ?? throw new InvalidOperationException("Пустой ответ renew.");
+
+        var keyPath = AgentPaths.KeyPath(dataDir);
+        var certPath = AgentPaths.CertPath(dataDir);
+        var keyTmp = keyPath + ".new";
+        var certTmp = certPath + ".new";
+        await AgentIdentity.WriteSecretAsync(keyTmp, ecdsa.ExportPkcs8PrivateKeyPem(), ct).ConfigureAwait(false);
+        await AgentIdentity.WriteSecretAsync(certTmp, renew.CertificatePem, ct).ConfigureAwait(false);
+        AgentIdentity.RestrictFile(keyTmp);
+        AgentIdentity.RestrictFile(certTmp);
+        File.Move(keyTmp, keyPath, overwrite: true);
+        File.Move(certTmp, certPath, overwrite: true);
+        logger.LogInformation("Сертификат обновлён");
+    }
+
+    private async Task DelayPollAsync(CancellationToken ct)
+    {
+        var baseMs = _pollIntervalSeconds * 1000.0;
+        var jitter = _jitterPercent / 100.0;
+        var factor = 1.0 + ((Random.Shared.NextDouble() * 2) - 1) * jitter;
+        var delay = TimeSpan.FromMilliseconds(Math.Max(1000, baseMs * factor));
+        await Task.Delay(delay, ct).ConfigureAwait(false);
+    }
+
+    private static async Task IdleForeverAsync(CancellationToken ct)
+    {
+        try
+        {
+            await Task.Delay(Timeout.Infinite, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+        }
+    }
+
+    private static HttpClient CreateClient(AgentOptions opts, HttpMessageHandler handler) =>
+        new(handler)
+        {
+            BaseAddress = new Uri(opts.ServerUrl.TrimEnd('/') + "/"),
+            Timeout = TimeSpan.FromSeconds(60),
+        };
 
     private static string Truncate(string value) =>
         value.Length <= 200 ? value : value[..200] + "…";

@@ -42,9 +42,10 @@ public sealed class AuditRetentionTests : IClassFixture<MkFwWebApplicationFactor
         var deleted = await audit.PurgeExpiredAsync();
         Assert.True(deleted >= 1);
 
-        var left = await audit.QueryAsync(new AuditQuery { PageSize = 200 });
-        Assert.DoesNotContain(left.Items, x => x.Target == oldTarget);
-        Assert.Contains(left.Items, x => x.Target == freshTarget);
+        // прямо по БД: страница журнала (новые сверху) зависит от числа записей других тестов
+        db.ChangeTracker.Clear();
+        Assert.False(db.AuditEntries.Any(x => x.Target == oldTarget));
+        Assert.True(db.AuditEntries.Any(x => x.Target == freshTarget));
     }
 }
 

@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Server.Kestrel.Https;
 using Microsoft.EntityFrameworkCore;
 using MkFw.Contracts;
+using MkFw.Server.Agents;
 using MkFw.Server.Audit;
 using MkFw.Server.Auth;
 using MkFw.Server.Components;
@@ -54,6 +55,19 @@ builder.Services.AddScoped<ISettingsService, SettingsService>();
 builder.Services.AddScoped<IUserService, UserService>();
 builder.Services.AddHostedService<AuditRetentionWorker>();
 
+builder.Services.AddSingleton<AgentCertStatusCache>();
+builder.Services.AddSingleton<LastSeenStore>();
+builder.Services.AddSingleton<AgentConcurrencyGate>();
+builder.Services.AddSingleton<AgentAnonymousGate>();
+builder.Services.AddScoped<CloneDetector>();
+builder.Services.AddSingleton<EnrollRateLimiter>();
+builder.Services.AddSingleton<AgentCertificateIssuer>();
+builder.Services.AddScoped<EnrollService>();
+builder.Services.AddScoped<PollService>();
+builder.Services.AddScoped<EnrollTokenService>();
+builder.Services.AddScoped<HostAdminService>();
+builder.Services.AddHostedService<LastSeenFlushWorker>();
+
 builder.Services
     .AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
     .AddCookie(CookieAuthConfiguration.Configure);
@@ -94,7 +108,11 @@ if (!isTesting)
             listen.UseHttps(https =>
             {
                 https.ServerCertificate = pki.ServerCertificate;
+                // AllowCertificate + всегда true на уровне Kestrel: на Windows Schannel иначе
+                // рвёт handshake, если клиентский сертификат не в хранилище ОС.
+                // Реальная проверка (наш CA, отзыв, срок) — в AgentMtlsMiddleware.
                 https.ClientCertificateMode = ClientCertificateMode.AllowCertificate;
+                https.ClientCertificateValidation = static (_, _, _) => true;
             });
         });
     });
@@ -116,6 +134,9 @@ using (var scope = app.Services.CreateScope())
 
     var users = scope.ServiceProvider.GetRequiredService<IUserService>();
     await users.EnsureBuiltInAdminAsync();
+
+    var certCache = scope.ServiceProvider.GetRequiredService<AgentCertStatusCache>();
+    certCache.Reload(db);
 }
 
 if (!app.Environment.IsDevelopment() && !isTesting)
@@ -124,6 +145,9 @@ if (!app.Environment.IsDevelopment() && !isTesting)
 }
 
 app.UseMiddleware<PortSeparationMiddleware>();
+app.UseMiddleware<AgentMtlsMiddleware>();
+// после mTLS: агенты и анонимные запросы считаются раздельно (аудит 1b, H4)
+app.UseMiddleware<AgentConcurrencyMiddleware>();
 app.UseStatusCodePagesWithReExecute("/not-found", createScopeForStatusCodePages: true);
 app.UseAuthentication();
 app.UseAuthorization();
@@ -145,6 +169,9 @@ app.MapGet("/health", () => Results.Json(new HealthResponse
     Version = productVersion,
     Component = "server",
 })).AllowAnonymous();
+
+app.MapAgentEndpoints();
+app.MapAgentPackageDownloads();
 
 app.MapRazorPages();
 
