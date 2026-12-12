@@ -171,6 +171,7 @@ app.MapGet("/health", () => Results.Json(new HealthResponse
 })).AllowAnonymous();
 
 app.MapAgentEndpoints();
+app.MapAgentPackageDownloads();
 
 app.MapRazorPages();
 

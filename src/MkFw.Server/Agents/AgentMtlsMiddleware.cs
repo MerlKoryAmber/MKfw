@@ -25,8 +25,6 @@ public sealed class AgentMtlsMiddleware(
     private static readonly PathString[] AnonymousPaths =
     [
         "/api/agent/ca",
-        "/api/agent/install.sh",
-        "/api/agent/install.ps1",
         "/api/agent/enroll",
     ];
 

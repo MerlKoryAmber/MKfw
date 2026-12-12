@@ -1,0 +1,26 @@
+[Unit]
+Description=MK FW Agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+ExecStart=/opt/mkfw-agent/mkfw-agent
+WorkingDirectory=/opt/mkfw-agent
+Environment=DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=0
+Restart=always
+RestartSec=5
+User=root
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictRealtime=true
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

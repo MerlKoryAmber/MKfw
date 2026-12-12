@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- MK FW Agent — MSI (WiX Toolset v5). Свойства: SERVER, CA_FINGERPRINT, TOKEN (Hidden). -->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+
+  <Package Name="MK FW Agent"
+           Manufacturer="MKIdea"
+           Version="$(var.ProductVersion)"
+           UpgradeCode="A3B7C1D2-E4F5-6789-ABCD-0123456789EF"
+           Scope="perMachine"
+           Compressed="yes"
+           Codepage="65001">
+
+    <MajorUpgrade DowngradeErrorMessage="A newer version of MK FW Agent is already installed."
+                  Schedule="afterInstallInitialize" />
+
+    <MediaTemplate EmbedCab="yes" />
+
+    <!-- TOKEN не попадает в журнал msiexec -->
+    <Property Id="TOKEN" Hidden="yes" Secure="yes" />
+    <Property Id="SERVER" Secure="yes" />
+    <Property Id="CA_FINGERPRINT" Secure="yes" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="ManufacturerFolder" Name="MKFW">
+        <Directory Id="INSTALLFOLDER" Name="Agent" />
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="CommonAppDataFolder">
+      <Directory Id="DataManufacturerFolder" Name="MKFW">
+        <Directory Id="DATADIR" Name="Agent" />
+      </Directory>
+    </StandardDirectory>
+
+    <ComponentGroup Id="ProductComponents" Directory="INSTALLFOLDER">
+      <Component Id="AgentExe" Guid="B1C2D3E4-F5A6-7890-BCDE-111122223333" Bitness="always64">
+        <File Id="AgentExeFile" Source="$(var.AgentPublishDir)\mkfw-agent.exe" KeyPath="yes" />
+        <ServiceInstall Id="AgentService"
+                        Name="mkfw-agent"
+                        DisplayName="MK FW Agent"
+                        Description="MK FW firewall management agent"
+                        Type="ownProcess"
+                        Start="auto"
+                        Account="LocalSystem"
+                        ErrorControl="normal"
+                        Vital="yes">
+          <util:ServiceConfig FirstFailureActionType="restart"
+                              SecondFailureActionType="restart"
+                              ThirdFailureActionType="restart"
+                              RestartServiceDelayInSeconds="5" />
+        </ServiceInstall>
+        <ServiceControl Id="AgentServiceControl"
+                        Name="mkfw-agent"
+                        Start="install"
+                        Stop="both"
+                        Remove="uninstall"
+                        Wait="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <ComponentGroup Id="DataComponents" Directory="DATADIR">
+      <Component Id="DataDir" Guid="C2D3E4F5-A6B7-8901-CDEF-222233334444" Bitness="always64">
+        <!-- Защищённый DACL (P — без наследования от ProgramData, где у Users есть чтение):
+             только SYSTEM и Administrators, наследуется файлами (ключ агента, токен). -->
+        <CreateFolder>
+          <PermissionEx Sddl="D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)" />
+        </CreateFolder>
+        <!-- Каталог данных удаляется при uninstall (отмечено в отчёте). -->
+        <RemoveFolder Id="RemoveDataDir" On="uninstall" />
+        <RegistryValue Root="HKLM" Key="Software\MKFW\Agent" Name="DataDir" Type="string" Value="[DATADIR]" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <!-- Конфиг/токен через сам агент (без пользовательских PowerShell-действий).
+         HideTarget: строка запуска (с токеном) не пишется в журнал msiexec. -->
+    <CustomAction Id="ConfigureAgent"
+                  FileRef="AgentExeFile"
+                  ExeCommand="configure --server &quot;[SERVER]&quot; --ca-fingerprint &quot;[CA_FINGERPRINT]&quot; --token &quot;[TOKEN]&quot; --no-wait"
+                  Execute="deferred"
+                  Impersonate="no"
+                  HideTarget="yes"
+                  Return="check" />
+
+    <InstallExecuteSequence>
+      <!-- Без свойств (обновление поверх) — CA не вызывается, конфиг и сертификат сохраняются. -->
+      <Custom Action="ConfigureAgent" Before="StartServices" Condition="SERVER AND CA_FINGERPRINT AND TOKEN AND NOT REMOVE" />
+    </InstallExecuteSequence>
+
+    <Feature Id="Main" Title="MK FW Agent" Level="1">
+      <ComponentGroupRef Id="ProductComponents" />
+      <ComponentGroupRef Id="DataComponents" />
+    </Feature>
+  </Package>
+</Wix>

@@ -37,6 +37,7 @@ public sealed class Worker(
         var dataDir = AgentPaths.ResolveDataDir(opts);
         Directory.CreateDirectory(dataDir);
         AgentIdentity.RestrictDataDir(dataDir);
+        opts.TrustCaPath = CaBootstrap.ResolveCaPath(opts, dataDir);
 
         logger.LogInformation("Агент MK FW: сервер {Url}, данные {DataDir}", opts.ServerUrl, dataDir);
 
@@ -44,6 +45,13 @@ public sealed class Worker(
         {
             try
             {
+                await CaBootstrap.EnsureCaAsync(
+                        opts,
+                        dataDir,
+                        new HttpCaDownloader(),
+                        logger,
+                        stoppingToken)
+                    .ConfigureAwait(false);
                 await EnsureEnrolledAsync(opts, dataDir, stoppingToken).ConfigureAwait(false);
                 await PollOnceAsync(opts, dataDir, stoppingToken).ConfigureAwait(false);
                 _errorBackoff = TimeSpan.FromSeconds(5);
@@ -127,8 +135,21 @@ public sealed class Worker(
         var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
         {
+            // Перерегистрация отклонена (токен исчерпан/отозван/истёк — 4xx), а прежняя регистрация есть:
+            // не выпадать из управления — убрать непригодный токен и работать дальше со старым сертификатом.
+            var code = (int)response.StatusCode;
+            if (code is >= 400 and < 500 && code != 429 && File.Exists(certPath) && File.Exists(keyPath))
+            {
+                logger.LogError(
+                    "Перерегистрация отклонена сервером (HTTP {Code}: {Body}). Токен удалён, агент работает с прежней регистрацией.",
+                    code,
+                    Truncate(body));
+                File.Delete(tokenPath);
+                return;
+            }
+
             throw new HttpRequestException(
-                $"enroll HTTP {(int)response.StatusCode}: {Truncate(body)}",
+                $"enroll HTTP {code}: {Truncate(body)}",
                 null,
                 response.StatusCode);
         }

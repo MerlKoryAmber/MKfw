@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using MkFw.Contracts.Agent;
 using MkFw.Server.Audit;
 using MkFw.Server.Data;
 using MkFw.Server.Data.Entities;
@@ -128,7 +129,7 @@ public sealed class SettingsService(MkFwDbContext db, IAuditService audit) : ISe
                 // адрес для агентов вставляется в команды установки — только хост[:порт] (аудит 1b M1)
                 if (definition.Key == SettingRegistry.AgentPublicAddressKey
                     && !string.IsNullOrWhiteSpace(value)
-                    && !Agents.AgentInstallScripts.IsValidAddress(value))
+                    && !AgentServerAddress.IsValid(value))
                 {
                     throw new ArgumentOutOfRangeException(null,
                         $"Настройка «{definition.DisplayNameRu}»: имя хоста, IPv4 или [IPv6] и необязательный порт, например mkfw.example.lan:8444.");

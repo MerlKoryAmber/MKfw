@@ -1,5 +1,3 @@
-using System.Reflection;
-using System.Text;
 using System.Text.Json;
 using MkFw.Contracts.Agent;
 
@@ -11,6 +9,8 @@ public static class AgentEndpointMapper
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         PropertyNameCaseInsensitive = true,
+        // русские сообщения об ошибках — как есть, без \uXXXX (читаются в журнале агента)
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.Create(System.Text.Unicode.UnicodeRanges.All),
     };
 
     public static void MapAgentEndpoints(this WebApplication app)
@@ -22,10 +22,6 @@ public static class AgentEndpointMapper
             var bytes = issuer.GetCaPemBytes();
             return Results.File(bytes, "application/x-pem-file", fileDownloadName: "ca.pem");
         });
-
-        group.MapGet("/install.sh", () => Results.Text(AgentInstallScripts.InstallSh(), "text/x-shellscript"));
-        // байты как есть: их SHA-256 вшит в команду Windows
-        group.MapGet("/install.ps1", () => Results.Bytes(AgentInstallScripts.InstallPs1Bytes(), "text/plain; charset=utf-8"));
 
         group.MapGet("/download/{rid}.sha256", (string rid) => ServeAgentBinary(rid, sha256: true));
         group.MapGet("/download/{rid}", (string rid) => ServeAgentBinary(rid, sha256: false));
@@ -136,6 +132,24 @@ public static class AgentEndpointMapper
                 return Results.Json(new { error = ex.Message }, JsonOptions, statusCode: ex.StatusCode);
             }
         });
+    }
+
+    /// <summary>Скачивание пакетов агента — только панель (вход обязателен, любая роль).</summary>
+    public static void MapAgentPackageDownloads(this WebApplication app)
+    {
+        app.MapGet("/downloads/agent/{fileName}", (string fileName) =>
+            {
+                if (!AgentInstallScripts.TryResolvePackageFile(fileName, out var path))
+                {
+                    return Results.NotFound();
+                }
+
+                var contentType = fileName.EndsWith(".sha256", StringComparison.OrdinalIgnoreCase)
+                    ? "text/plain"
+                    : "application/octet-stream";
+                return Results.File(path, contentType, fileDownloadName: Path.GetFileName(path));
+            })
+            .RequireAuthorization();
     }
 
     private static bool TryGetMtls(HttpContext http, out Guid hostId, out string thumb)

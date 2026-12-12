@@ -1,46 +1,12 @@
 using System.Reflection;
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.RegularExpressions;
+using MkFw.Contracts.Agent;
 
 namespace MkFw.Server.Agents;
 
-/// <summary>
-/// Скрипты установки агента и проверки для однострочных команд.
-/// Windows (PowerShell 5.1 без CustomTrustStore): целостность — цепочкой хэшей, не TLS:
-/// отпечаток CA и SHA-256 install.ps1 вшиты в команду, SHA-256 агента вшит сервером в install.ps1.
-/// </summary>
+/// <summary>Пути к артефактам агента и проверка адреса для команд панели.</summary>
 public static partial class AgentInstallScripts
 {
-    public const string WinAgentShaPlaceholder = "__MKFW_AGENT_WIN_SHA256__";
-
-    private static readonly byte[] Utf8Bom = [0xEF, 0xBB, 0xBF];
-
-    public static string InstallSh() => ReadEmbedded("install.sh");
-
-    /// <summary>install.ps1 с BOM (PS 5.1 читает UTF-8 без BOM как ANSI) и вшитым SHA-256 агента win-x64.</summary>
-    public static byte[] InstallPs1Bytes()
-    {
-        var text = ReadEmbedded("install.ps1").Replace(WinAgentShaPlaceholder, WinAgentSha256() ?? "missing", StringComparison.Ordinal);
-        var body = Encoding.UTF8.GetBytes(text);
-        return [.. Utf8Bom, .. body];
-    }
-
-    public static string InstallPs1Sha256Hex() =>
-        Convert.ToHexString(SHA256.HashData(InstallPs1Bytes())).ToLowerInvariant();
-
-    public static string? WinAgentSha256()
-    {
-        var path = Path.Combine(AgentsRoot(), "win-x64", "mkfw-agent.exe.sha256");
-        if (!File.Exists(path))
-        {
-            return null;
-        }
-
-        var hex = File.ReadAllText(path).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
-        return hex is not null && Sha256Hex().IsMatch(hex) ? hex.ToLowerInvariant() : null;
-    }
-
     public static string AgentsRoot()
     {
         var candidates = new[]
@@ -51,39 +17,78 @@ public static partial class AgentInstallScripts
         return candidates.FirstOrDefault(Directory.Exists) ?? candidates[0];
     }
 
-    /// <summary>
-    /// Адрес сервера для команд: DNS-имя, IPv4 или [IPv6], необязательный порт. Иначе — исключение
-    /// (адрес вставляется в shell-команду, аудит 1b M1).
-    /// </summary>
-    public static string ValidateAddress(string? hostPort)
+    public static string PackagesRoot() => Path.Combine(AgentsRoot(), "packages");
+
+    public static string ValidateAddress(string? hostPort) => AgentServerAddress.Validate(hostPort);
+
+    public static bool IsValidAddress(string? hostPort) => AgentServerAddress.IsValid(hostPort);
+
+    public static string ProductVersion()
     {
-        var value = (hostPort ?? string.Empty).Trim();
-        if (!AddressRegex().IsMatch(value))
+        var info = Assembly.GetExecutingAssembly()
+            .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?
+            .InformationalVersion
+            ?.Split('+')[0];
+        if (!string.IsNullOrWhiteSpace(info))
         {
-            throw new ArgumentException(
-                "Адрес сервера для агентов: имя хоста, IPv4 или [IPv6] и необязательный порт (например mkfw.example.lan:8444).");
+            return info;
         }
 
-        return value;
+        return Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "0.0.0";
     }
 
-    public static bool IsValidAddress(string? hostPort) => AddressRegex().IsMatch((hostPort ?? string.Empty).Trim());
+    public static string MsiFileName(string? version = null) =>
+        $"mkfw-agent-{(version ?? ProductVersion())}-x64.msi";
 
-    private static string ReadEmbedded(string name)
+    public static string RpmFileName(string? version = null) =>
+        $"mkfw-agent-{(version ?? ProductVersion())}.x86_64.rpm";
+
+    public static string DebFileName(string? version = null) =>
+        $"mkfw-agent_{(version ?? ProductVersion())}_amd64.deb";
+
+    /// <summary>Белый список имён файлов в /downloads/agent/{file} (без path traversal).</summary>
+    public static bool TryResolvePackageFile(string fileName, out string fullPath)
     {
-        var asm = Assembly.GetExecutingAssembly();
-        var resource = asm.GetManifestResourceNames()
-            .FirstOrDefault(n => n.EndsWith(name, StringComparison.OrdinalIgnoreCase))
-            ?? throw new InvalidOperationException($"Не найден встроенный ресурс {name}.");
-        using var stream = asm.GetManifestResourceStream(resource)
-            ?? throw new InvalidOperationException($"Не удалось открыть ресурс {resource}.");
-        using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
-        return reader.ReadToEnd();
+        fullPath = string.Empty;
+        if (string.IsNullOrWhiteSpace(fileName)
+            || fileName.Contains('/') || fileName.Contains('\\') || fileName.Contains("..", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var name = fileName.Trim();
+        var version = ProductVersion();
+        var allowed = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            MsiFileName(version),
+            MsiFileName(version) + ".sha256",
+            RpmFileName(version),
+            RpmFileName(version) + ".sha256",
+            DebFileName(version),
+            DebFileName(version) + ".sha256",
+        };
+
+        if (!allowed.Contains(name) || !PackageNameRegex().IsMatch(name))
+        {
+            return false;
+        }
+
+        var root = Path.GetFullPath(PackagesRoot());
+        var candidate = Path.GetFullPath(Path.Combine(root, name));
+        if (!candidate.StartsWith(root, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (!File.Exists(candidate))
+        {
+            return false;
+        }
+
+        fullPath = candidate;
+        return true;
     }
 
-    [GeneratedRegex(@"^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*|\[[0-9A-Fa-f:.]+\])(?::[0-9]{1,5})?$")]
-    private static partial Regex AddressRegex();
-
-    [GeneratedRegex("^[0-9A-Fa-f]{64}$")]
-    private static partial Regex Sha256Hex();
+    [GeneratedRegex(@"^mkfw-agent[-_][0-9A-Za-z.\-]+(\.x86_64\.rpm|_amd64\.deb|-x64\.msi)(\.sha256)?$")]
+    private static partial Regex PackageNameRegex();
 }

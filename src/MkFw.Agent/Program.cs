@@ -1,7 +1,18 @@
 using MkFw.Agent;
 using MkFw.Agent.Configuration;
 
+if (args.Length > 0 && string.Equals(args[0], "configure", StringComparison.OrdinalIgnoreCase))
+{
+    return await ConfigureCommand.RunAsync(args.AsSpan(1).ToArray()).ConfigureAwait(false);
+}
+
 var builder = Host.CreateApplicationBuilder(args);
+
+var configPath = AgentPaths.ResolveConfigPath();
+if (File.Exists(configPath))
+{
+    builder.Configuration.AddJsonFile(configPath, optional: true, reloadOnChange: false);
+}
 
 builder.Services.AddWindowsService(options =>
 {
@@ -24,3 +35,4 @@ builder.Services.AddHostedService<Worker>();
 
 var host = builder.Build();
 host.Run();
+return 0;

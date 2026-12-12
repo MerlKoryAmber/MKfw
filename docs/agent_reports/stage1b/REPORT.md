@@ -90,3 +90,91 @@
 Не исправлено (решение владельца): повторная регистрация по действующему токену снимает админский отзыв хоста (M6, по ТЗ); в журнале остаётся запись. Ключ на Windows импортируется в хранилище SYSTEM на время опроса (M4) — не проверено.
 
 **Решение владельца 12.12 (~18:00):** установщики агента — штатные пакеты: Windows **MSI** (скачать из панели + `msiexec … /qn`), Linux **.rpm/.deb**; без подписи кода пока. Скрипты `install.ps1`/`install.sh` и однострочники — заменить. ТЗ: `docs/cursor/TASK-cursor-stage1b-packages.md`.
+
+---
+
+## Штатные пакеты (MSI / RPM / DEB) — Cursor · 12.12.2026 ~18:55 МСК
+
+**Ветка:** `feature/stage1b-agents` · **коммит/push:** не делались (по ТЗ)  
+**Стенд / лабные хосты / msiexec на этой машине:** не трогались  
+**Статус:** РЕАЛИЗОВАНО НО НЕ ПРИНЯТО (дополнение к 1b)
+
+### Сделано
+
+1. **Агент — CA по отпечатку** — `CaBootstrap` / `HttpCaDownloader`: нет `ca.pem` → `GET /api/agent/ca` без проверки TLS, сверка SHA-256 с `CaFingerprintSha256`; несовпадение — лог, пауза, файл не писать; совпадение — сохранить и дальше строгий trust (CustomRootTrust + EKU serverAuth).
+2. **`mkfw-agent configure`** — `--server` / `--ca-fingerprint` / `--token-file|-` / `--token` / `--no-wait`; пишет `/etc/mkfw-agent/agent.json` (или ProgramData на Windows) без токена, токен в `enroll.token`, снимает `enrolled.ok`, перезапускает службу, ждёт `enrolled.ok` до 60 с (кроме `--no-wait` для MSI).
+3. **Windows MSI** — `installer/windows/Package.wxs` (WiX **5.0.2** в `dotnet-tools.json`): `C:\Program Files\MKFW\Agent\`, служба `mkfw-agent` (LocalSystem, auto, restart), `ProgramData\MKFW\Agent` ACL SYSTEM+Administrators; свойства `SERVER` / `CA_FINGERPRINT` / `TOKEN` (Hidden); без свойств — конфиг сохраняется; uninstall снимает службу, файлы и **каталог данных** (`RemoveFolder`). CustomAction вызывает `configure … --no-wait` (не PowerShell). `wix build` + `wix msi validate` — без ошибок.
+4. **Linux RPM/DEB** — `installer/linux/nfpm.yaml` + unit + postinstall/preremove; nFPM **2.49.2** в `tools/.cache/` с проверкой SHA-256; бинарник `/opt/mkfw-agent/mkfw-agent`, symlink `/usr/bin/mkfw-agent`, `agent.json` `config|noreplace`, старт только после configure (непустой ServerUrl).
+5. **Сервер/панель** — пакеты в `agents/packages/`; `GET /downloads/agent/{file}` (панель, вход, белый список); «Добавить хост»: кнопки MSI/RPM/DEB + SHA-256 + команды msiexec / dnf|apt + configure. Удалены: `AgentInstall/`, `/api/agent/install.*`, однострочники, `scripts/uninstall-agent.*`.
+6. **Тесты** — CA match/mismatch; configure validation; downloads auth/404/команды; прежние зелёные.
+
+### Пакеты (publish.ps1, размеры файлов)
+
+| Файл | Байты |
+|------|------:|
+| `mkfw-agent-0.3.0-x64.msi` | 28 418 048 |
+| `mkfw-agent-0.3.0.x86_64.rpm` | 34 499 408 |
+| `mkfw-agent_0.3.0_amd64.deb` | 33 569 940 |
+| + `.sha256` к каждому | |
+
+Каталог: `dist/0.3.0/packages/` и копия в `dist/0.3.0/server-linux-x64/agents/packages/`.
+
+### nFPM-манифест (`installer/linux/nfpm.yaml`)
+
+- contents: binary → `/opt/mkfw-agent/mkfw-agent`, symlink `/usr/bin/mkfw-agent`, unit `/usr/lib/systemd/system/mkfw-agent.service`, `/etc/mkfw-agent/agent.json` (config|noreplace), dirs `/etc/mkfw-agent` 755 и `/var/lib/mkfw-agent` 700.
+- scripts: postinstall (daemon-reload, enable, restart только если ServerUrl=https), preremove (stop/disable).
+- targets: RHEL 9–10 / Debian 12–13 / Ubuntu 22.04/24.04, amd64.
+
+### Ключевые пути (доп.)
+
+- `src/MkFw.Agent/{CaBootstrap,ConfigureCommand,Program}.cs`
+- `src/MkFw.Contracts/Agent/AgentServerAddress.cs`
+- `src/MkFw.Server/Agents/{AgentInstallScripts,InstallCommandBuilder,AgentEndpointMapper}.cs`
+- `src/MkFw.Server/Components/Pages/AddHost.razor`
+- `installer/windows/Package.wxs`, `installer/linux/**`
+- `tools/publish.ps1`, `dotnet-tools.json` (wix 5.0.2)
+- `tests/MkFw.Tests/{CaBootstrapTests,ConfigureCommandTests,AgentPackageDownloadTests}.cs`
+
+### Хвосты
+
+- Ревью/коммит/push — Claude / по команде владельца. Стенд не выкладывать до приёмки.
+- `msiexec /i` на этой машине и на лабе — не выполнялся (по ТЗ); установку на lab/win102 делает Claude после ревью.
+- `rpm -qip` / `dpkg-deb -I` на Windows недоступны — в отчёте манифест nFPM.
+- Подпись кода — точка в `publish.ps1`, пока нет.
+- `graphify update .` — снова `uv trampoline failed`.
+- Тест прав токена 600: на Windows early-return (не xUnit Skip); полный прогон — на Linux.
+
+---
+
+## ✅ Проверено автоматически (пакеты)
+
+- `dotnet build MkFw.sln -c Release` — **0** ошибок, **0** предупреждений.
+- `dotnet test -c Release` — **Failed: 0**, **Passed: 61**, **Skipped: 0**, **Total: 61**.
+- `tools/publish.ps1` — MSI + RPM + DEB + sha256 + server с `agents/packages/`; `wix msi validate` без ошибок.
+- Поиск `install.ps1`, `curl -fsSk`, `192.168`, `alert(`, `confirm(`, `prompt(` по `src` / `scripts` / `tools` / `installer` — **пусто**.
+- `graphify update .` — **не выполнен** (uv trampoline).
+
+## 👀 Требует ручной проверки
+
+- Ревью Claude: WiX CustomAction/TOKEN Hidden, nFPM scripts, downloads whitelist, UX «Добавить хост».
+- Установка на lab188 (rpm) / Debian-like (deb) / win102 (msiexec) — **после** приёмки кода; на машине Cursor msiexec не гонялся.
+- Приёмка человеком: скачивание пакетов из панели под ReadOnly и Admin, команды копируются целиком.
+
+### Ревью пакетов и установка на хосты — Claude (12.12.2026 ~19:15 МСК)
+
+Найдено и исправлено:
+
+| Суть | Исправление | Проверено |
+|------|-------------|-----------|
+| Пакеты не попадали в серверный пакет: `Copy-Item -LiteralPath (… "*")` не раскрывает маску | копирование по фильтру `.msi/.rpm/.deb(.sha256)` | 6 файлов в `agents/packages`, панель отдаёт |
+| **Обновление rpm выключало агента**: preun старой версии (после установки новой) делал stop+disable | stop/disable только при удалении (`$1=0` / `remove`) | lab188: `dnf reinstall` → enabled, active, та же регистрация |
+| **Windows: закрытый ключ агента читали Users** — `util:PermissionEx` не отключает наследование от ProgramData | MSI: `PermissionEx Sddl="D:PAI(…SY)(…BA)"`; агент при старте ставит защищённый DACL | win102: каталог и ключ — только SYSTEM, Administrators |
+| **Токен в журнале msiexec** (строка запуска custom action) | `HideTarget="yes"` | `/l*v`: 0 вхождений |
+| Перерегистрация отклонена (токен исчерпан) → агент считал себя отозванным, хост выпадал из управления | 4xx при наличии сертификата: токен удаляется, работа со старой регистрацией | win102: в журнале «Перерегистрация отклонена…», хост на связи |
+| Ошибки сервера в журнале агента как `\u0422…` | JSON канала агентов без экранирования кириллицы | — |
+| `.wix/` (кэш расширений WiX) не в `.gitignore` | добавлено | — |
+
+Установка по командам из панели: стенд и lab188 — `dnf install` + `configure` (stdin) → «Агент зарегистрирован успешно», файлы 600, каталог 700; win102 — `msiexec … /qn` → служба Running/Automatic. Панель: пакеты только после входа, `..` → 404, SHA-256 совпадают со сборкой. Хосты в панели: Windows 11 Enterprise LTSC 2024 24H2, AlmaLinux 10.3, CentOS Stream 9 — «На связи», без пометки «клон».
+
+✅ Проверено автоматически: build 0/0, test **61/61**, установка/обновление/удаление на 3 хостах, браузер (Добавить хост, Токены, Хосты).
+👀 Требует ручной проверки: .deb на Debian/Ubuntu (нет хоста в лабе); приёмка владельцем.

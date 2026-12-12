@@ -92,8 +92,8 @@ public sealed class AgentSecurityFixesTests : IClassFixture<MkFwWebApplicationFa
     [InlineData("x\";rm -rf /;\"")]
     public void M1_адрес_с_спецсимволами_не_попадает_в_команду(string address)
     {
-        Assert.Throws<ArgumentException>(() => InstallCommandBuilder.BuildLinux(address, new string('a', 64), "tok_EN-1"));
-        Assert.Throws<ArgumentException>(() => InstallCommandBuilder.BuildWindows(address, new string('a', 64), "tok_EN-1"));
+        Assert.Throws<ArgumentException>(() => InstallCommandBuilder.BuildLinuxConfigure(address, new string('a', 64), "tok_EN-1"));
+        Assert.Throws<ArgumentException>(() => InstallCommandBuilder.BuildWindowsMsiexec(address, new string('a', 64), "tok_EN-1"));
         Assert.False(AgentInstallScripts.IsValidAddress(address));
     }
 
@@ -114,23 +114,26 @@ public sealed class AgentSecurityFixesTests : IClassFixture<MkFwWebApplicationFa
     }
 
     [Fact]
-    public void H3_токен_в_Linux_команде_только_через_файл()
+    public void H3_токен_в_Linux_configure_через_stdin()
     {
-        var cmd = InstallCommandBuilder.BuildLinux("mkfw.lan:8444", new string('a', 64), "secretTOKEN_1");
+        var cmd = InstallCommandBuilder.BuildLinuxConfigure("mkfw.lan:8444", new string('a', 64), "secretTOKEN_1");
+        Assert.Contains("--token-file -", cmd);
+        Assert.Contains("printf '%s' 'secretTOKEN_1'", cmd);
         var sudoPart = cmd[cmd.IndexOf("sudo", StringComparison.Ordinal)..];
         Assert.DoesNotContain("secretTOKEN_1", sudoPart);
-        Assert.Contains("--token-file", sudoPart);
-        Assert.StartsWith("(", cmd);
     }
 
     [Fact]
-    public async Task Windows_команда_содержит_хэш_раздаваемого_install_ps1()
+    public void Windows_msiexec_содержит_адрес_отпечаток_токен_и_имя_msi()
     {
-        var served = await AuthTestHelper.CreateClient(_factory).GetByteArrayAsync("/api/agent/install.ps1");
-        var hash = Convert.ToHexString(SHA256.HashData(served)).ToLowerInvariant();
-        var cmd = InstallCommandBuilder.BuildWindows("mkfw.lan:8444", new string('a', 64), "tok_1");
-        Assert.Contains(hash, cmd);
-        Assert.Equal(new byte[] { 0xEF, 0xBB, 0xBF }, served[..3]); // BOM для PowerShell 5.1
+        var fp = new string('a', 64);
+        var cmd = InstallCommandBuilder.BuildWindowsMsiexec("mkfw.lan:8444", fp, "tok_1");
+        Assert.Contains("msiexec /i ", cmd);
+        Assert.Contains(AgentInstallScripts.MsiFileName(), cmd);
+        Assert.Contains("SERVER=mkfw.lan:8444", cmd);
+        Assert.Contains($"CA_FINGERPRINT={fp}", cmd);
+        Assert.Contains("TOKEN=tok_1", cmd);
+        Assert.Contains("/qn", cmd);
     }
 
     [Fact]

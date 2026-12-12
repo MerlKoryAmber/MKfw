@@ -138,6 +138,7 @@ internal static class AgentIdentity
     {
         if (OperatingSystem.IsWindows())
         {
+            RestrictDataDirWindows(dataDir);
             return;
         }
 
@@ -148,6 +149,53 @@ internal static class AgentIdentity
         catch
         {
             // best-effort
+        }
+    }
+
+    /// <summary>
+    /// Windows: защищённый DACL каталога данных — только SYSTEM и Administrators, без наследования
+    /// от ProgramData (там у Users есть чтение → читался бы закрытый ключ). Файлы приводятся к наследованию
+    /// от каталога. Выполняется при каждом старте — чинит и ранее поставленные копии.
+    /// </summary>
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static void RestrictDataDirWindows(string dataDir)
+    {
+        try
+        {
+            var dir = new DirectoryInfo(dataDir);
+            if (!dir.Exists)
+            {
+                return;
+            }
+
+            var sec = new System.Security.AccessControl.DirectorySecurity();
+            sec.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+            foreach (var sid in new[]
+                     {
+                         System.Security.Principal.WellKnownSidType.LocalSystemSid,
+                         System.Security.Principal.WellKnownSidType.BuiltinAdministratorsSid,
+                     })
+            {
+                sec.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(
+                    new System.Security.Principal.SecurityIdentifier(sid, null),
+                    System.Security.AccessControl.FileSystemRights.FullControl,
+                    System.Security.AccessControl.InheritanceFlags.ContainerInherit | System.Security.AccessControl.InheritanceFlags.ObjectInherit,
+                    System.Security.AccessControl.PropagationFlags.None,
+                    System.Security.AccessControl.AccessControlType.Allow));
+            }
+
+            dir.SetAccessControl(sec);
+
+            foreach (var file in dir.EnumerateFiles())
+            {
+                var fs = new System.Security.AccessControl.FileSecurity();
+                fs.SetAccessRuleProtection(isProtected: false, preserveInheritance: false);
+                file.SetAccessControl(fs); // только унаследованные от каталога права
+            }
+        }
+        catch
+        {
+            // best-effort: службу не роняем; права ставит и MSI
         }
     }
 

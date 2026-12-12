@@ -25,6 +25,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\MkFw.Server\MkFw.Server.csproj" />
+    <ProjectReference Include="..\..\src\MkFw.Agent\MkFw.Agent.csproj" />
     <ProjectReference Include="..\..\src\MkFw.Contracts\MkFw.Contracts.csproj" />
   </ItemGroup>
 
