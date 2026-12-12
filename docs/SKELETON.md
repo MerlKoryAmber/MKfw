@@ -8,7 +8,7 @@
 | Путь | Роль |
 |------|------|
 | `CLAUDE.md` | Канон правил (Claude Code + Cursor) |
-| `.cursor/rules/*.mdc` | Выжимки правил для Cursor: метод, push-docs, install-ready, deploy-lab, UI |
+| `.cursor/rules/*.mdc` | Выжимки правил для Cursor: метод, push-docs, install-ready, deploy-lab, UI, настраиваемость в вебе |
 | `.claude/settings.json`, `.claude/hooks/graphify-gate.ps1` | Хук: широкий поиск по коду — только через graphify |
 | `tools/rehydrate.ps1` | Срез проекта одним вызовом в начале сессии |
 | `PLAN_MK_FW_RU.md` | План продукта |
@@ -23,7 +23,7 @@
 |--------|------|
 | `src/MkFw.Contracts` | DTO протокола агента, модель правил, контракт anti-lockout |
 | `src/MkFw.Server` | ASP.NET Core 10: панель Blazor (:8443), REST агентов (:8444, mTLS), CA, EF Core + SQLite |
-| `src/MkFw.Agent` | Служба/демон: enroll, poll, бэкенды (Windows COM, firewalld, nftables), commit-confirmed |
+| `src/MkFw.Agent` | Служба/демон: enroll, poll (интервал из ответа сервера), бэкенды (Windows COM, firewalld), установка firewalld, commit-confirmed |
 | `tests/*` | Юнит/интеграционные тесты; компилятор политик и anti-lockout — обязательно |
 | `scripts/install.sh` | Установка сервера на AlmaLinux 10 (systemd, без контейнеров) |
 
