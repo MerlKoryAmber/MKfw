@@ -1,6 +1,7 @@
 @page "/audit"
 @attribute [Authorize]
 @using MkFw.Server.Audit
+@using MkFw.Server.Settings
 @inject IAuditService Audit
 @rendermode InteractiveServer
 
@@ -68,7 +69,7 @@
                         <td>@ToMoscow(row.TimeUtc)</td>
                         <td>@row.Actor</td>
                         <td>@AuditActions.ToDisplayNameRu(row.Action)</td>
-                        <td>@(row.Target ?? "—")</td>
+                        <td>@TargetDisplay(row.Target)</td>
                         <td class="cell-wrap">@(row.Before ?? "—")</td>
                         <td class="cell-wrap">@(row.After ?? "—")</td>
                     </tr>
@@ -89,6 +90,12 @@
 </div>
 
 @code {
+    // Ключи настроек в журнале — русским названием (§21: snake_case в интерфейсе не показываем).
+    private static string TargetDisplay(string? target) =>
+        string.IsNullOrEmpty(target) ? "—"
+        : SettingRegistry.TryGet(target, out var def) ? $"Настройка «{def.DisplayNameRu}»"
+        : target;
+
     private static readonly TimeZoneInfo Moscow =
         TimeZoneInfo.FindSystemTimeZoneById(
             OperatingSystem.IsWindows() ? "Russian Standard Time" : "Europe/Moscow");

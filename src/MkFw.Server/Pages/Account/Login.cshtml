@@ -18,6 +18,21 @@
             <span class="brand-sub">Управление файрволами</span>
         </div>
         <h1 class="login-title">Вход</h1>
+        @if (Model.DevPasswordless)
+        {
+            <div class="dev-banner">Режим разработки: вход без пароля</div>
+            <form method="post" asp-page-handler="Dev" class="dev-login">
+                @Html.AntiForgeryToken()
+                <input type="hidden" name="returnUrl" value="@Model.ReturnUrl" />
+                @foreach (var u in Model.DevUsers)
+                {
+                    <button type="submit" name="userId" value="@u.Id" class="btn btn-primary dev-login-btn">
+                        Войти как @u.Login (@(u.Role == MkFw.Server.Data.Entities.UserRole.Admin ? "Администратор" : "Только чтение"))
+                    </button>
+                }
+            </form>
+            <p class="field-hint">Или обычный вход:</p>
+        }
         <form method="post">
             @Html.AntiForgeryToken()
             <input type="hidden" name="returnUrl" value="@Model.ReturnUrl" />

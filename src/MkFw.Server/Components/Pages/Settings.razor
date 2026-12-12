@@ -10,16 +10,19 @@
 
 <PageTitle>Настройки — MK FW</PageTitle>
 
-@if (!string.IsNullOrEmpty(_pageError))
-{
-    <p class="form-error">@_pageError</p>
-}
-@if (!string.IsNullOrEmpty(_pageOk))
-{
-    <p class="form-ok">@_pageOk</p>
-}
+@* Вкладки по группам реестра: новая группа в реестре — новая вкладка автоматически. *@
+<div class="tabs" role="tablist">
+    @foreach (var g in SettingRegistry.Groups)
+    {
+        var tabKey = g.First().GroupKey;
+        <button type="button" role="tab"
+                class="tab @(tabKey == ActiveGroup ? "active" : "")"
+                aria-selected="@(tabKey == ActiveGroup ? "true" : "false")"
+                @onclick="() => SelectTab(tabKey)">@g.First().GroupNameRu</button>
+    }
+</div>
 
-@foreach (var group in SettingRegistry.Groups)
+@foreach (var group in SettingRegistry.Groups.Where(g => g.First().GroupKey == ActiveGroup))
 {
     var sample = group.First();
     var groupKey = sample.GroupKey;
@@ -68,6 +71,14 @@
                 }
             </div>
         }
+        @if (!string.IsNullOrEmpty(_pageError))
+        {
+            <p class="form-error">@_pageError</p>
+        }
+        @if (!string.IsNullOrEmpty(_pageOk))
+        {
+            <p class="form-ok">@_pageOk</p>
+        }
         @if (_canEdit)
         {
             <div class="form-actions">
@@ -85,6 +96,24 @@
     private UserRole _actorRole = UserRole.ReadOnly;
     private string? _pageError;
     private string? _pageOk;
+    private string? _activeGroup;
+
+    [SupplyParameterFromQuery(Name = "tab")]
+    public string? TabFromQuery { get; set; }
+
+    [Inject] private NavigationManager Nav { get; set; } = default!;
+
+    private string ActiveGroup =>
+        _activeGroup
+        ?? (SettingRegistry.Groups.Any(g => g.First().GroupKey == TabFromQuery) ? TabFromQuery! : SettingRegistry.Groups.First().First().GroupKey);
+
+    private void SelectTab(string groupKey)
+    {
+        _activeGroup = groupKey;
+        _pageError = _pageOk = null;
+        // вкладка в адресе — можно дать ссылку и обновить страницу без потери вкладки
+        Nav.NavigateTo(Nav.GetUriWithQueryParameter("tab", groupKey), replace: true);
+    }
 
     protected override async Task OnInitializedAsync()
     {

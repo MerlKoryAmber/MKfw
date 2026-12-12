@@ -96,19 +96,19 @@ public sealed class SettingsService(MkFwDbContext db, IAuditService audit) : ISe
             case SettingValueType.Integer:
                 if (!int.TryParse(value, out var intValue))
                 {
-                    throw new ArgumentOutOfRangeException(nameof(value),
+                    throw new ArgumentOutOfRangeException(null,
                         $"Настройка «{definition.DisplayNameRu}» должна быть целым числом.");
                 }
 
                 if (definition.Min is not null && intValue < definition.Min)
                 {
-                    throw new ArgumentOutOfRangeException(nameof(value),
+                    throw new ArgumentOutOfRangeException(null,
                         $"Настройка «{definition.DisplayNameRu}»: минимум {definition.Min}{FormatUnit(definition)}.");
                 }
 
                 if (definition.Max is not null && intValue > definition.Max)
                 {
-                    throw new ArgumentOutOfRangeException(nameof(value),
+                    throw new ArgumentOutOfRangeException(null,
                         $"Настройка «{definition.DisplayNameRu}»: максимум {definition.Max}{FormatUnit(definition)}.");
                 }
 
@@ -117,7 +117,7 @@ public sealed class SettingsService(MkFwDbContext db, IAuditService audit) : ISe
             case SettingValueType.Boolean:
                 if (!bool.TryParse(value, out _))
                 {
-                    throw new ArgumentOutOfRangeException(nameof(value),
+                    throw new ArgumentOutOfRangeException(null,
                         $"Настройка «{definition.DisplayNameRu}» должна быть true/false.");
                 }
 

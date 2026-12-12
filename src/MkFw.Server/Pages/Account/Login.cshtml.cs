@@ -10,8 +10,55 @@ using MkFw.Server.Users;
 namespace MkFw.Server.Pages.Account;
 
 [AllowAnonymous]
-public sealed class LoginModel(IUserService users) : PageModel
+public sealed class LoginModel(
+    IUserService users,
+    Microsoft.Extensions.Options.IOptions<MkFw.Server.Configuration.MkFwOptions> options,
+    MkFw.Server.Audit.IAuditService audit) : PageModel
 {
+    public bool DevPasswordless => options.Value.DevPasswordlessLogin;
+
+    public IReadOnlyList<MkFw.Server.Data.Entities.User> DevUsers { get; private set; } = [];
+
+    public override async Task OnPageHandlerExecutionAsync(
+        Microsoft.AspNetCore.Mvc.Filters.PageHandlerExecutingContext context,
+        Microsoft.AspNetCore.Mvc.Filters.PageHandlerExecutionDelegate next)
+    {
+        if (DevPasswordless)
+        {
+            DevUsers = (await users.ListAsync(HttpContext.RequestAborted).ConfigureAwait(false))
+                .Where(u => !u.IsDisabled).OrderBy(u => u.Login).ToList();
+        }
+
+        await next().ConfigureAwait(false);
+    }
+
+    /// <summary>Режим разработки: вход выбранной учёткой без пароля. Выключен — 404.</summary>
+    public async Task<IActionResult> OnPostDevAsync(Guid userId, string? returnUrl = null)
+    {
+        if (!DevPasswordless)
+        {
+            return NotFound();
+        }
+
+        var user = await users.GetByIdAsync(userId, HttpContext.RequestAborted).ConfigureAwait(false);
+        if (user is null || user.IsDisabled)
+        {
+            ErrorMessage = "Учётка не найдена или отключена.";
+            return Page();
+        }
+
+        await HttpContext.SignInAsync(
+                CookieAuthenticationDefaults.AuthenticationScheme,
+                PanelClaims.CreatePrincipal(user),
+                new AuthenticationProperties { IsPersistent = true, AllowRefresh = true })
+            .ConfigureAwait(false);
+        await audit.WriteAsync(user.Login, MkFw.Server.Audit.AuditActions.LoginDevPasswordless, user.Login,
+                sourceIp: HttpContext.Connection.RemoteIpAddress?.ToString(), cancellationToken: HttpContext.RequestAborted)
+            .ConfigureAwait(false);
+
+        return LocalRedirect(!string.IsNullOrWhiteSpace(returnUrl) && Url.IsLocalUrl(returnUrl) ? returnUrl : "/");
+    }
+
     [BindProperty]
     public InputModel Input { get; set; } = new();
 

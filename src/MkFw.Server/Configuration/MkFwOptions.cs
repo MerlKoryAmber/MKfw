@@ -22,4 +22,10 @@ public sealed class MkFwOptions
 
     /// <summary>PEM-ключ для <see cref="PanelCertificatePath"/>.</summary>
     public string? PanelCertificateKeyPath { get; set; }
+
+    /// <summary>
+    /// ТОЛЬКО ДЛЯ РАЗРАБОТКИ: вход без пароля (кнопки «Войти как …» на странице входа, красная плашка на всех страницах).
+    /// Включается только на сервере (install.sh --dev-passwordless on), не из панели. По умолчанию выкл.
+    /// </summary>
+    public bool DevPasswordlessLogin { get; set; }
 }

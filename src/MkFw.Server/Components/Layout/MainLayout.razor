@@ -4,7 +4,12 @@
 @using MkFw.Server.Auth
 @using MkFw.Server.Data.Entities
 @inject NavigationManager Navigation
+@inject Microsoft.Extensions.Options.IOptions<MkFw.Server.Configuration.MkFwOptions> MkFwOpts
 
+@if (MkFwOpts.Value.DevPasswordlessLogin)
+{
+    <div class="dev-banner dev-banner-top">Режим разработки: вход без пароля — выключить перед любым не-лабным использованием</div>
+}
 <div class="app-shell">
     <aside class="sidebar">
         <div class="sidebar-brand">
@@ -32,7 +37,7 @@
             <AuthorizeView>
                 <Authorized>
                     <div class="topbar-user">
-                        <span class="topbar-user-name">@DisplayName(context.User)</span>
+                        <span class="topbar-user-name" title="@DisplayName(context.User)">@context.User.Identity?.Name</span>
                         <span class="topbar-user-role">@RoleLabel(context.User)</span>
                         <a class="topbar-link" href="/change-password">Сменить пароль</a>
                         <form method="post" action="/account/logout" class="inline-form">

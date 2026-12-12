@@ -5,6 +5,7 @@ set -euo pipefail
 FROM_DIR=""
 PANEL_CERT=""
 PANEL_KEY=""
+DEV_PASSWORDLESS=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --from)
@@ -19,10 +20,15 @@ while [[ $# -gt 0 ]]; do
       PANEL_KEY="${2:-}"
       shift 2
       ;;
+    --dev-passwordless)
+      DEV_PASSWORDLESS="${2:-}"
+      shift 2
+      ;;
     -h|--help)
       echo "Usage: install.sh --from <каталог server-linux-x64> [--panel-cert <PEM лист+цепочка> --panel-key <PEM ключ>]"
       echo "  --panel-cert/--panel-key — свой сертификат панели (порт 8443), например от корпоративного CA;"
       echo "  без них панель на внутреннем CA MK FW. Однажды заданный сертификат сохраняется при обновлениях."
+      echo "  --dev-passwordless on|off — ТОЛЬКО ДЛЯ РАЗРАБОТКИ: вход без пароля; состояние сохраняется при обновлениях."
       exit 0
       ;;
     *)
@@ -105,6 +111,20 @@ if [[ -f /var/lib/mkfw/pki/panel.crt.pem && -f /var/lib/mkfw/pki/panel.key.pem ]
   PANEL_ENV="Environment=MkFw__PanelCertificatePath=/var/lib/mkfw/pki/panel.crt.pem
 Environment=MkFw__PanelCertificateKeyPath=/var/lib/mkfw/pki/panel.key.pem"
   echo "Панель: свой сертификат (/var/lib/mkfw/pki/panel.crt.pem)"
+fi
+
+# Режим разработки «вход без пароля»: флаг-файл, переживает обновления; выключение — --dev-passwordless off.
+DEV_MARKER=/var/lib/mkfw/dev-passwordless
+case "${DEV_PASSWORDLESS}" in
+  on)  install -o mkfw -g mkfw -m 600 /dev/null "${DEV_MARKER}" ;;
+  off) rm -f "${DEV_MARKER}" ;;
+  "")  ;;
+  *)   echo "--dev-passwordless: on или off" >&2; exit 1 ;;
+esac
+if [[ -f "${DEV_MARKER}" ]]; then
+  PANEL_ENV="${PANEL_ENV}
+Environment=MkFw__DevPasswordlessLogin=true"
+  echo "ВНИМАНИЕ: режим разработки — вход в панель без пароля (выключить: --dev-passwordless off)"
 fi
 
 UNIT_PATH=/etc/systemd/system/mkfw-server.service

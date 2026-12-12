@@ -3,6 +3,7 @@ namespace MkFw.Server.Audit;
 public static class AuditActions
 {
     public const string LoginSuccess = "login.success";
+    public const string LoginDevPasswordless = "login.dev_passwordless";
     public const string LoginFailure = "login.failure";
     public const string LoginLockout = "login.lockout";
     public const string Logout = "logout";
@@ -19,6 +20,7 @@ public static class AuditActions
         new Dictionary<string, string>(StringComparer.Ordinal)
         {
             [LoginSuccess] = "Вход успешен",
+            [LoginDevPasswordless] = "Вход без пароля (режим разработки)",
             [LoginFailure] = "Вход неуспешен",
             [LoginLockout] = "Блокировка входа",
             [Logout] = "Выход",

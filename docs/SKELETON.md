@@ -24,7 +24,7 @@
 | `src/MkFw.Server/Pages/Account` | Razor Pages: `/login`, `/account/logout` (POST + antiforgery) |
 | `src/MkFw.Agent` | Worker: Windows Service + systemd, опрос `/health` |
 | `tests/MkFw.Tests` | xUnit: health, настройки, PKI, доступ/аудит |
-| `scripts/install.sh` | Установка сервера на AlmaLinux 10 (systemd, firewalld add-port) |
+| `scripts/install.sh` | Установка сервера на AlmaLinux 10 (systemd, firewalld add-port); `--panel-cert/--panel-key`; `--dev-passwordless on|off` (флаг `/var/lib/mkfw/dev-passwordless` → `MkFw:DevPasswordlessLogin`) |
 | `scripts/uninstall.sh` | Снятие юнита/портов/`/opt/mkfw`; `--purge` → `/var/lib/mkfw` |
 | `PLAN_MK_FW_RU.md` | План продукта |
 | `docs/handoff/CURRENT.md` | Срез, хвосты, кто что делает |
