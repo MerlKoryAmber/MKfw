@@ -424,6 +424,44 @@ a:hover { color: var(--ir-accent-hover); }
   word-break: break-word;
 }
 
+.audit-table {
+  table-layout: auto;
+}
+
+.audit-table .col-time {
+  white-space: nowrap;
+  width: 1%;
+}
+
+.audit-table .col-object {
+  max-width: 20%;
+  width: 16%;
+}
+
+.audit-table .col-after,
+.audit-table .col-before {
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.audit-value-line {
+  margin: 0 0 2px;
+}
+
+.btn-link {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--accent, #2563eb);
+  cursor: pointer;
+  font: inherit;
+  text-decoration: underline;
+}
+
+.nowrap {
+  white-space: nowrap;
+}
+
 .filter-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
@@ -461,6 +499,12 @@ a:hover { color: var(--ir-accent-hover); }
 .modal-card {
   width: min(420px, 100%);
   margin: 0;
+}
+
+.modal-card-wide {
+  width: min(560px, 100%);
+  max-height: min(90vh, 720px);
+  overflow: auto;
 }
 
 .modal-title {

@@ -6,6 +6,9 @@ namespace MkFw.Agent.Monitoring;
 
 internal static class LinuxFirewallCollector
 {
+    /// <summary>Число вызовов firewall-cmd в последнем запасном сборе (для замера/тестов).</summary>
+    internal static int LastFallbackCmdCalls { get; private set; }
+
     public static FirewallSnapshot Collect(ILogger? logger)
     {
         if (CommandExists("firewall-cmd"))
@@ -64,190 +67,106 @@ internal static class LinuxFirewallCollector
 
     private static FirewallSnapshot CollectFirewalld(ILogger? logger)
     {
+        LastFallbackCmdCalls = 0;
+        var viaDbus = FirewalldDBusCollector.TryCollect(logger);
+        var snap = viaDbus ?? CollectFirewalldViaCmd(logger);
+        return MergeMkFwTable(snap);
+    }
+
+    /// <summary>Правила таблицы inet mkfw — в снимок с пометкой MK FW (по комментарию).</summary>
+    internal static FirewallSnapshot MergeMkFwTable(FirewallSnapshot snap)
+    {
+        if (!CommandExists("nft"))
+        {
+            return snap;
+        }
+
+        var listed = Run("nft", ["-j", "list", "table", "inet", "mkfw"], 10);
+        if (listed.ExitCode != 0 || string.IsNullOrWhiteSpace(listed.Stdout))
+        {
+            return snap;
+        }
+
+        var mkfw = NftJsonParser.Parse(listed.Stdout);
+        if (mkfw.Rules is null || mkfw.Rules.Count == 0)
+        {
+            return snap;
+        }
+
+        var rules = new List<FirewallRuleDto>();
+        if (snap.Firewall.Rules is not null)
+        {
+            rules.AddRange(snap.Firewall.Rules);
+        }
+
+        foreach (var r in mkfw.Rules)
+        {
+            rules.Add(new FirewallRuleDto
+            {
+                Name = r.Name,
+                Group = r.Group,
+                Direction = r.Direction,
+                Action = r.Action,
+                Enabled = r.Enabled,
+                Protocol = r.Protocol,
+                LocalPorts = r.LocalPorts,
+                RemotePorts = r.RemotePorts,
+                LocalAddresses = r.LocalAddresses,
+                RemoteAddresses = r.RemoteAddresses,
+                Application = r.Application,
+                Service = r.Service,
+                ProfileOrZone = r.ProfileOrZone ?? "mkfw",
+                Source = "MkFw",
+                Extra = r.Extra,
+            });
+        }
+
+        return new FirewallSnapshot(snap.Backend, new FirewallPayload
+        {
+            Rules = rules,
+            RawText = snap.Firewall.RawText,
+            DetailJson = snap.Firewall.DetailJson,
+        });
+    }
+
+    /// <summary>Запасной путь: ровно 2 вызова firewall-cmd (list-all-zones + list-all-policies).</summary>
+    internal static FirewallSnapshot CollectFirewalldViaCmd(ILogger? logger)
+    {
         var rules = new List<FirewallRuleDto>();
         var detail = new Dictionary<string, object?>();
+        var calls = 0;
 
-        var backend = Run("firewall-cmd", ["--get-backend"], 5).Stdout.Trim();
-        detail["backend"] = backend;
-        var defaultZone = Run("firewall-cmd", ["--get-default-zone"], 5).Stdout.Trim();
+        var zonesOut = Run("firewall-cmd", ["--list-all-zones"], 30);
+        calls++;
+        string? defaultZone = null;
+        if (zonesOut.ExitCode == 0)
+        {
+            var (zoneRules, def) = FirewalldListAllParser.ParseZones(zonesOut.Stdout);
+            rules.AddRange(zoneRules);
+            defaultZone = def;
+        }
+        else
+        {
+            logger?.LogWarning("firewall-cmd --list-all-zones: {Code}", zonesOut.ExitCode);
+        }
+
+        var policiesOut = Run("firewall-cmd", ["--list-all-policies"], 30);
+        calls++;
+        if (policiesOut.ExitCode == 0)
+        {
+            rules.AddRange(FirewalldListAllParser.ParsePolicies(policiesOut.Stdout));
+            detail["policies"] = policiesOut.Stdout.Trim();
+        }
+
+        LastFallbackCmdCalls = calls;
         detail["defaultZone"] = defaultZone;
-        var activeZones = Run("firewall-cmd", ["--get-active-zones"], 5).Stdout;
-        detail["activeZonesRaw"] = activeZones;
-
-        var zones = new HashSet<string>(StringComparer.Ordinal);
-        if (!string.IsNullOrWhiteSpace(defaultZone))
-        {
-            zones.Add(defaultZone);
-        }
-
-        foreach (var line in activeZones.Split('\n'))
-        {
-            var t = line.Trim();
-            if (t.Length > 0 && !t.StartsWith("interfaces:", StringComparison.Ordinal)
-                && !t.StartsWith("sources:", StringComparison.Ordinal)
-                && !t.Contains(' ', StringComparison.Ordinal))
-            {
-                zones.Add(t);
-            }
-        }
-
-        foreach (var zone in zones)
-        {
-            AddZoneRules(zone, rules);
-        }
-
-        var direct = Run("firewall-cmd", ["--direct", "--get-all-rules"], 10);
-        if (direct.ExitCode == 0 && !string.IsNullOrWhiteSpace(direct.Stdout))
-        {
-            foreach (var line in direct.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-            {
-                rules.Add(new FirewallRuleDto
-                {
-                    Name = "direct",
-                    Direction = "Unknown",
-                    Action = "Unknown",
-                    Enabled = true,
-                    Source = "Local",
-                    Extra = Truncate(line, 500),
-                });
-            }
-        }
-
-        var policies = Run("firewall-cmd", ["--get-policies"], 5);
-        if (policies.ExitCode == 0 && !string.IsNullOrWhiteSpace(policies.Stdout))
-        {
-            detail["policies"] = policies.Stdout.Trim();
-            foreach (var policy in policies.Stdout.Split([' ', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-            {
-                var all = Run("firewall-cmd", [$"--policy={policy}", "--list-all"], 8);
-                if (all.ExitCode != 0)
-                {
-                    continue;
-                }
-
-                var parts = all.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                    .Skip(1)
-                    .Where(l => !l.EndsWith(':'))
-                    .ToArray();
-                rules.Add(new FirewallRuleDto
-                {
-                    Name = $"policy:{policy}",
-                    Direction = "Unknown",
-                    Action = "Unknown",
-                    Enabled = true,
-                    ProfileOrZone = policy,
-                    Source = "Local",
-                    Extra = Truncate(string.Join("; ", parts), 500),
-                });
-            }
-        }
+        detail["source"] = "firewall-cmd-fallback";
 
         return new FirewallSnapshot("firewalld", new FirewallPayload
         {
             Rules = rules,
             DetailJson = JsonSerializer.Serialize(detail),
         });
-    }
-
-    private static void AddZoneRules(string zone, List<FirewallRuleDto> rules)
-    {
-        var target = Run("firewall-cmd", ["--permanent", $"--zone={zone}", "--get-target"], 5).Stdout.Trim();
-        rules.Add(new FirewallRuleDto
-        {
-            Name = $"zone:{zone}/target",
-            Direction = "In",
-            Action = MapFirewalldTarget(target),
-            Enabled = true,
-            ProfileOrZone = zone,
-            Source = "Local",
-            Extra = $"target={target}",
-        });
-
-        void AddList(string flag, string kind)
-        {
-            var outp = Run("firewall-cmd", [$"--zone={zone}", flag], 8).Stdout;
-            foreach (var item in outp.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
-            {
-                rules.Add(new FirewallRuleDto
-                {
-                    Name = $"{kind}:{item}",
-                    Direction = "In",
-                    Action = "Allow",
-                    Enabled = true,
-                    Service = kind == "service" ? item : null,
-                    LocalPorts = kind == "port" ? item : null,
-                    Protocol = kind == "protocol" ? item : null,
-                    ProfileOrZone = zone,
-                    Source = "Local",
-                });
-            }
-        }
-
-        AddList("--list-services", "service");
-        AddList("--list-ports", "port");
-        AddList("--list-protocols", "protocol");
-        AddList("--list-source-ports", "source-port");
-
-        var rich = Run("firewall-cmd", [$"--zone={zone}", "--list-rich-rules"], 8).Stdout;
-        foreach (var line in rich.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-        {
-            rules.Add(new FirewallRuleDto
-            {
-                Name = "rich",
-                Direction = "In",
-                Action = line.Contains("drop", StringComparison.OrdinalIgnoreCase) ? "Block"
-                    : line.Contains("reject", StringComparison.OrdinalIgnoreCase) ? "Reject" : "Allow",
-                Enabled = true,
-                ProfileOrZone = zone,
-                Source = "Local",
-                Extra = Truncate(line, 500),
-            });
-        }
-
-        var fwd = Run("firewall-cmd", [$"--zone={zone}", "--list-forward-ports"], 5).Stdout.Trim();
-        if (!string.IsNullOrWhiteSpace(fwd))
-        {
-            rules.Add(new FirewallRuleDto
-            {
-                Name = "forward-ports",
-                Direction = "Forward",
-                Action = "Allow",
-                Enabled = true,
-                ProfileOrZone = zone,
-                Source = "Local",
-                Extra = Truncate(fwd, 500),
-            });
-        }
-
-        var masq = Run("firewall-cmd", [$"--zone={zone}", "--query-masquerade"], 5);
-        if (masq.ExitCode == 0)
-        {
-            rules.Add(new FirewallRuleDto
-            {
-                Name = "masquerade",
-                Direction = "Out",
-                Action = "Allow",
-                Enabled = true,
-                ProfileOrZone = zone,
-                Source = "Local",
-            });
-        }
-
-        var icmp = Run("firewall-cmd", [$"--zone={zone}", "--list-icmp-blocks"], 5).Stdout.Trim();
-        if (!string.IsNullOrWhiteSpace(icmp))
-        {
-            rules.Add(new FirewallRuleDto
-            {
-                Name = "icmp-blocks",
-                Direction = "In",
-                Action = "Block",
-                Protocol = "ICMP",
-                Enabled = true,
-                ProfileOrZone = zone,
-                Source = "Local",
-                Extra = Truncate(icmp, 500),
-            });
-        }
     }
 
     /// <summary>Сохраняем default / %%REJECT%% для UI; ACCEPT/DROP/REJECT → Allow/Block/Reject.</summary>
@@ -271,7 +190,4 @@ internal static class LinuxFirewallCollector
         var (code, stdout, _) = ProcessRunner.Run(file, args, TimeSpan.FromSeconds(timeoutSec));
         return (code, stdout);
     }
-
-    private static string Truncate(string value, int max) =>
-        value.Length <= max ? value : value[..max];
 }

@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using MkFw.Contracts.Agent;
+using MkFw.Contracts.Apply;
 using MkFw.Server.Audit;
 using MkFw.Server.Data;
 using MkFw.Server.Data.Entities;
@@ -133,6 +134,22 @@ public sealed class SettingsService(MkFwDbContext db, IAuditService audit) : ISe
                 {
                     throw new ArgumentOutOfRangeException(null,
                         $"Настройка «{definition.DisplayNameRu}»: имя хоста, IPv4 или [IPv6] и необязательный порт, например mkfw.example.lan:8444.");
+                }
+
+                if (definition.Key == SettingRegistry.ApplyManagementAddressesKey
+                    && !CidrList.TryParse(value, out _, out var cidrErr))
+                {
+                    throw new ArgumentOutOfRangeException(null,
+                        $"Настройка «{definition.DisplayNameRu}»: {cidrErr}");
+                }
+
+                if (definition.Key == SettingRegistry.ApplyManagementPortsKey)
+                {
+                    if (!PortList.TryParse(value, out var ports, out var portErr) || ports.Count == 0)
+                    {
+                        throw new ArgumentOutOfRangeException(null,
+                            $"Настройка «{definition.DisplayNameRu}»: {portErr ?? "укажите хотя бы один порт (например 22,9090)."}");
+                    }
                 }
 
                 break;

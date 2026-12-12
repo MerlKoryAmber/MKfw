@@ -39,9 +39,18 @@
             @if (IsAdmin)
             {
                 <div class="field-check" style="display:flex;flex-direction:column;gap:6px;margin-top:8px;">
-                    <label><input type="radio" name="nso" checked="@(_override == NetStatsOverride.Inherit)" @onchange="() => SetOverrideAsync(NetStatsOverride.Inherit)" /> Как в настройках</label>
-                    <label><input type="radio" name="nso" checked="@(_override == NetStatsOverride.Enabled)" @onchange="() => SetOverrideAsync(NetStatsOverride.Enabled)" /> Включено</label>
-                    <label><input type="radio" name="nso" checked="@(_override == NetStatsOverride.Disabled)" @onchange="() => SetOverrideAsync(NetStatsOverride.Disabled)" /> Выключено</label>
+                    <div>
+                        <input type="radio" id="nso-inherit" name="nso" checked="@(_override == NetStatsOverride.Inherit)" @onchange="() => SetOverrideAsync(NetStatsOverride.Inherit)" />
+                        <label for="nso-inherit">Как в настройках</label>
+                    </div>
+                    <div>
+                        <input type="radio" id="nso-on" name="nso" checked="@(_override == NetStatsOverride.Enabled)" @onchange="() => SetOverrideAsync(NetStatsOverride.Enabled)" />
+                        <label for="nso-on">Включено</label>
+                    </div>
+                    <div>
+                        <input type="radio" id="nso-off" name="nso" checked="@(_override == NetStatsOverride.Disabled)" @onchange="() => SetOverrideAsync(NetStatsOverride.Disabled)" />
+                        <label for="nso-off">Выключено</label>
+                    </div>
                 </div>
                 <p class="field-hint">Переопределяет общий переключатель из «Настройки → Статистика сети».</p>
             }
@@ -72,70 +81,13 @@
             </div>
         }
     }
+    else if (_tab == "apply")
+    {
+        <HostApplyTab Host="Host" IsAdmin="IsAdmin" Actor="@Actor" OnChanged="OnChanged" />
+    }
     else if (_tab == "rules")
     {
-        <p class="muted">Снимок: @FormatMsk(_state?.CollectedAtUtc) · бэкенд: @(_state?.Backend ?? "—")</p>
-        @if (_rules.Count == 0 && string.IsNullOrWhiteSpace(_rawRules))
-        {
-            <p class="muted">Правил пока нет — агент ещё не прислал снимок.</p>
-        }
-        else
-        {
-            <div class="field" style="margin-bottom:12px;">
-                <label for="rules-filter">Фильтр</label>
-                <input id="rules-filter" class="input" @bind="_rulesFilter" @bind:event="oninput" />
-                <p class="field-hint">Подстрока по имени, портам, приложению, зоне.</p>
-            </div>
-            @if (!string.IsNullOrWhiteSpace(_rawRules) && _rules.Count == 0)
-            {
-                <pre class="code-block" style="white-space:pre-wrap;font-family:ui-monospace,monospace;font-size:12px;max-height:480px;overflow:auto;">@_rawRules</pre>
-            }
-            else
-            {
-                <div class="table-wrap">
-                    <table class="data-table">
-                        <thead>
-                            <tr>
-                                <th>Имя</th>
-                                <th>Направление</th>
-                                <th>Действие</th>
-                                <th>Протокол</th>
-                                <th>Порты</th>
-                                <th>Адреса</th>
-                                <th>Приложение / служба</th>
-                                <th>Профиль / зона</th>
-                                <th>Источник</th>
-                                <th>Вкл</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                        @foreach (var r in FilteredRules())
-                        {
-                            <tr>
-                                <td>@(r.Name ?? "—")</td>
-                                <td>@DirRu(r.Direction)</td>
-                                <td>@ActRu(r.Action)</td>
-                                <td>@(r.Protocol ?? "—")</td>
-                                <td>@(r.LocalPorts ?? "—")</td>
-                                <td>@(r.RemoteAddresses ?? r.LocalAddresses ?? "—")</td>
-                                <td>@(r.Application ?? r.Service ?? "—")</td>
-                                <td>@(r.ProfileOrZone ?? "—")</td>
-                                <td>@SourceRu(r.Source)</td>
-                                <td>@(r.Enabled ? "да" : "нет")</td>
-                            </tr>
-                        }
-                        </tbody>
-                    </table>
-                </div>
-                @if (!string.IsNullOrWhiteSpace(_rawRules))
-                {
-                    <details style="margin-top:12px;">
-                        <summary>Исходный текст</summary>
-                        <pre class="code-block" style="white-space:pre-wrap;font-family:ui-monospace,monospace;font-size:12px;">@_rawRules</pre>
-                    </details>
-                }
-            }
-        }
+        <HostRulesTab State="@_state" Rules="@_rules" RawRules="@_rawRules" />
     }
     else if (_tab == "ports")
     {
@@ -245,11 +197,11 @@
                     @foreach (var row in _audit.Items)
                     {
                         <tr>
-                            <td>@FormatMsk(row.TimeUtc)</td>
-                            <td>@row.Actor</td>
+                            <td class="nowrap">@FormatMsk(row.TimeUtc)</td>
+                            <td>@(Host is null ? row.Actor : AuditDisplay.ActorRu(row.Actor, row.Target, new Dictionary<Guid, string> { [Host.Id] = Host.Hostname }))</td>
                             <td>@AuditActions.ToDisplayNameRu(row.Action)</td>
-                            <td class="cell-wrap">@(row.Before ?? "—")</td>
-                            <td class="cell-wrap">@(row.After ?? "—")</td>
+                            <td><AuditValueCell Text="@AuditDisplay.ValueRu(row.Before, row.Action)" /></td>
+                            <td><AuditValueCell Text="@AuditDisplay.ValueRu(row.After, row.Action)" /></td>
                         </tr>
                     }
                 }
@@ -270,6 +222,7 @@
     private static readonly (string Key, string Label)[] Tabs =
     [
         ("summary", "Сводка"),
+        ("apply", "Применение"),
         ("rules", "Правила"),
         ("ports", "Порты"),
         ("netstats", "Статистика сети"),
@@ -287,7 +240,6 @@
     private List<FirewallRuleDto> _rules = [];
     private List<ListeningPortDto> _ports = [];
     private string? _rawRules;
-    private string _rulesFilter = "";
     private NetConnectionsPage? _hostConns;
     private AuditQueryResult? _audit;
     private NetStatsOverride _override;
@@ -367,23 +319,6 @@
         }
     }
 
-    private IEnumerable<FirewallRuleDto> FilteredRules()
-    {
-        if (string.IsNullOrWhiteSpace(_rulesFilter))
-        {
-            return _rules;
-        }
-
-        var f = _rulesFilter.Trim();
-        return _rules.Where(r =>
-            Contains(r.Name, f) || Contains(r.LocalPorts, f) || Contains(r.RemotePorts, f)
-            || Contains(r.Application, f) || Contains(r.Service, f) || Contains(r.ProfileOrZone, f)
-            || Contains(r.Extra, f));
-    }
-
-    private static bool Contains(string? value, string needle) =>
-        value is not null && value.Contains(needle, StringComparison.OrdinalIgnoreCase);
-
     private static string OverrideLabel(NetStatsOverride v) => v switch
     {
         NetStatsOverride.Enabled => "Включено",
@@ -400,25 +335,6 @@
         _ => string.IsNullOrWhiteSpace(d) ? "—" : d,
     };
 
-    private static string ActRu(string? a) => a switch
-    {
-        "Allow" or "ACCEPT" or "accept" => "Разрешить",
-        "Block" or "DROP" or "drop" => "Запретить",
-        "Reject" or "REJECT" or "reject" or "%%REJECT%%" => "Отклонить",
-        "default" or "DEFAULT" => "По умолчанию (отклонить)",
-        "Unknown" => "—",
-        _ => string.IsNullOrWhiteSpace(a) ? "—" : a,
-    };
-
-    private static string SourceRu(string? s) => s switch
-    {
-        "Local" => "Локальное",
-        "Gpo" or "GPO" => "GPO",
-        "Other" => "Прочее",
-        "Unknown" => "—",
-        _ => string.IsNullOrWhiteSpace(s) ? "—" : s,
-    };
-
     private static string RemoteLabel(string? addr, int port) =>
         string.IsNullOrWhiteSpace(addr) ? "—"
         : port > 0 ? $"{addr}:{port}" : addr;
@@ -431,6 +347,7 @@
     private static string ModeLabel(HostMode mode) => mode switch
     {
         HostMode.MonitorOnly => "Только наблюдение",
+        HostMode.Enforce => "Применять",
         _ => mode.ToString(),
     };
 

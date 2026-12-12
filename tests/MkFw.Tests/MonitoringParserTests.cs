@@ -7,6 +7,63 @@ namespace MkFw.Tests;
 
 public sealed class MonitoringParserTests
 {
+    /// <summary>Лаба 13.12: docker через iptables-nft — в nft -j у DNAT нет адреса; берём из iptables-save -t nat.</summary>
+    [Fact]
+    public void Container_dnat_parsed_from_iptables_save_and_loopback_skipped()
+    {
+        const string save = """
+            *nat
+            :DOCKER - [0:0]
+            -A DOCKER -i br-82c87a14d65a -j RETURN
+            -A DOCKER ! -i br-82c87a14d65a -p tcp -m tcp --dport 53 -j DNAT --to-destination 172.19.0.4:53
+            -A DOCKER ! -i br-82c87a14d65a -p udp -m udp --dport 53 -j DNAT --to-destination 172.19.0.4:53
+            -A DOCKER -d 127.0.0.1/32 ! -i br-82c87a14d65a -p tcp -m tcp --dport 5380 -j DNAT --to-destination 172.19.0.4:5380
+            -A DOCKER ! -i br-0f00 -p tcp -m tcp --dport 9080 -j DNAT --to-destination 172.18.0.3:80
+            -A DOCKER ! -i br-0f00 -p tcp -m tcp --dport 8443 -j DNAT --to-destination [fd00::3]:443
+            COMMIT
+            """;
+        const string nftXt = """
+            {"nftables":[{"rule":{"family":"ip","table":"nat","chain":"DOCKER","expr":[
+              {"match":{"op":"==","left":{"payload":{"protocol":"tcp","field":"dport"}},"right":53}},
+              {"xt":{"type":"target","name":"DNAT"}}]}}]}
+            """;
+
+        Assert.Empty(MkFw.Contracts.Apply.ContainerDnatParser.Parse(nftXt));
+        var maps = MkFw.Contracts.Apply.ContainerDnatParser.Merge(
+            MkFw.Contracts.Apply.ContainerDnatParser.Parse(nftXt),
+            MkFw.Contracts.Apply.ContainerDnatParser.ParseIptablesSave(save));
+        var got = maps.Select(m => $"{m.Protocol} {m.HostPort}->{m.ContainerAddress}:{m.ContainerPort}").ToList();
+        Assert.Equal(
+            ["tcp 53->172.19.0.4:53", "tcp 8443->fd00::3:443", "tcp 9080->172.18.0.3:80", "udp 53->172.19.0.4:53"],
+            got);
+    }
+
+    [Fact]
+    public void State_hash_changes_with_container_ports()
+    {
+        var ports = new[] { new ListeningPortDto { Protocol = "TCP", Address = "0.0.0.0", Port = 22 } };
+        var map = new ContainerPortMapDto { Protocol = "tcp", HostPort = 9080, ContainerAddress = "172.18.0.3", ContainerPort = 80 };
+        Assert.NotEqual(
+            StateHashes.PortsAndInterfaces(ports, [], []),
+            StateHashes.PortsAndInterfaces(ports, [], [map]));
+    }
+
+    /// <summary>Лаба 12.12: интерфейсы не входили в хэш → после обновления агента «своя подсеть» не доходила до сервера.</summary>
+    [Fact]
+    public void State_hash_changes_with_interfaces_but_not_with_container_bridges()
+    {
+        var ports = new[] { new ListeningPortDto { Protocol = "TCP", Address = "0.0.0.0", Port = 22 } };
+        var eth = new HostInterfaceDto { Name = "ens192", Address = "192.168.0.188", PrefixLength = 24 };
+        var bridge = new HostInterfaceDto { Name = "docker0", Address = "172.17.0.1", PrefixLength = 16 };
+
+        var none = StateHashes.PortsAndInterfaces(ports, []);
+        var withEth = StateHashes.PortsAndInterfaces(ports, [eth]);
+        var withEthAndBridge = StateHashes.PortsAndInterfaces(ports, [bridge, eth]);
+
+        Assert.NotEqual(none, withEth);
+        Assert.Equal(withEth, withEthAndBridge);
+    }
+
     [Theory]
     [InlineData("1", "Local")] // WMI: Local = 1 (на win102 все 464 правила — 1; раньше ошибочно «GPO»)
     [InlineData("2", "Gpo")]

@@ -119,11 +119,12 @@ public sealed class HostAdminService(
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         certCache.RemoveHost(hostId);
 
+        // имя в Target при создании записи — после удаления GUID не резолвится
         await audit.WriteAsync(
                 actorLogin,
                 AuditActions.HostDelete,
-                hostId.ToString("D"),
-                after: name,
+                $"{name} (удалён)",
+                before: hostId.ToString("D"),
                 cancellationToken: cancellationToken)
             .ConfigureAwait(false);
     }
@@ -217,7 +218,13 @@ public sealed class HostAdminService(
             MachineId: host.MachineId,
             NetStatsOverride: host.NetStatsOverride,
             NetStatsStatus: host.NetStatsStatus,
-            NetStatsStatusReason: host.NetStatsStatusReason);
+            NetStatsStatusReason: host.NetStatsStatusReason,
+            InboundDefault: host.InboundDefault,
+            DesiredVersion: host.DesiredVersion,
+            DesiredHash: host.DesiredHash,
+            AppliedVersion: host.AppliedVersion,
+            ApplyStatus: host.ApplyStatus,
+            ApplyError: host.ApplyError);
     }
 }
 
@@ -247,6 +254,12 @@ public sealed record HostListItem(
     string MachineId,
     NetStatsOverride NetStatsOverride,
     NetStatsCollectorStatus NetStatsStatus,
-    string? NetStatsStatusReason);
+    string? NetStatsStatusReason,
+    InboundDefault InboundDefault,
+    long DesiredVersion,
+    string? DesiredHash,
+    long AppliedVersion,
+    ApplyStatus ApplyStatus,
+    string? ApplyError);
 
 public sealed record HostDashboardStats(int Online, int Offline, int Revoked);

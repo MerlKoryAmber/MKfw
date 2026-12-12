@@ -417,9 +417,17 @@ public sealed class MonitoringAgentTests
     {
         Assert.True(AllowedAgentCommands.IsAllowed("firewall-cmd", ["--state"]));
         Assert.True(AllowedAgentCommands.IsAllowed("firewall-cmd", ["--permanent", "--zone=public", "--get-target"]));
+        // ADR-0005: add-rich-rule запрещён; remove — только уборка наследия
+        Assert.False(AllowedAgentCommands.IsAllowed("firewall-cmd",
+            ["--zone=public", "--add-rich-rule=rule family=\"ipv4\" accept"]));
+        Assert.True(AllowedAgentCommands.IsAllowed("firewall-cmd",
+            ["--zone=public", "--remove-rich-rule=rule family=\"ipv4\" accept"]));
+        Assert.False(AllowedAgentCommands.IsAllowed("firewall-cmd", ["--new-policy=mkfw-egress"]));
         Assert.True(AllowedAgentCommands.IsAllowed("nft", ["-j", "list", "ruleset"]));
+        Assert.True(AllowedAgentCommands.IsAllowed("nft", ["-f", "-"]));
         Assert.False(AllowedAgentCommands.IsAllowed("firewall-cmd", ["--add-service=http"]));
         Assert.False(AllowedAgentCommands.IsAllowed("firewall-cmd", ["--reload"]));
+        Assert.False(AllowedAgentCommands.IsAllowed("firewall-cmd", ["--runtime-to-permanent"]));
         Assert.False(AllowedAgentCommands.IsAllowed("modprobe", ["nf_conntrack"]));
     }
 

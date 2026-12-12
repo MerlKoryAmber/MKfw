@@ -17,6 +17,12 @@ public sealed class HostState
 
     public required string PortsHash { get; set; }
 
+    /// <summary>JSON интерфейсов хоста (адрес+префикс), без мостов контейнеров.</summary>
+    public string InterfacesJson { get; set; } = "[]";
+
+    /// <summary>JSON DNAT портов контейнеров (хост→контейнер).</summary>
+    public string ContainerPortsJson { get; set; } = "[]";
+
     public DateTimeOffset CollectedAtUtc { get; set; }
 
     public DateTimeOffset ReceivedAtUtc { get; set; }

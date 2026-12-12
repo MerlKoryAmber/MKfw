@@ -53,6 +53,21 @@ public sealed class Worker(
         // первый снимок до опроса — хэши в PollRequest не пустые после старта
         _monitoring.CollectStateNow();
 
+        // Linux: восстановить inet mkfw до первого опроса (переживает перезагрузку)
+        if (OperatingSystem.IsLinux())
+        {
+            try
+            {
+                var store = new Apply.AppliedRulesStore(dataDir);
+                var applier = new Apply.NftApplier(new Apply.ProcessNftCmd(), store, logger: logger);
+                applier.RestoreConfirmedAtStartup();
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "Восстановление inet mkfw при старте");
+            }
+        }
+
         logger.LogInformation("Агент MK FW: сервер {Url}, данные {DataDir}", opts.ServerUrl, dataDir);
 
         try
@@ -242,9 +257,118 @@ public sealed class Worker(
             await _monitoring.DrainNetStatsAsync(http, ct).ConfigureAwait(false);
         }
 
+        await TryApplyAsync(opts, dataDir, http, poll, ct).ConfigureAwait(false);
+
         if (poll.RenewCertificate)
         {
             await RenewAsync(opts, dataDir, ct).ConfigureAwait(false);
+        }
+    }
+
+    private async Task TryApplyAsync(
+        AgentOptions opts,
+        string dataDir,
+        HttpClient http,
+        PollResponse poll,
+        CancellationToken ct)
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            return;
+        }
+
+        var store = new Apply.AppliedRulesStore(dataDir);
+        var applier = new Apply.NftApplier(
+            new Apply.ProcessNftCmd(), store, logger: logger);
+
+        // незавершённая транзакция после рестарта агента / ребута
+        var recovered = applier.RecoverIncompleteTransaction();
+        if (recovered is not null)
+        {
+            await PostApplyResultAsync(http, recovered, ct).ConfigureAwait(false);
+        }
+
+        if (poll.ClearRules)
+        {
+            var cleared = applier.ClearAll();
+            await PostApplyResultAsync(http, cleared, ct).ConfigureAwait(false);
+            return;
+        }
+
+        if (poll.DesiredVersion <= 0
+            || !string.Equals(poll.Mode, "Enforce", StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        using var desiredResponse = await http.GetAsync("api/agent/desired", ct).ConfigureAwait(false);
+        if (desiredResponse.StatusCode == System.Net.HttpStatusCode.NoContent)
+        {
+            return;
+        }
+
+        if (!desiredResponse.IsSuccessStatusCode)
+        {
+            logger.LogWarning("desired HTTP {Code}", (int)desiredResponse.StatusCode);
+            return;
+        }
+
+        var desiredBody = await desiredResponse.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        var desired = JsonSerializer.Deserialize<MkFw.Contracts.Apply.DesiredStateDto>(desiredBody, JsonOptions);
+        if (desired is null || desired.Version <= 0)
+        {
+            return;
+        }
+
+        HttpClient CreateConfirmClient()
+        {
+            var cert = AgentIdentity.LoadClientCert(dataDir);
+            var handler = AgentHttp.CreateConfirmHandler(opts, cert);
+            return new ConfirmHttpClient(handler, cert, opts);
+        }
+
+        var outcome = await applier.ApplyAsync(
+                desired, poll.Mode, opts.ServerUrl, dataDir, CreateConfirmClient, ct: ct)
+            .ConfigureAwait(false);
+        await PostApplyResultAsync(http, outcome, ct).ConfigureAwait(false);
+    }
+
+    private static async Task PostApplyResultAsync(
+        HttpClient http,
+        Apply.NftApplier.ApplyOutcome outcome,
+        CancellationToken ct)
+    {
+        var body = new MkFw.Contracts.Apply.ApplyResultRequest
+        {
+            Version = outcome.Version,
+            Status = outcome.Status,
+            Error = outcome.ErrorRu,
+        };
+        using var response = await http.PostAsJsonAsync("api/agent/apply-result", body, JsonOptions, ct)
+            .ConfigureAwait(false);
+        _ = response;
+    }
+
+    /// <summary>Confirm-клиент: новый handler без пула + Dispose сертификата.</summary>
+    private sealed class ConfirmHttpClient : HttpClient
+    {
+        private readonly X509Certificate2 _cert;
+
+        public ConfirmHttpClient(HttpMessageHandler handler, X509Certificate2 cert, AgentOptions opts)
+            : base(handler, disposeHandler: true)
+        {
+            _cert = cert;
+            BaseAddress = new Uri(opts.ServerUrl.TrimEnd('/') + "/");
+            Timeout = TimeSpan.FromSeconds(60);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            base.Dispose(disposing);
+            if (disposing)
+            {
+                _cert.Dispose();
+            }
         }
     }
 

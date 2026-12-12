@@ -16,6 +16,24 @@ public sealed class AgentStateRequest
 
     /// <summary>SHA-256 hex нормализованных портов.</summary>
     public string? PortsHash { get; init; }
+
+    /// <summary>Адреса интерфейсов (для «своей подсети»); мосты контейнеров агент не шлёт.</summary>
+    public IReadOnlyList<HostInterfaceDto>? Interfaces { get; init; }
+
+    /// <summary>DNAT портов контейнеров (хост→контейнер) для предпросмотра mkfw-forward.</summary>
+    public IReadOnlyList<ContainerPortMapDto>? ContainerPorts { get; init; }
+}
+
+/// <summary>Опубликованный порт контейнера (из DNAT nft).</summary>
+public sealed class ContainerPortMapDto
+{
+    public required string Protocol { get; init; }
+
+    public int HostPort { get; init; }
+
+    public required string ContainerAddress { get; init; }
+
+    public int ContainerPort { get; init; }
 }
 
 public sealed class FirewallPayload

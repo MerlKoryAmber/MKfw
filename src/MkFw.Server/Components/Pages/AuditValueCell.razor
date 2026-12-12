@@ -1,0 +1,44 @@
+@using MkFw.Server.Audit
+@* Длинный «Было/Стало»: первые 5 строк + «и ещё N». *@
+<div class="audit-value @CssClass">
+    @if (_lines.Count == 0)
+    {
+        <span>—</span>
+    }
+    else if (_lines.Count <= 5 || _expanded)
+    {
+        @foreach (var line in _lines)
+        {
+            <div class="audit-value-line">@line</div>
+        }
+        @if (_lines.Count > 5)
+        {
+            <button type="button" class="btn-link" @onclick="() => _expanded = false">свернуть</button>
+        }
+    }
+    else
+    {
+        @foreach (var line in _lines.Take(5))
+        {
+            <div class="audit-value-line">@line</div>
+        }
+        <button type="button" class="btn-link" @onclick="() => _expanded = true">и ещё @(_lines.Count - 5)</button>
+    }
+</div>
+
+@code {
+    [Parameter] public string? Text { get; set; }
+    [Parameter] public string? CssClass { get; set; }
+
+    private List<string> _lines = [];
+    private bool _expanded;
+
+    protected override void OnParametersSet()
+    {
+        _lines = AuditDisplay.SplitLines(Text ?? "—").ToList();
+        if (_lines.Count <= 5)
+        {
+            _expanded = false;
+        }
+    }
+}

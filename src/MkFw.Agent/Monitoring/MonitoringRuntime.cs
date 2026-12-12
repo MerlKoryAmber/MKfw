@@ -38,6 +38,7 @@ public sealed class MonitoringRuntime : IDisposable
     private int _batchIntervalMinutes = 15;
     private int _maxPerBatch = 5000;
     private int _bufferMb = 50;
+    private string? _dataDir;
     private CancellationTokenSource? _loopsCts;
     private CancellationTokenSource? _stateWakeCts;
     private CancellationTokenSource? _batchWakeCts;
@@ -80,6 +81,7 @@ public sealed class MonitoringRuntime : IDisposable
 
     public void EnsureBuffer(string dataDir)
     {
+        _dataDir = dataDir;
         _buffer ??= new NetStatsDiskBuffer(dataDir, _bufferMb);
         EnsureLoops();
     }
@@ -93,6 +95,7 @@ public sealed class MonitoringRuntime : IDisposable
         _batchIntervalMinutes = newBatch;
         _maxPerBatch = Math.Clamp(poll.NetStatsMaxPerBatch, 100, 50000);
         _bufferMb = Math.Clamp(poll.NetStatsAgentBufferMb, 1, 1024);
+        _dataDir = dataDir;
         EnsureBuffer(dataDir);
         _buffer!.SetMaxMb(_bufferMb);
 
@@ -121,16 +124,21 @@ public sealed class MonitoringRuntime : IDisposable
         {
             var snap = _collectFirewall(_logger);
             var ports = _collectPorts(_logger);
-            var rulesHash = StateHasher.RulesHash(snap.Firewall);
-            var portsHash = StateHasher.PortsHash(ports);
+            var ifaces = Apply.HostInterfacesCollector.Collect();
+            var containerPorts = CollectContainerPorts();
+            var firewall = WithMkFwTags(snap.Firewall, _dataDir);
+            var rulesHash = StateHasher.RulesHash(firewall);
+            var portsHash = MkFw.Contracts.Agent.StateHashes.PortsAndInterfaces(ports, ifaces, containerPorts);
             var body = new AgentStateRequest
             {
                 Backend = snap.Backend,
-                Firewall = snap.Firewall,
+                Firewall = firewall,
                 ListeningPorts = ports,
                 CollectedAtUtc = DateTimeOffset.UtcNow,
                 RulesHash = rulesHash,
                 PortsHash = portsHash,
+                Interfaces = ifaces,
+                ContainerPorts = containerPorts,
             };
 
             lock (_stateGate)
@@ -539,12 +547,94 @@ public sealed class MonitoringRuntime : IDisposable
                 .Select(u => u.Address)
                 .ToList();
             _agg.ConfigureLocalAddresses(addrs);
+            _agg.ConfigureContainerBridgeCidrs(Apply.HostInterfacesCollector.CollectContainerBridgeCidrs());
             _localAddressesConfigured = true;
         }
         catch
         {
             // best-effort
         }
+    }
+
+    private static IReadOnlyList<ContainerPortMapDto> CollectContainerPorts()
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            return [];
+        }
+
+        try
+        {
+            return new Apply.ProcessNftCmd().ListContainerPorts(TimeSpan.FromSeconds(15))
+                .Select(m => new ContainerPortMapDto
+                {
+                    Protocol = m.Protocol,
+                    HostPort = m.HostPort,
+                    ContainerAddress = m.ContainerAddress,
+                    ContainerPort = m.ContainerPort,
+                })
+                .ToList();
+        }
+        catch
+        {
+            return [];
+        }
+    }
+
+    /// <summary>Метка MK FW — по комментарию nft / Source / наследие rich в store.</summary>
+    private static FirewallPayload WithMkFwTags(FirewallPayload firewall, string? dataDir)
+    {
+        if (firewall.Rules is null || firewall.Rules.Count == 0)
+        {
+            return firewall;
+        }
+
+        IReadOnlySet<string> ownRich = new HashSet<string>(StringComparer.Ordinal);
+        if (!string.IsNullOrWhiteSpace(dataDir))
+        {
+            ownRich = new Apply.AppliedRulesStore(dataDir).OwnRichRuleTexts();
+        }
+
+        var tagged = new List<FirewallRuleDto>(firewall.Rules.Count);
+        foreach (var r in firewall.Rules)
+        {
+            var already = string.Equals(r.Source, "MkFw", StringComparison.OrdinalIgnoreCase);
+            var byComment = MkFw.Contracts.Apply.NftRulesetBuilder.IsMkFwComment(r.Extra)
+                            || string.Equals(r.ProfileOrZone, "mkfw", StringComparison.OrdinalIgnoreCase);
+            var byLegacy = !string.IsNullOrWhiteSpace(r.Extra) && ownRich.Contains(r.Extra);
+            if (already || byComment || byLegacy)
+            {
+                tagged.Add(new FirewallRuleDto
+                {
+                    Name = r.Name,
+                    Group = r.Group,
+                    Direction = r.Direction,
+                    Action = r.Action,
+                    Enabled = r.Enabled,
+                    Protocol = r.Protocol,
+                    LocalPorts = r.LocalPorts,
+                    RemotePorts = r.RemotePorts,
+                    LocalAddresses = r.LocalAddresses,
+                    RemoteAddresses = r.RemoteAddresses,
+                    Application = r.Application,
+                    Service = r.Service,
+                    ProfileOrZone = r.ProfileOrZone,
+                    Source = "MkFw",
+                    Extra = r.Extra,
+                });
+            }
+            else
+            {
+                tagged.Add(r);
+            }
+        }
+
+        return new FirewallPayload
+        {
+            Rules = tagged,
+            RawText = firewall.RawText,
+            DetailJson = firewall.DetailJson,
+        };
     }
 
     private void StartCollectorIfNeeded()
