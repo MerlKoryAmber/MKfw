@@ -1,0 +1,42 @@
+@page "/login"
+@model MkFw.Server.Pages.Account.LoginModel
+@{
+    Layout = null;
+}
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Вход — MK FW</title>
+    <link rel="stylesheet" href="~/css/mk.css" />
+</head>
+<body class="login-page">
+    <div class="login-card panel-card">
+        <div class="login-brand">
+            <p class="brand-title">MK FW</p>
+            <span class="brand-sub">Управление файрволами</span>
+        </div>
+        <h1 class="login-title">Вход</h1>
+        <form method="post">
+            @Html.AntiForgeryToken()
+            <input type="hidden" name="returnUrl" value="@Model.ReturnUrl" />
+            <div class="field">
+                <label for="Input_Login">Логин</label>
+                <input id="Input_Login" name="Input.Login" class="input" autocomplete="username" value="@Model.Input.Login" />
+            </div>
+            <div class="field">
+                <label for="Input_Password">Пароль</label>
+                <input id="Input_Password" name="Input.Password" type="password" class="input" autocomplete="current-password" />
+            </div>
+            @if (!string.IsNullOrEmpty(Model.ErrorMessage))
+            {
+                <p class="form-error">@Model.ErrorMessage</p>
+            }
+            <div class="form-actions">
+                <button type="submit" class="btn btn-primary">Войти</button>
+            </div>
+        </form>
+    </div>
+</body>
+</html>

@@ -1,0 +1,255 @@
+@page "/users"
+@attribute [Authorize(Roles = nameof(UserRole.Admin))]
+@using MkFw.Server.Auth
+@using MkFw.Server.Data.Entities
+@using MkFw.Server.Users
+@inject IUserService UserService
+@inject AuthenticationStateProvider AuthState
+@rendermode InteractiveServer
+
+<PageTitle>Пользователи — MK FW</PageTitle>
+
+@if (!string.IsNullOrEmpty(_pageError))
+{
+    <p class="form-error">@_pageError</p>
+}
+@if (!string.IsNullOrEmpty(_pageOk))
+{
+    <p class="form-ok">@_pageOk</p>
+}
+
+<div class="panel-card">
+    <h2>Создать пользователя</h2>
+    <div class="field">
+        <label for="new-login">Логин</label>
+        <input id="new-login" class="input" @bind="_newLogin" autocomplete="off" />
+    </div>
+    <div class="field">
+        <label for="new-name">Отображаемое имя</label>
+        <input id="new-name" class="input" @bind="_newName" />
+    </div>
+    <div class="field">
+        <label for="new-role">Роль</label>
+        <select id="new-role" class="input" @bind="_newRole">
+            <option value="@UserRole.Admin">Администратор</option>
+            <option value="@UserRole.ReadOnly">Только чтение</option>
+        </select>
+        <p class="field-hint">Администратор может менять всё; «Только чтение» — просмотр без изменений.</p>
+    </div>
+    <div class="field">
+        <label for="new-pass">Начальный пароль</label>
+        <input id="new-pass" type="password" class="input" @bind="_newPass" autocomplete="new-password" />
+    </div>
+    <div class="form-actions">
+        <button type="button" class="btn btn-primary" @onclick="CreateAsync">Создать</button>
+    </div>
+</div>
+
+<div class="panel-card">
+    <h2>Список</h2>
+    <div class="table-wrap">
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th>Логин</th>
+                    <th>Имя</th>
+                    <th>Роль</th>
+                    <th>Статус</th>
+                    <th></th>
+                </tr>
+            </thead>
+            <tbody>
+            @foreach (var u in _users)
+            {
+                <tr>
+                    <td>@u.Login @(u.IsBuiltIn ? "(встроенный)" : "")</td>
+                    <td>@u.DisplayName</td>
+                    <td>
+                        <select class="input input-sm" value="@u.Role" @onchange="e => OnRoleChangeAsync(u, e)" disabled="@IsSelf(u)">
+                            <option value="@UserRole.Admin">Администратор</option>
+                            <option value="@UserRole.ReadOnly">Только чтение</option>
+                        </select>
+                    </td>
+                    <td>@(u.IsDisabled ? "Отключён" : "Активен")</td>
+                    <td class="table-actions">
+                        @if (!IsSelf(u))
+                        {
+                            <button type="button" class="btn btn-secondary btn-sm" @onclick="() => ToggleDisabledAsync(u)">
+                                @(u.IsDisabled ? "Включить" : "Отключить")
+                            </button>
+                        }
+                        <button type="button" class="btn btn-secondary btn-sm" @onclick="() => OpenReset(u)">Сбросить пароль</button>
+                        @if (!u.IsBuiltIn && !IsSelf(u))
+                        {
+                            <button type="button" class="btn btn-danger btn-sm" @onclick="() => ConfirmDelete(u)">Удалить</button>
+                        }
+                    </td>
+                </tr>
+            }
+            </tbody>
+        </table>
+    </div>
+</div>
+
+@if (_resetTarget is not null)
+{
+    <div class="panel-card">
+        <h2>Сброс пароля — @_resetTarget.Login</h2>
+        <div class="field">
+            <label for="reset-pass">Новый пароль</label>
+            <input id="reset-pass" type="password" class="input" @bind="_resetPass" />
+        </div>
+        <div class="field field-check">
+            <label>
+                <input type="checkbox" @bind="_resetMustChange" />
+                Сменить при следующем входе
+            </label>
+            <p class="field-hint">Пользователь сможет пользоваться панелью только после смены пароля.</p>
+        </div>
+        <div class="form-actions">
+            <button type="button" class="btn btn-primary" @onclick="ResetPasswordAsync">Сбросить</button>
+            <button type="button" class="btn btn-secondary" @onclick="() => _resetTarget = null">Отмена</button>
+        </div>
+    </div>
+}
+
+<ConfirmDialog @ref="_confirm" />
+
+@code {
+    private List<User> _users = [];
+    private string _actorLogin = string.Empty;
+    private string? _pageError;
+    private string? _pageOk;
+    private string _newLogin = string.Empty;
+    private string _newName = string.Empty;
+    private UserRole _newRole = UserRole.ReadOnly;
+    private string _newPass = string.Empty;
+    private User? _resetTarget;
+    private string _resetPass = string.Empty;
+    private bool _resetMustChange = true;
+    private ConfirmDialog? _confirm;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var state = await AuthState.GetAuthenticationStateAsync();
+        _actorLogin = state.User.Identity?.Name ?? string.Empty;
+        await ReloadAsync();
+    }
+
+    private bool IsSelf(User u) =>
+        string.Equals(u.Login, _actorLogin, StringComparison.OrdinalIgnoreCase);
+
+    private async Task ReloadAsync()
+    {
+        _users = (await UserService.ListAsync()).ToList();
+    }
+
+    private async Task CreateAsync()
+    {
+        _pageError = _pageOk = null;
+        try
+        {
+            await UserService.CreateAsync(_actorLogin, UserRole.Admin, _newLogin, _newName, _newRole, _newPass);
+            _newLogin = _newName = _newPass = string.Empty;
+            _newRole = UserRole.ReadOnly;
+            _pageOk = "Пользователь создан.";
+            await ReloadAsync();
+        }
+        catch (Exception ex) when (ex is UserValidationException or PanelAccessException)
+        {
+            _pageError = ex.Message;
+        }
+    }
+
+    private async Task OnRoleChangeAsync(User user, ChangeEventArgs e)
+    {
+        _pageError = _pageOk = null;
+        if (!Enum.TryParse<UserRole>(e.Value?.ToString(), out var role) || role == user.Role)
+        {
+            return;
+        }
+
+        try
+        {
+            await UserService.ChangeRoleAsync(_actorLogin, UserRole.Admin, user.Id, role);
+            _pageOk = "Роль изменена.";
+            await ReloadAsync();
+        }
+        catch (Exception ex) when (ex is UserValidationException or PanelAccessException)
+        {
+            _pageError = ex.Message;
+            await ReloadAsync();
+        }
+    }
+
+    private async Task ToggleDisabledAsync(User user)
+    {
+        _pageError = _pageOk = null;
+        try
+        {
+            await UserService.SetDisabledAsync(_actorLogin, UserRole.Admin, user.Id, !user.IsDisabled);
+            _pageOk = user.IsDisabled ? "Пользователь включён." : "Пользователь отключён.";
+            await ReloadAsync();
+        }
+        catch (Exception ex) when (ex is UserValidationException or PanelAccessException)
+        {
+            _pageError = ex.Message;
+        }
+    }
+
+    private void OpenReset(User user)
+    {
+        _resetTarget = user;
+        _resetPass = string.Empty;
+        _resetMustChange = true;
+        _pageError = _pageOk = null;
+    }
+
+    private async Task ResetPasswordAsync()
+    {
+        if (_resetTarget is null)
+        {
+            return;
+        }
+
+        _pageError = _pageOk = null;
+        try
+        {
+            await UserService.ResetPasswordAsync(_actorLogin, UserRole.Admin, _resetTarget.Id, _resetPass, _resetMustChange);
+            _pageOk = "Пароль сброшен.";
+            _resetTarget = null;
+            await ReloadAsync();
+        }
+        catch (Exception ex) when (ex is UserValidationException or PanelAccessException)
+        {
+            _pageError = ex.Message;
+        }
+    }
+
+    private async Task ConfirmDelete(User user)
+    {
+        if (_confirm is null)
+        {
+            return;
+        }
+
+        await _confirm.ShowAsync(
+            $"Удалить пользователя «{user.Login}»? Действие необратимо.",
+            async () =>
+            {
+                _pageError = _pageOk = null;
+                try
+                {
+                    await UserService.DeleteAsync(_actorLogin, UserRole.Admin, user.Id);
+                    _pageOk = "Пользователь удалён.";
+                    await ReloadAsync();
+                }
+                catch (Exception ex) when (ex is UserValidationException or PanelAccessException)
+                {
+                    _pageError = ex.Message;
+                }
+            },
+            title: "Удаление пользователя",
+            confirmText: "Удалить");
+    }
+}

@@ -1,0 +1,19 @@
+@page "/account/logout"
+@model MkFw.Server.Pages.Account.LogoutModel
+@{
+    Layout = null;
+}
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8" />
+    <title>Выход — MK FW</title>
+</head>
+<body>
+    <p>Выход…</p>
+    <form method="post" id="logout">
+        @Html.AntiForgeryToken()
+    </form>
+    <script>document.getElementById('logout').submit();</script>
+</body>
+</html>

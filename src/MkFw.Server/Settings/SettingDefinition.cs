@@ -4,6 +4,14 @@ public sealed class SettingDefinition
 {
     public required string Key { get; init; }
 
+    public required string GroupKey { get; init; }
+
+    public required string GroupNameRu { get; init; }
+
+    public int GroupOrder { get; init; }
+
+    public int Order { get; init; }
+
     public required string DisplayNameRu { get; init; }
 
     public required string DescriptionRu { get; init; }

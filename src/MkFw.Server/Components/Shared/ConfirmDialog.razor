@@ -1,0 +1,49 @@
+@if (_visible)
+{
+    <div class="modal-backdrop" @onclick="OnCancelAsync">
+        <div class="modal-card panel-card" @onclick:stopPropagation="true">
+            <h2 class="modal-title">@_title</h2>
+            <p class="modal-message">@_message</p>
+            <div class="form-actions">
+                <button type="button" class="btn btn-danger" @onclick="OnConfirmAsync">@_confirmText</button>
+                <button type="button" class="btn btn-secondary" @onclick="OnCancelAsync">Отмена</button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    private bool _visible;
+    private string _title = "Подтверждение";
+    private string _message = string.Empty;
+    private string _confirmText = "Подтвердить";
+    private Func<Task>? _onConfirm;
+
+    public Task ShowAsync(string message, Func<Task> onConfirm, string title = "Подтверждение", string confirmText = "Подтвердить")
+    {
+        _message = message;
+        _title = title;
+        _confirmText = confirmText;
+        _onConfirm = onConfirm;
+        _visible = true;
+        return InvokeAsync(StateHasChanged);
+    }
+
+    private async Task OnConfirmAsync()
+    {
+        _visible = false;
+        var action = _onConfirm;
+        _onConfirm = null;
+        if (action is not null)
+        {
+            await action();
+        }
+    }
+
+    private Task OnCancelAsync()
+    {
+        _visible = false;
+        _onConfirm = null;
+        return InvokeAsync(StateHasChanged);
+    }
+}

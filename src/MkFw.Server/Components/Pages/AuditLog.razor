@@ -1,0 +1,152 @@
+@page "/audit"
+@attribute [Authorize]
+@using MkFw.Server.Audit
+@inject IAuditService Audit
+@rendermode InteractiveServer
+
+<PageTitle>Журнал — MK FW</PageTitle>
+
+<div class="panel-card">
+    <h2>Фильтры</h2>
+    <div class="filter-grid">
+        <div class="field">
+            <label for="f-actor">Пользователь</label>
+            <input id="f-actor" class="input" @bind="_actor" />
+            <p class="field-hint">Логин или «система». Пусто — все.</p>
+        </div>
+        <div class="field">
+            <label for="f-action">Действие</label>
+            <select id="f-action" class="input" @bind="_action">
+                <option value="">Все действия</option>
+                @foreach (var item in AuditActions.AllForFilter)
+                {
+                    <option value="@item.Code">@item.DisplayNameRu</option>
+                }
+            </select>
+        </div>
+        <div class="field">
+            <label for="f-from">С (МСК)</label>
+            <input id="f-from" type="datetime-local" class="input" @bind="_fromLocal" />
+        </div>
+        <div class="field">
+            <label for="f-to">По (МСК)</label>
+            <input id="f-to" type="datetime-local" class="input" @bind="_toLocal" />
+        </div>
+    </div>
+    <div class="form-actions">
+        <button type="button" class="btn btn-primary" @onclick="() => SearchAsync()">Показать</button>
+    </div>
+</div>
+
+<div class="panel-card">
+    <div class="table-wrap">
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th>Время (МСК)</th>
+                    <th>Кто</th>
+                    <th>Действие</th>
+                    <th>Объект</th>
+                    <th>Было</th>
+                    <th>Стало</th>
+                </tr>
+            </thead>
+            <tbody>
+            @if (_result is null)
+            {
+                <tr><td colspan="6" class="muted">Загрузка…</td></tr>
+            }
+            else if (_result.Items.Count == 0)
+            {
+                <tr><td colspan="6" class="muted">Записей нет.</td></tr>
+            }
+            else
+            {
+                @foreach (var row in _result.Items)
+                {
+                    <tr>
+                        <td>@ToMoscow(row.TimeUtc)</td>
+                        <td>@row.Actor</td>
+                        <td>@AuditActions.ToDisplayNameRu(row.Action)</td>
+                        <td>@(row.Target ?? "—")</td>
+                        <td class="cell-wrap">@(row.Before ?? "—")</td>
+                        <td class="cell-wrap">@(row.After ?? "—")</td>
+                    </tr>
+                }
+            }
+            </tbody>
+        </table>
+    </div>
+
+    @if (_result is not null && _result.TotalCount > 0)
+    {
+        <div class="pager">
+            <button type="button" class="btn btn-secondary btn-sm" disabled="@(_page <= 1)" @onclick="() => GoPageAsync(_page - 1)">Назад</button>
+            <span class="muted">Стр. @_page из @TotalPages · всего @_result.TotalCount</span>
+            <button type="button" class="btn btn-secondary btn-sm" disabled="@(_page >= TotalPages)" @onclick="() => GoPageAsync(_page + 1)">Вперёд</button>
+        </div>
+    }
+</div>
+
+@code {
+    private static readonly TimeZoneInfo Moscow =
+        TimeZoneInfo.FindSystemTimeZoneById(
+            OperatingSystem.IsWindows() ? "Russian Standard Time" : "Europe/Moscow");
+
+    private string? _actor;
+    private string? _action;
+    private DateTime? _fromLocal;
+    private DateTime? _toLocal;
+    private int _page = 1;
+    private const int PageSize = 50;
+    private AuditQueryResult? _result;
+
+    private int TotalPages =>
+        _result is null || _result.TotalCount == 0
+            ? 1
+            : (int)Math.Ceiling(_result.TotalCount / (double)PageSize);
+
+    protected override Task OnInitializedAsync() => SearchAsync();
+
+    private async Task GoPageAsync(int page)
+    {
+        _page = page;
+        await SearchAsync(resetPage: false);
+    }
+
+    private async Task SearchAsync(bool resetPage = true)
+    {
+        if (resetPage)
+        {
+            _page = 1;
+        }
+
+        DateTimeOffset? fromUtc = null;
+        DateTimeOffset? toUtc = null;
+        if (_fromLocal is not null)
+        {
+            fromUtc = TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(_fromLocal.Value, DateTimeKind.Unspecified), Moscow);
+        }
+
+        if (_toLocal is not null)
+        {
+            toUtc = TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(_toLocal.Value, DateTimeKind.Unspecified), Moscow);
+        }
+
+        _result = await Audit.QueryAsync(new AuditQuery
+        {
+            Actor = string.IsNullOrWhiteSpace(_actor) ? null : _actor,
+            Action = string.IsNullOrWhiteSpace(_action) ? null : _action,
+            FromUtc = fromUtc,
+            ToUtc = toUtc,
+            Page = _page,
+            PageSize = PageSize,
+        });
+    }
+
+    private static string ToMoscow(DateTimeOffset utc)
+    {
+        var local = TimeZoneInfo.ConvertTime(utc, Moscow);
+        return local.ToString("dd.MM.yyyy HH:mm:ss");
+    }
+}

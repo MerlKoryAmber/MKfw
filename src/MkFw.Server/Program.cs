@@ -1,13 +1,21 @@
 using System.Reflection;
+using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Components.Authorization;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Server.Kestrel.Https;
 using Microsoft.EntityFrameworkCore;
 using MkFw.Contracts;
+using MkFw.Server.Audit;
+using MkFw.Server.Auth;
 using MkFw.Server.Components;
 using MkFw.Server.Configuration;
 using MkFw.Server.Data;
+using MkFw.Server.Data.Entities;
 using MkFw.Server.Hosting;
 using MkFw.Server.Pki;
 using MkFw.Server.Settings;
+using MkFw.Server.Users;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -39,8 +47,28 @@ var dbPath = Path.GetFullPath(Path.Combine(mkfwOptions.DataDir, "mkfw.db"));
 builder.Services.AddDbContext<MkFwDbContext>(options =>
     options.UseSqlite($"Data Source={dbPath};Cache=Shared"));
 
+builder.Services.AddHttpContextAccessor();
+builder.Services.AddSingleton<IPasswordHasher<User>, PasswordHasher<User>>();
+builder.Services.AddScoped<IAuditService, AuditService>();
 builder.Services.AddScoped<ISettingsService, SettingsService>();
+builder.Services.AddScoped<IUserService, UserService>();
+builder.Services.AddHostedService<AuditRetentionWorker>();
 
+builder.Services
+    .AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
+    .AddCookie(CookieAuthConfiguration.Configure);
+
+builder.Services.AddAuthorization(options =>
+{
+    options.FallbackPolicy = new AuthorizationPolicyBuilder()
+        .RequireAuthenticatedUser()
+        .Build();
+});
+
+builder.Services.AddCascadingAuthenticationState();
+builder.Services.AddScoped<AuthenticationStateProvider, RevalidatingPanelAuthenticationStateProvider>();
+
+builder.Services.AddRazorPages();
 builder.Services.AddRazorComponents()
     .AddInteractiveServerComponents();
 
@@ -85,6 +113,9 @@ using (var scope = app.Services.CreateScope())
     var db = scope.ServiceProvider.GetRequiredService<MkFwDbContext>();
     db.Database.Migrate();
     db.Database.ExecuteSqlRaw("PRAGMA journal_mode=WAL;");
+
+    var users = scope.ServiceProvider.GetRequiredService<IUserService>();
+    await users.EnsureBuiltInAdminAsync();
 }
 
 if (!app.Environment.IsDevelopment() && !isTesting)
@@ -94,8 +125,12 @@ if (!app.Environment.IsDevelopment() && !isTesting)
 
 app.UseMiddleware<PortSeparationMiddleware>();
 app.UseStatusCodePagesWithReExecute("/not-found", createScopeForStatusCodePages: true);
+app.UseAuthentication();
+app.UseAuthorization();
+app.UseMiddleware<ForcePasswordChangeMiddleware>();
 app.UseAntiforgery();
-app.MapStaticAssets();
+// Статика (css/js) — без входа: иначе FallbackPolicy отправляет её на /login и страница входа остаётся без стилей.
+app.MapStaticAssets().AllowAnonymous();
 
 var productVersion = Assembly.GetExecutingAssembly()
     .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?
@@ -109,10 +144,13 @@ app.MapGet("/health", () => Results.Json(new HealthResponse
     Status = "ok",
     Version = productVersion,
     Component = "server",
-}));
+})).AllowAnonymous();
+
+app.MapRazorPages();
 
 app.MapRazorComponents<App>()
-    .AddInteractiveServerRenderMode();
+    .AddInteractiveServerRenderMode()
+    .AllowAnonymous(); // авторизация — AuthorizeRouteView / [Authorize] на страницах
 
 app.Run();
 
