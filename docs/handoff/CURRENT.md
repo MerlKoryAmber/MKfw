@@ -82,7 +82,6 @@
 
 | Агент | Задача | Ветка | Файлы |
 |-------|--------|-------|-------|
-| Cursor | Этап 2 — чтение (ТЗ `docs/cursor/TASK-cursor-stage2-monitor.md`) | `feature/stage2-monitor` | src/, tests/, docs/PANEL_GUIDE.md |
-| Claude | Ревью 2, выкладка, проверка на хостах | `feature/stage2-monitor` | не автор |
+| — | Этап 2 принят | — | — |
 
 **Старт следующего агента:** `tools\rehydrate.ps1` → этот файл → `docs/agent_reports/stage1b/REPORT.md` (раздел пакетов) → ревью/коммит (не автор кода). Стенд не трогать, пока не принято.
