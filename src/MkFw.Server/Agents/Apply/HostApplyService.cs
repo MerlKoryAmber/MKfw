@@ -176,6 +176,14 @@ public sealed class HostApplyService(
             return;
         }
 
+        // Enforce — блок при GPO на Windows
+        var gpo = await GetWindowsGpoBlockAsync(hostId, ct).ConfigureAwait(false);
+        if (gpo.Blocked)
+        {
+            throw new InvalidOperationException(gpo.ReasonRu
+                ?? "Локальные правила файрвола запрещены групповой политикой домена");
+        }
+
         // Enforce — набор ставится снова (compile → Pending)
         await db.SaveChangesAsync(ct).ConfigureAwait(false);
         await audit.WriteAsync(
@@ -213,12 +221,7 @@ public sealed class HostApplyService(
             .ConfigureAwait(false);
     }
 
-    public async Task<(
-        CompileResult Result,
-        IReadOnlyList<string> OwnSubnets,
-        IReadOnlyList<ContainerPortPreview> ContainerPorts,
-        string? NftText,
-        IReadOnlyList<string> FirewalldWarnings)> PreviewAsync(
+    public async Task<ApplyPreview> PreviewAsync(
         Guid hostId,
         CancellationToken ct = default)
     {
@@ -232,9 +235,14 @@ public sealed class HostApplyService(
         var input = await BuildCompileInputAsync(host, rules, own, ct).ConfigureAwait(false);
         var compiled = DesiredStateCompiler.Compile(input);
         var maps = await GetContainerPortsAsync(hostId, ct).ConfigureAwait(false);
-        var previewPorts = BuildContainerPortPreview(compiled, maps, host.InboundDefault);
+        var previewPorts = host.OsFamily == OsFamily.Windows
+            ? Array.Empty<ContainerPortPreview>()
+            : BuildContainerPortPreview(compiled, maps, host.InboundDefault);
         string? nftText = null;
-        if (compiled.Ok)
+        IReadOnlyList<WindowsFirewallRuleSpec> winRules = [];
+        IReadOnlyList<WindowsProfilePreview> profilesNow = [];
+        IReadOnlyList<WindowsProfilePreview> profilesAfter = [];
+        if (compiled.Ok && host.OsFamily == OsFamily.Linux)
         {
             var containerMaps = maps.Select(m => new ContainerPortMap
             {
@@ -245,9 +253,142 @@ public sealed class HostApplyService(
             }).ToList();
             nftText = NftRulesetBuilder.Build(compiled.Rules, containerMaps);
         }
+        else if (compiled.Ok && host.OsFamily == OsFamily.Windows)
+        {
+            var (now, after, anyBlock) = await ReadWindowsProfilesAsync(hostId, ct).ConfigureAwait(false);
+            profilesNow = now;
+            profilesAfter = after;
+            winRules = WindowsRuleSetBuilder.Build(compiled.Rules, new WindowsBuildContext
+            {
+                AnyProfileDefaultInboundBlock = anyBlock,
+            });
+        }
 
-        var warnings = await BuildFirewalldAllowWarningsAsync(hostId, compiled, ct).ConfigureAwait(false);
-        return (compiled, own, previewPorts, nftText, warnings);
+        var warnings = host.OsFamily == OsFamily.Linux
+            ? await BuildFirewalldAllowWarningsAsync(hostId, compiled, ct).ConfigureAwait(false)
+            : Array.Empty<string>();
+        var gpo = await GetWindowsGpoBlockAsync(hostId, ct).ConfigureAwait(false);
+        return new ApplyPreview(
+            compiled, own, previewPorts, nftText, warnings, winRules, profilesNow, profilesAfter, gpo);
+    }
+
+    public async Task<WindowsGpoBlockInfo> GetWindowsGpoBlockAsync(
+        Guid hostId,
+        CancellationToken ct = default)
+    {
+        var host = await db.Hosts.AsNoTracking().FirstOrDefaultAsync(h => h.Id == hostId, ct)
+            .ConfigureAwait(false);
+        if (host is null || host.OsFamily != OsFamily.Windows)
+        {
+            return WindowsGpoBlockInfo.None;
+        }
+
+        var state = await db.HostStates.AsNoTracking()
+            .FirstOrDefaultAsync(s => s.HostId == hostId, ct)
+            .ConfigureAwait(false);
+        if (state is null || string.IsNullOrWhiteSpace(state.RulesJson))
+        {
+            return WindowsGpoBlockInfo.None;
+        }
+
+        try
+        {
+            var payload = JsonSerializer.Deserialize<FirewallPayload>(state.RulesJson, JsonOptions);
+            if (payload is null || string.IsNullOrWhiteSpace(payload.DetailJson))
+            {
+                return WindowsGpoBlockInfo.None;
+            }
+
+            using var doc = JsonDocument.Parse(payload.DetailJson);
+            var root = doc.RootElement;
+            var blocked = root.TryGetProperty("gpoBlocksLocalRules", out var b)
+                          && b.ValueKind == JsonValueKind.True;
+            if (!blocked
+                && root.TryGetProperty("localPolicyModifyState", out var st)
+                && st.TryGetInt32(out var stateCode)
+                && stateCode != 0)
+            {
+                blocked = true;
+            }
+
+            if (!blocked)
+            {
+                return WindowsGpoBlockInfo.None;
+            }
+
+            var reason = root.TryGetProperty("gpoBlockReasonRu", out var r)
+                ? r.GetString()
+                : null;
+            return new WindowsGpoBlockInfo(
+                true,
+                string.IsNullOrWhiteSpace(reason)
+                    ? "Локальные правила файрвола запрещены групповой политикой домена"
+                    : reason!);
+        }
+        catch
+        {
+            return WindowsGpoBlockInfo.None;
+        }
+    }
+
+    private async Task<(
+        IReadOnlyList<WindowsProfilePreview> Now,
+        IReadOnlyList<WindowsProfilePreview> After,
+        bool AnyInboundBlock)> ReadWindowsProfilesAsync(Guid hostId, CancellationToken ct)
+    {
+        var state = await db.HostStates.AsNoTracking()
+            .FirstOrDefaultAsync(s => s.HostId == hostId, ct)
+            .ConfigureAwait(false);
+        if (state is null || string.IsNullOrWhiteSpace(state.RulesJson))
+        {
+            return ([], [], false);
+        }
+
+        try
+        {
+            var payload = JsonSerializer.Deserialize<FirewallPayload>(state.RulesJson, JsonOptions);
+            if (payload is null || string.IsNullOrWhiteSpace(payload.DetailJson))
+            {
+                return ([], [], false);
+            }
+
+            using var doc = JsonDocument.Parse(payload.DetailJson);
+            if (!doc.RootElement.TryGetProperty("profiles", out var profiles)
+                || profiles.ValueKind != JsonValueKind.Object)
+            {
+                return ([], [], false);
+            }
+
+            var now = new List<WindowsProfilePreview>();
+            var after = new List<WindowsProfilePreview>();
+            var anyBlock = false;
+            foreach (var p in profiles.EnumerateObject())
+            {
+                var enabled = p.Value.TryGetProperty("enabled", out var en) && en.GetBoolean();
+                var inbound = p.Value.TryGetProperty("defaultInbound", out var di)
+                    ? di.GetString() ?? "Allow"
+                    : "Allow";
+                var outbound = p.Value.TryGetProperty("defaultOutbound", out var dout)
+                    ? dout.GetString() ?? "Allow"
+                    : "Allow";
+                now.Add(new WindowsProfilePreview(p.Name, enabled, inbound, outbound));
+                if (string.Equals(inbound, "Block", StringComparison.OrdinalIgnoreCase) && enabled)
+                {
+                    anyBlock = true;
+                    after.Add(new WindowsProfilePreview(p.Name, true, inbound, outbound));
+                }
+                else
+                {
+                    after.Add(new WindowsProfilePreview(p.Name, true, "Allow", "Allow"));
+                }
+            }
+
+            return (now, after, anyBlock);
+        }
+        catch
+        {
+            return ([], [], false);
+        }
     }
 
     /// <summary>
@@ -401,6 +542,13 @@ public sealed class HostApplyService(
         if (host.Mode != HostMode.Enforce)
         {
             throw new InvalidOperationException("Сначала включите режим «Применять».");
+        }
+
+        var gpo = await GetWindowsGpoBlockAsync(hostId, ct).ConfigureAwait(false);
+        if (gpo.Blocked)
+        {
+            throw new InvalidOperationException(gpo.ReasonRu
+                ?? "Локальные правила файрвола запрещены групповой политикой домена");
         }
 
         await RequestApplyCoreAsync(host, actorLogin, ct).ConfigureAwait(false);
@@ -668,8 +816,10 @@ public sealed class HostApplyService(
         var mgmtRaw = await settings.GetStringAsync(SettingRegistry.ApplyManagementAddressesKey, ct)
             .ConfigureAwait(false);
         CidrList.TryParse(mgmtRaw, out var mgmtAddrs, out _);
-        var portsRaw = await settings.GetStringAsync(SettingRegistry.ApplyManagementPortsKey, ct)
-            .ConfigureAwait(false);
+        var portsKey = host.OsFamily == OsFamily.Windows
+            ? SettingRegistry.ApplyManagementPortsWindowsKey
+            : SettingRegistry.ApplyManagementPortsKey;
+        var portsRaw = await settings.GetStringAsync(portsKey, ct).ConfigureAwait(false);
         PortList.TryParse(portsRaw, out var ports, out _);
 
         return new CompileInput
@@ -841,3 +991,25 @@ public sealed class HostApplyService(
 }
 
 public sealed record ContainerPortPreview(string Mapping, string Protocol, string EffectRu);
+
+public sealed record WindowsProfilePreview(
+    string Name,
+    bool Enabled,
+    string DefaultInbound,
+    string DefaultOutbound);
+
+public sealed record WindowsGpoBlockInfo(bool Blocked, string? ReasonRu)
+{
+    public static WindowsGpoBlockInfo None { get; } = new(false, null);
+}
+
+public sealed record ApplyPreview(
+    CompileResult Result,
+    IReadOnlyList<string> OwnSubnets,
+    IReadOnlyList<ContainerPortPreview> ContainerPorts,
+    string? NftText,
+    IReadOnlyList<string> FirewalldWarnings,
+    IReadOnlyList<WindowsFirewallRuleSpec> WindowsRules,
+    IReadOnlyList<WindowsProfilePreview> ProfilesNow,
+    IReadOnlyList<WindowsProfilePreview> ProfilesAfter,
+    WindowsGpoBlockInfo GpoBlock);

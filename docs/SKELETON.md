@@ -1,6 +1,6 @@
 # SKELETON — структурная карта MK FW
 
-Актуально: 13.12.2026 МСК · стадия: **этап 3 раунд 5 — nft `inet mkfw`** (влит в main 13.12, версия 0.5.5).
+Актуально: 13.12.2026 МСК · стадия: **этап 4 — применение на Windows** (влит в main, 0.6.0); этап 3 (Linux, nft) — в main.
 Читать перед задачей, обновлять перед push (§6, `push-docs.mdc`). Код прав — скелет чинить.
 
 ## Файлы и роли
@@ -29,7 +29,7 @@
 | `src/MkFw.Server/Pages/Account` | Razor Pages: `/login`, `/account/logout` |
 | `src/MkFw.Agent` | Worker + `configure` + чтение + netstats + **применение nft `inet mkfw`** |
 | `src/MkFw.Agent/Monitoring` | Сборщики, агрегатор, буфер, ProcessRunner, белый список команд |
-| `src/MkFw.Agent/Apply` | `ServerAccessGuard`, **`NftApplier`**, `AppliedRulesStore`, `LegacyFirewalldCleanup`, интерфейсы хоста |
+| `src/MkFw.Agent/Apply` | `IHostApplier`: Linux — **`NftApplier`** (`inet mkfw`); Windows — **`WindowsFirewallApplier`** + `ComWindowsFirewall` (`INetFwPolicy2`, группа `MKFW`); `ServerAccessGuard`, `AppliedRulesStore`, `LegacyFirewalldCleanup`, интерфейсы хоста |
 | `installer/windows/Package.wxs` | MSI (WiX v5) |
 | `installer/linux/nfpm.yaml` | RPM/DEB (nFPM) |
 | `installer/linux/scripts/*.sh` | postinstall / preremove |
@@ -66,6 +66,8 @@
 `PollResponse` += `desiredVersion`, **`clearRules`**. `AgentStateRequest` += `interfaces`, **`containerPorts`**.
 
 **Применение Linux (этап 3, ADR-0005):** таблица **`inet mkfw`** (`nft -f`, атомарно); цепочки `input` (filter−10) и `prerouting` (dstnat−10, порты контейнеров до DNAT). **Только входящие.** Commit-confirmed: apply → confirm → store; откат = прежний скрипт или `delete table`. **`--reload` запрещён.** Наследие rich/`mkfw-forward` — одноразовая уборка без reload. Enforce требует `nft`, не firewalld. Старт агента восстанавливает подтверждённую таблицу. Метка MK FW — по комментарию `mkfw:…`. MonitorOnly → `delete table inet mkfw`. Чтение firewalld: D-Bus (`backend` необязателен), запасной путь — 2× `firewall-cmd --list-all-*`.
+
+**Применение Windows (этап 4):** `WindowsRuleSetBuilder` (Contracts; арифметика — `RangeMath`/`IpRangeSet`/`PortSet`) переводит набор в **запреты «кроме»** (порядка правил в Windows нет, запрет сильнее разрешения): порты-дополнения по протоколу, адреса минус сервер управления. Правила — группа `MKFW`, все профили. Выключенный профиль включается «прозрачно» (вход/выход — разрешить), включённый не трогается; исходные профили — в хранилище, «Только наблюдение»/откат их возвращают. GPO запрещает локальные правила → «Применять» отклоняется с причиной. Порты управления Windows — `apply.management_ports_windows` (22, 3389, 5985, 5986).
 
 ## Модель данных
 

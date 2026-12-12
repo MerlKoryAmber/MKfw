@@ -1,5 +1,6 @@
 @using System.Globalization
 @using MkFw.Contracts.Agent
+@using MkFw.Contracts.Apply
 @using MkFw.Server.Data.Entities
 
 @if (_state is null && _rules.Count == 0 && string.IsNullOrWhiteSpace(_rawRules))
@@ -20,12 +21,12 @@ else
             <input id="rules-filter" class="input" @bind="_rulesFilter" @bind:event="oninput" />
             <p class="field-hint">Подстрока по имени, портам, приложению, зоне.</p>
         </div>
-        @if (_rules.Count(IsAppOrContainerRule) > 0 || _showAllRules)
+        @if (_rules.Count(FirewallRuleFilters.IsAppOrContainerRule) > 0 || _showAllRules)
         {
             <div class="field-check" style="margin-bottom:12px;">
                 <label>
                     <input type="checkbox" @bind="_showAllRules" />
-                    показать все (@(_rules.Count(IsAppOrContainerRule)) скрыто: приложения и контейнерные зоны)
+                    показать все (@(_rules.Count(FirewallRuleFilters.IsAppOrContainerRule)) скрыто: приложения и контейнерные зоны)
                 </label>
             </div>
         }
@@ -56,7 +57,7 @@ else
                     @foreach (var r in FilteredRules())
                     {
                         <tr>
-                            <td>@(r.Name ?? "—")</td>
+                            <td>@RuleDisplayName(r)</td>
                             <td>@DirRu(r.Direction)</td>
                             <td>@ActRu(r.Action)</td>
                             <td>@(r.Protocol ?? "—")</td>
@@ -106,7 +107,7 @@ else
         IEnumerable<FirewallRuleDto> q = _rules;
         if (!_showAllRules)
         {
-            q = q.Where(r => !IsAppOrContainerRule(r));
+            q = q.Where(r => !FirewallRuleFilters.IsAppOrContainerRule(r));
         }
 
         if (string.IsNullOrWhiteSpace(_rulesFilter))
@@ -116,17 +117,26 @@ else
 
         var f = _rulesFilter.Trim();
         return q.Where(r =>
-            Contains(r.Name, f) || Contains(r.LocalPorts, f) || Contains(r.RemotePorts, f)
-            || Contains(r.Application, f) || Contains(r.Service, f) || Contains(r.ProfileOrZone, f)
-            || Contains(r.Extra, f));
+            Contains(r.Name, f) || Contains(RuleDisplayName(r), f)
+            || Contains(r.LocalPorts, f) || Contains(r.RemotePorts, f)
+            || Contains(r.Application, f) || Contains(r.Service, f) || Contains(r.Package, f)
+            || Contains(r.ProfileOrZone, f) || Contains(r.Extra, f));
     }
 
     private static bool IsMkFw(FirewallRuleDto r) =>
         string.Equals(r.Source, "MkFw", StringComparison.OrdinalIgnoreCase);
 
-    private static bool IsAppOrContainerRule(FirewallRuleDto r) =>
-        !string.IsNullOrWhiteSpace(r.Application)
-        || MkFw.Contracts.Apply.FirewallRuleFilters.IsContainerZoneOrPolicy(r);
+    private static string RuleDisplayName(FirewallRuleDto r)
+    {
+        if (!FirewallRuleFilters.IsAppPackageRule(r))
+        {
+            return r.Name ?? "—";
+        }
+
+        var readable = FirewallRuleFilters.FormatPackageDisplayName(
+            !string.IsNullOrWhiteSpace(r.Package) ? r.Package : r.Name);
+        return string.IsNullOrWhiteSpace(readable) ? (r.Name ?? "—") : readable;
+    }
 
     private static bool Contains(string? value, string needle) =>
         value is not null && value.Contains(needle, StringComparison.OrdinalIgnoreCase);

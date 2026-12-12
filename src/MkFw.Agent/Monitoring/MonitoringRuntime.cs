@@ -600,7 +600,8 @@ public sealed class MonitoringRuntime : IDisposable
         {
             var already = string.Equals(r.Source, "MkFw", StringComparison.OrdinalIgnoreCase);
             var byComment = MkFw.Contracts.Apply.NftRulesetBuilder.IsMkFwComment(r.Extra)
-                            || string.Equals(r.ProfileOrZone, "mkfw", StringComparison.OrdinalIgnoreCase);
+                            || string.Equals(r.ProfileOrZone, "mkfw", StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(r.Group, "MKFW", StringComparison.Ordinal);
             var byLegacy = !string.IsNullOrWhiteSpace(r.Extra) && ownRich.Contains(r.Extra);
             if (already || byComment || byLegacy)
             {
@@ -618,6 +619,7 @@ public sealed class MonitoringRuntime : IDisposable
                     RemoteAddresses = r.RemoteAddresses,
                     Application = r.Application,
                     Service = r.Service,
+                    Package = r.Package,
                     ProfileOrZone = r.ProfileOrZone,
                     Source = "MkFw",
                     Extra = r.Extra,

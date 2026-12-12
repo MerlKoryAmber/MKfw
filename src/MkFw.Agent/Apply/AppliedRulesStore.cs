@@ -24,6 +24,12 @@ public sealed class AppliedRulesStore(string dataDir)
         /// <summary>Подтверждённый текст nft (ADR-0005).</summary>
         public string? NftRuleset { get; set; }
 
+        /// <summary>JSON правил Windows (группа MKFW).</summary>
+        public string? WindowsRulesJson { get; set; }
+
+        /// <summary>Состояние профилей до «прозрачного» включения (для отката).</summary>
+        public List<WindowsProfileState> WindowsProfiles { get; set; } = [];
+
         /// <summary>Устарело (rich rules r1–4) — для одноразовой уборки.</summary>
         public List<string> ZoneRichRules { get; set; } = [];
 
@@ -124,6 +130,7 @@ public sealed class AppliedRulesStore(string dataDir)
         snap.ZoneRichRules ??= [];
         snap.ForwardRichRules ??= [];
         snap.PolicyRichRules ??= [];
+        snap.WindowsProfiles ??= [];
     }
 
     /// <summary>Есть наследие rich rules / mkfw-forward.</summary>
@@ -251,6 +258,24 @@ public sealed class AppliedRulesStore(string dataDir)
             Version = version,
             Hash = hash,
             NftRuleset = nftRuleset,
+            ZoneRichRules = [],
+            ForwardRichRules = [],
+            PolicyRichRules = [],
+            ForwardPolicyPresent = false,
+            WindowsProfiles = [],
+        };
+
+    public static Snapshot FromWindows(
+        long version,
+        string hash,
+        string windowsRulesJson,
+        IReadOnlyList<WindowsProfileState> profiles) =>
+        new()
+        {
+            Version = version,
+            Hash = hash,
+            WindowsRulesJson = windowsRulesJson,
+            WindowsProfiles = profiles.ToList(),
             ZoneRichRules = [],
             ForwardRichRules = [],
             PolicyRichRules = [],

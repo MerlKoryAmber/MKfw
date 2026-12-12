@@ -105,7 +105,7 @@ public static class NftJsonParser
 
     private static string? GuessPorts(string expr)
     {
-        // "dport": 22 или "dport": { "min": … }
+        // "dport": 22 | "dport": { "set": [22, 9090] } | "dport": { "min": a, "max": b }
         const string marker = "\"dport\"";
         var idx = expr.IndexOf(marker, StringComparison.Ordinal);
         if (idx < 0) return null;
@@ -115,12 +115,79 @@ public static class NftJsonParser
         var rest = slice[(colon + 1)..].TrimStart();
         if (rest.StartsWith("{", StringComparison.Ordinal))
         {
-            return Truncate(rest, 80);
+            return FormatDportObject(rest);
         }
 
         var end = rest.IndexOfAny([',', '}', ']']);
         var token = end < 0 ? rest : rest[..end];
         return token.Trim().Trim('"');
+    }
+
+    /// <summary>Разбор объекта dport → «22,9090» или «8000-8100», без сырого JSON.</summary>
+    public static string? FormatDportObject(string rest)
+    {
+        try
+        {
+            var end = FindMatchingBrace(rest);
+            if (end < 0)
+            {
+                return Truncate(rest, 80);
+            }
+
+            using var doc = JsonDocument.Parse(rest[..(end + 1)]);
+            var root = doc.RootElement;
+            if (root.TryGetProperty("set", out var set) && set.ValueKind == JsonValueKind.Array)
+            {
+                var ports = new List<string>();
+                foreach (var el in set.EnumerateArray())
+                {
+                    if (el.ValueKind == JsonValueKind.Number)
+                    {
+                        ports.Add(el.GetRawText());
+                    }
+                    else if (el.ValueKind == JsonValueKind.Object
+                             && el.TryGetProperty("min", out var mn)
+                             && el.TryGetProperty("max", out var mx))
+                    {
+                        ports.Add($"{mn.GetRawText()}-{mx.GetRawText()}");
+                    }
+                }
+
+                return ports.Count == 0 ? null : string.Join(',', ports);
+            }
+
+            if (root.TryGetProperty("min", out var min) && root.TryGetProperty("max", out var max))
+            {
+                return $"{min.GetRawText()}-{max.GetRawText()}";
+            }
+        }
+        catch (JsonException)
+        {
+            // fall through
+        }
+
+        return Truncate(rest, 80);
+    }
+
+    private static int FindMatchingBrace(string s)
+    {
+        if (s.Length == 0 || s[0] != '{')
+        {
+            return -1;
+        }
+
+        var depth = 0;
+        for (var i = 0; i < s.Length; i++)
+        {
+            if (s[i] == '{') depth++;
+            else if (s[i] == '}')
+            {
+                depth--;
+                if (depth == 0) return i;
+            }
+        }
+
+        return -1;
     }
 
     private static string? GuessComment(JsonElement rule, string expr)
