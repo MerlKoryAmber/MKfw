@@ -1,0 +1,13 @@
+bin/
+obj/
+dist/
+publish/
+*.user
+.vs/
+.env
+*.db
+*.db-wal
+*.db-shm
+*.pfx
+*.key
+graphify-out/
