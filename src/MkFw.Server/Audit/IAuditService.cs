@@ -1,0 +1,43 @@
+namespace MkFw.Server.Audit;
+
+public interface IAuditService
+{
+    Task WriteAsync(
+        string actor,
+        string action,
+        string? target = null,
+        string? before = null,
+        string? after = null,
+        string? sourceIp = null,
+        CancellationToken cancellationToken = default);
+
+    Task<AuditQueryResult> QueryAsync(AuditQuery query, CancellationToken cancellationToken = default);
+
+    Task<int> PurgeExpiredAsync(CancellationToken cancellationToken = default);
+}
+
+public sealed class AuditQuery
+{
+    public string? Actor { get; init; }
+
+    public string? Action { get; init; }
+
+    public DateTimeOffset? FromUtc { get; init; }
+
+    public DateTimeOffset? ToUtc { get; init; }
+
+    public int Page { get; init; } = 1;
+
+    public int PageSize { get; init; } = 50;
+}
+
+public sealed class AuditQueryResult
+{
+    public required IReadOnlyList<Data.Entities.AuditEntry> Items { get; init; }
+
+    public int TotalCount { get; init; }
+
+    public int Page { get; init; }
+
+    public int PageSize { get; init; }
+}

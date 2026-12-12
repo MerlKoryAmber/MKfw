@@ -1,7 +1,15 @@
 ﻿@inherits LayoutComponentBase
+@using Microsoft.AspNetCore.Components.Authorization
 @using Microsoft.AspNetCore.Components.Routing
+@using MkFw.Server.Auth
+@using MkFw.Server.Data.Entities
 @inject NavigationManager Navigation
+@inject Microsoft.Extensions.Options.IOptions<MkFw.Server.Configuration.MkFwOptions> MkFwOpts
 
+@if (MkFwOpts.Value.DevPasswordlessLogin)
+{
+    <div class="dev-banner dev-banner-top">Режим разработки: вход без пароля — выключить перед любым не-лабным использованием</div>
+}
 <div class="app-shell">
     <aside class="sidebar">
         <div class="sidebar-brand">
@@ -15,6 +23,10 @@
             <NavLink class="nav-item" href="/hosts">Хосты</NavLink>
             <NavLink class="nav-item" href="/policies">Политики</NavLink>
             <NavLink class="nav-item" href="/network-stats">Статистика сети</NavLink>
+            <NavLink class="nav-item" href="/audit">Журнал</NavLink>
+            <AuthorizeView Roles="@nameof(UserRole.Admin)">
+                <NavLink class="nav-item" href="/users">Пользователи</NavLink>
+            </AuthorizeView>
             <NavLink class="nav-item" href="/settings">Настройки</NavLink>
         </nav>
     </aside>
@@ -22,6 +34,19 @@
     <div class="main-area">
         <header class="topbar">
             <h1 class="page-title">@Title</h1>
+            <AuthorizeView>
+                <Authorized>
+                    <div class="topbar-user">
+                        <span class="topbar-user-name" title="@DisplayName(context.User)">@context.User.Identity?.Name</span>
+                        <span class="topbar-user-role">@RoleLabel(context.User)</span>
+                        <a class="topbar-link" href="/change-password">Сменить пароль</a>
+                        <form method="post" action="/account/logout" class="inline-form">
+                            <AntiforgeryToken />
+                            <button type="submit" class="btn btn-secondary btn-sm">Выйти</button>
+                        </form>
+                    </div>
+                </Authorized>
+            </AuthorizeView>
         </header>
         <main class="content">
             @Body
@@ -47,10 +72,27 @@
             "hosts" => "Хосты",
             "policies" => "Политики",
             "network-stats" => "Статистика сети",
+            "audit" => "Журнал",
+            "users" => "Пользователи",
             "settings" => "Настройки",
+            "change-password" => "Смена пароля",
+            "access-denied" => "Доступ запрещён",
             "Error" => "Ошибка",
             "not-found" => "Не найдено",
             _ => "MK FW",
         };
     }
+
+    private static string DisplayName(System.Security.Claims.ClaimsPrincipal user) =>
+        user.FindFirst(AuthConstants.DisplayNameClaimType)?.Value
+        ?? user.Identity?.Name
+        ?? "—";
+
+    private static string RoleLabel(System.Security.Claims.ClaimsPrincipal user) =>
+        PanelClaims.GetRole(user) switch
+        {
+            UserRole.Admin => "Администратор",
+            UserRole.ReadOnly => "Только чтение",
+            _ => "—",
+        };
 }

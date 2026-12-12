@@ -1,8 +1,223 @@
 @page "/settings"
+@attribute [Authorize]
+@using MkFw.Server.Auth
+@using MkFw.Server.Data.Entities
+@using MkFw.Server.Settings
+@using MkFw.Server.Users
+@inject ISettingsService SettingsSvc
+@inject AuthenticationStateProvider AuthState
+@rendermode InteractiveServer
 
 <PageTitle>Настройки — MK FW</PageTitle>
 
-<div class="panel-card">
-    <p class="stub-note">Появится на этапе 1</p>
-    <p class="field-hint">Реестр настроек уже есть на сервере; форма редактирования — на следующем этапе.</p>
+@* Вкладки по группам реестра: новая группа в реестре — новая вкладка автоматически. *@
+<div class="tabs" role="tablist">
+    @foreach (var g in SettingRegistry.Groups)
+    {
+        var tabKey = g.First().GroupKey;
+        <button type="button" role="tab"
+                class="tab @(tabKey == ActiveGroup ? "active" : "")"
+                aria-selected="@(tabKey == ActiveGroup ? "true" : "false")"
+                @onclick="() => SelectTab(tabKey)">@g.First().GroupNameRu</button>
+    }
 </div>
+
+@foreach (var group in SettingRegistry.Groups.Where(g => g.First().GroupKey == ActiveGroup))
+{
+    var sample = group.First();
+    var groupKey = sample.GroupKey;
+    <div class="panel-card settings-section">
+        <h2>@sample.GroupNameRu</h2>
+        @foreach (var def in group.OrderBy(x => x.Order))
+        {
+            var key = def.Key;
+            _values.TryGetValue(key, out var raw);
+            raw ??= def.DefaultValue;
+            _errors.TryGetValue(key, out var fieldError);
+
+            <div class="field">
+                @if (def.ValueType == SettingValueType.Boolean)
+                {
+                    <div class="field-check">
+                        <label>
+                            <input type="checkbox"
+                                   checked="@(bool.TryParse(raw, out var b) && b)"
+                                   disabled="@(!_canEdit)"
+                                   @onchange="e => OnBoolChanged(key, e)" />
+                            @def.DisplayNameRu
+                        </label>
+                    </div>
+                }
+                else
+                {
+                    <label for="@key">@def.DisplayNameRu@(string.IsNullOrEmpty(def.UnitRu) ? "" : $", {def.UnitRu}")</label>
+                    <input id="@key"
+                           class="input"
+                           value="@raw"
+                           disabled="@(!_canEdit)"
+                           @onchange="e => OnTextChanged(key, e)" />
+                }
+                <p class="field-hint">
+                    @def.DescriptionRu
+                    По умолчанию: @FormatDefault(def).
+                </p>
+                @if (!string.IsNullOrEmpty(fieldError))
+                {
+                    <p class="form-error">@fieldError</p>
+                }
+                @if (_canEdit)
+                {
+                    <button type="button" class="btn btn-link btn-sm" @onclick="() => ResetAsync(def)">Сбросить к умолчанию</button>
+                }
+            </div>
+        }
+        @if (!string.IsNullOrEmpty(_pageError))
+        {
+            <p class="form-error">@_pageError</p>
+        }
+        @if (!string.IsNullOrEmpty(_pageOk))
+        {
+            <p class="form-ok">@_pageOk</p>
+        }
+        @if (_canEdit)
+        {
+            <div class="form-actions">
+                <button type="button" class="btn btn-primary" @onclick="() => SaveGroupAsync(groupKey)">Сохранить</button>
+            </div>
+        }
+    </div>
+}
+
+@code {
+    private readonly Dictionary<string, string> _values = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string?> _errors = new(StringComparer.Ordinal);
+    private bool _canEdit;
+    private string _actorLogin = string.Empty;
+    private UserRole _actorRole = UserRole.ReadOnly;
+    private string? _pageError;
+    private string? _pageOk;
+    private string? _activeGroup;
+
+    [SupplyParameterFromQuery(Name = "tab")]
+    public string? TabFromQuery { get; set; }
+
+    [Inject] private NavigationManager Nav { get; set; } = default!;
+
+    private string ActiveGroup =>
+        _activeGroup
+        ?? (SettingRegistry.Groups.Any(g => g.First().GroupKey == TabFromQuery) ? TabFromQuery! : SettingRegistry.Groups.First().First().GroupKey);
+
+    private void SelectTab(string groupKey)
+    {
+        _activeGroup = groupKey;
+        _pageError = _pageOk = null;
+        // вкладка в адресе — можно дать ссылку и обновить страницу без потери вкладки
+        Nav.NavigateTo(Nav.GetUriWithQueryParameter("tab", groupKey), replace: true);
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        var state = await AuthState.GetAuthenticationStateAsync();
+        _actorLogin = state.User.Identity?.Name ?? string.Empty;
+        _actorRole = PanelClaims.GetRole(state.User) ?? UserRole.ReadOnly;
+        _canEdit = _actorRole == UserRole.Admin;
+
+        foreach (var def in SettingRegistry.All)
+        {
+            _values[def.Key] = await SettingsSvc.GetStringAsync(def.Key);
+        }
+    }
+
+    private void OnTextChanged(string key, ChangeEventArgs e)
+    {
+        _values[key] = e.Value?.ToString() ?? string.Empty;
+        _errors[key] = null;
+    }
+
+    private void OnBoolChanged(string key, ChangeEventArgs e)
+    {
+        var on = e.Value is bool b && b || string.Equals(e.Value?.ToString(), "true", StringComparison.OrdinalIgnoreCase);
+        _values[key] = on ? "true" : "false";
+        _errors[key] = null;
+    }
+
+    private async Task SaveGroupAsync(string groupKey)
+    {
+        if (!_canEdit)
+        {
+            return;
+        }
+
+        _pageError = _pageOk = null;
+        var defs = SettingRegistry.All.Where(x => x.GroupKey == groupKey).ToList();
+        var hasError = false;
+
+        foreach (var def in defs)
+        {
+            _errors[def.Key] = null;
+            var value = _values.GetValueOrDefault(def.Key) ?? def.DefaultValue;
+            try
+            {
+                SettingsService.Validate(def, value);
+            }
+            catch (ArgumentOutOfRangeException ex)
+            {
+                _errors[def.Key] = ex.Message;
+                hasError = true;
+            }
+        }
+
+        if (hasError)
+        {
+            _pageError = "Исправьте ошибки в полях группы.";
+            return;
+        }
+
+        try
+        {
+            foreach (var def in defs)
+            {
+                var value = _values.GetValueOrDefault(def.Key) ?? def.DefaultValue;
+                await SettingsSvc.SetAsync(def.Key, value, _actorLogin, _actorRole);
+                _values[def.Key] = await SettingsSvc.GetStringAsync(def.Key);
+            }
+
+            _pageOk = $"Группа «{defs[0].GroupNameRu}» сохранена.";
+        }
+        catch (PanelAccessException ex)
+        {
+            _pageError = ex.Message;
+        }
+    }
+
+    private async Task ResetAsync(SettingDefinition def)
+    {
+        if (!_canEdit)
+        {
+            return;
+        }
+
+        _pageError = _pageOk = null;
+        try
+        {
+            await SettingsSvc.ResetToDefaultAsync(def.Key, _actorLogin, _actorRole);
+            _values[def.Key] = def.DefaultValue;
+            _errors[def.Key] = null;
+            _pageOk = $"Сброшено к умолчанию: {def.DisplayNameRu}.";
+        }
+        catch (PanelAccessException ex)
+        {
+            _pageError = ex.Message;
+        }
+    }
+
+    private static string FormatDefault(SettingDefinition def)
+    {
+        if (def.ValueType == SettingValueType.Boolean)
+        {
+            return bool.TryParse(def.DefaultValue, out var b) && b ? "вкл" : "выкл";
+        }
+
+        return string.IsNullOrEmpty(def.UnitRu) ? def.DefaultValue : $"{def.DefaultValue} {def.UnitRu}";
+    }
+}

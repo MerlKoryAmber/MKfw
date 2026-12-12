@@ -1,5 +1,7 @@
 ﻿@page "/"
+@attribute [Authorize]
 @using System.Reflection
+
 @using Microsoft.Extensions.Options
 @using MkFw.Server.Configuration
 @inject IOptions<MkFwOptions> Options

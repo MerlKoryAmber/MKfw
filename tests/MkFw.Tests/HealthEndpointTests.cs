@@ -21,6 +21,12 @@ public sealed class HealthEndpointTests : IClassFixture<MkFwWebApplicationFactor
         Assert.NotNull(body);
         Assert.Equal("ok", body.Status);
         Assert.Equal("server", body.Component);
-        Assert.Equal("0.1.0", body.Version);
+        // версия продукта — единственный источник <Version> в Directory.Build.props
+        var expected = typeof(Program).Assembly
+            .GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
+            .Cast<System.Reflection.AssemblyInformationalVersionAttribute>()
+            .Single().InformationalVersion.Split('+')[0];
+        Assert.Matches(@"^\d+\.\d+\.\d+$", body.Version);
+        Assert.Equal(expected, body.Version);
     }
 }

@@ -1,26 +1,29 @@
 # Handoff — MK FW
 
-## 12.12.2026 ~16:25 МСК — этап 0: ПРИНЯТО
+## 12.12.2026 ~17:00 МСК — этап 1a: РЕАЛИЗОВАНО НО НЕ ПРИНЯТО
 
-**Срез:** `main` (fast-forward из `feature/stage0-skeleton` по команде владельца, ветка запушена). Версия **0.1.0**. SDK `%USERPROFILE%\.dotnet\dotnet.exe` 10.0.405. Стенд: `mkfw-server` 0.1.0 active, `/opt/mkfw/current` → `releases/0.1.0`, данные `/var/lib/mkfw`, порты 8443/8444.
+**Срез:** ветка `feature/stage1a-access` (локальный коммит, не запушена). Версия **0.2.0**. SDK 10.0.405. Стенд: `mkfw-server` 0.2.0 (бэкап БД `/var/lib/mkfw/mkfw.db.bak-0.1.0`).
 
-**Сделано** (код — Cursor, ревью/доводка/выкладка — Claude; детали и найденные баги — `docs/agent_reports/stage0/REPORT.md`)
-- Решение `MkFw.sln`: Contracts / Server / Agent / Tests; `global.json`, `Directory.Build.props`.
-- Server: Kestrel 8443/8444, PKI ECDSA P-256, EF+SQLite+WAL, реестр настроек, Blazor-панель (заглушки меню), `/health`, `UseSystemd`.
-- Agent: Worker + Windows Service/systemd, опрос `/health` раз в 300 с.
-- Тесты: 6 зелёных. Publish: `dist/0.1.0/{server-linux-x64,agent-linux-x64,agent-win-x64}`.
-- `scripts/install.sh`, `uninstall.sh`; `tools/publish.ps1`.
-- Отчёт: `docs/agent_reports/stage0/REPORT.md`.
-
-- Ревью Claude: 5 исправлений (`.gitignore` прятал `Data/`, ключи CA в исходниках, `DataDir` в боевом конфиге, restart при обновлении, ограничения юнита). Выкладка на стенд + разовый агент на lab188 → health OK.
+**Сделано (Cursor, этап 1a)** — детали `docs/agent_reports/stage1a/REPORT.md`
+- Учётки `User`, cookie-вход, роли Admin/ReadOnly, seed `admin`/`admin`.
+- Страницы: Настройки (из реестра), Пользователи, Журнал; `ConfirmDialog`; меню Журнал/Пользователи.
+- Аудит + очистка по сроку; миграция `AddUsersAndAudit`.
+- Тесты: **20** зелёных. `launchSettings` DataDir → `../../data` (не `./data` в `Data/`).
+- Ревью Claude: 6 исправлений (статика закрыта входом — страница входа без стилей; права по БД `ActorGuard`; штамп на каждом HTTP; `[Authorize]` по умолчанию; cookie Secure; единая версия). Тесты **23/23**. Выложено на стенд.
 
 **Хвосты**
-- **Следующий шаг:** этап 1 (сервер + регистрация агентов) — сначала наводящие вопросы владельцу.
-- Ключи DataProtection незашифрованы; SAN фиксируется при первом старте; агент win-x64 не запускался — этап 1.
-- graphify у Cursor падает (`uv trampoline failed`) — у Claude работает; окружение Cursor.
-- Страница «Настройки», enroll, RequireCertificate — этап 1.
+- Экраны пройдены в браузере (вкладки настроек, ошибки, журнал). Приёмка владельцем.
+- **На стенде включён вход без пароля** (указание владельца 12.12, до отдельной команды). Выключить: `install.sh --dev-passwordless off`. Не забыть перед боевым.
+- ТЗ 1b готово: `docs/cursor/TASK-cursor-stage1b-agents.md`.
+- Этап **1b**: enroll, mTLS RequireCertificate, ID хоста, токены (решения в docs 12.12).
+- Ключи DataProtection незашифрованы; SAN при первом старте; агент win-x64 — дальше.
+- graphify у Cursor: `uv trampoline failed`.
 
-**История:** план ред. 1→3 и правила — CHANGELOG 12.12.2026; ADR 0001–0004 приняты.
+**История:** этап 0 принят; план 1→1a/1b; ADR 0001–0004.
+
+## 12.12.2026 ~16:25 МСК — этап 0: ПРИНЯТО (архив среза)
+
+**Срез:** `main`. Версия **0.1.0**. Стенд: `mkfw-server` 0.1.0. Отчёт: `docs/agent_reports/stage0/REPORT.md`.
 
 **Не делать**
 - **Не перекрыть доступ к стенду/лабе** (SSH 22, cockpit 9090): агент на стенде — только monitor-only; правила `.cursor/rules/deploy-lab.mdc`.
@@ -37,6 +40,7 @@
 
 | Агент | Задача | Ветка | Файлы |
 |-------|--------|-------|-------|
-| — | — | — | — |
+| — | Этап 1a сдан на приёмку | `feature/stage1a-access` | — |
+| Claude | Ревью diff этапа 1a → коммит (по команде) | `feature/stage1a-access` | не автор |
 
-**Старт следующего агента:** `tools\rehydrate.ps1` → этот файл → `docs/agent_reports/stage0/REPORT.md` → ревью/коммит (не автор кода).
+**Старт следующего агента:** `tools\rehydrate.ps1` → этот файл → `docs/agent_reports/stage1a/REPORT.md` → ревью/коммит (не автор кода). Стенд не трогать, пока не принято.

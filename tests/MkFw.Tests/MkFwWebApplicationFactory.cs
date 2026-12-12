@@ -4,9 +4,11 @@ using Microsoft.Extensions.Configuration;
 
 namespace MkFw.Tests;
 
-public sealed class MkFwWebApplicationFactory : WebApplicationFactory<Program>
+public class MkFwWebApplicationFactory : WebApplicationFactory<Program>
 {
     private readonly string _dataDir = Path.Combine(Path.GetTempPath(), "mkfw-tests", Guid.NewGuid().ToString("N"));
+
+    protected virtual bool DevPasswordless => false;
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
@@ -19,6 +21,7 @@ public sealed class MkFwWebApplicationFactory : WebApplicationFactory<Program>
                 ["MkFw:DataDir"] = _dataDir,
                 ["MkFw:PanelPort"] = "8443",
                 ["MkFw:AgentPort"] = "8444",
+                ["MkFw:DevPasswordlessLogin"] = DevPasswordless ? "true" : "false",
             });
         });
     }
