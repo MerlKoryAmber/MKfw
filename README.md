@@ -49,7 +49,7 @@ sudo bash scripts/install.sh --from dist/<версия>/server-linux-x64
 
 После install: `curl -sk https://127.0.0.1:8443/health` (вход `admin`/`admin`).
 
-Работа с панелью — [docs/PANEL_GUIDE.md](docs/PANEL_GUIDE.md).
+Работа с панелью — [docs/PANEL_GUIDE.md](docs/PANEL_GUIDE.md). С 0.4.0 агент присылает фактические правила файрвола, слушающие порты и статистику сети (только чтение).
 
 ## Установка агента
 
