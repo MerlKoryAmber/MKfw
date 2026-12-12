@@ -49,6 +49,8 @@ sudo bash scripts/install.sh --from dist/<версия>/server-linux-x64
 
 После install: `curl -sk https://127.0.0.1:8443/health` (вход `admin`/`admin`).
 
+Работа с панелью — [docs/PANEL_GUIDE.md](docs/PANEL_GUIDE.md).
+
 ## Установка агента
 
 Панель → «Хосты» → «Добавить хост»: токен (разовый или групповой), кнопки «Скачать MSI / RPM / DEB» с SHA-256 и готовые команды.

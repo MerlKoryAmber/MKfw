@@ -34,6 +34,7 @@
 | `scripts/uninstall.sh` | Снятие сервера |
 | `PLAN_MK_FW_RU.md` | План продукта |
 | `docs/handoff/CURRENT.md` | Срез, хвосты, кто что делает |
+| `docs/PANEL_GUIDE.md` | Руководство по панели: вход, роли, хосты и установка агента, журнал, пользователи, настройки |
 | `docs/adr/README.md` | Реестр ADR |
 | `docs/cursor/TASK-cursor-*.md` | ТЗ для Cursor |
 | `docs/agent_reports/<задача>/REPORT.md` | Отчёты агентов |
