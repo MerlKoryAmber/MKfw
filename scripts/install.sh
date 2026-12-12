@@ -3,14 +3,26 @@
 set -euo pipefail
 
 FROM_DIR=""
+PANEL_CERT=""
+PANEL_KEY=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --from)
       FROM_DIR="${2:-}"
       shift 2
       ;;
+    --panel-cert)
+      PANEL_CERT="${2:-}"
+      shift 2
+      ;;
+    --panel-key)
+      PANEL_KEY="${2:-}"
+      shift 2
+      ;;
     -h|--help)
-      echo "Usage: install.sh --from <каталог server-linux-x64>"
+      echo "Usage: install.sh --from <каталог server-linux-x64> [--panel-cert <PEM лист+цепочка> --panel-key <PEM ключ>]"
+      echo "  --panel-cert/--panel-key — свой сертификат панели (порт 8443), например от корпоративного CA;"
+      echo "  без них панель на внутреннем CA MK FW. Однажды заданный сертификат сохраняется при обновлениях."
       exit 0
       ;;
     *)
@@ -30,7 +42,11 @@ if [[ ! -d "${FROM_DIR}" ]]; then
   exit 1
 fi
 
-FROM_DIR="$(cd "${FROM_DIR}" && pwd)"
+FROM_DIR="$(cd "${FROM_DIR}" && pwd -P)"
+if [[ "${FROM_DIR}" == /opt/mkfw/* ]]; then
+  echo "--from не может указывать внутрь /opt/mkfw (каталог будет перезаписан). Укажите каталог сборки …/<версия>/server-linux-x64" >&2
+  exit 1
+fi
 VERSION="$(basename "$(dirname "${FROM_DIR}")")"
 if [[ -z "${VERSION}" || "${VERSION}" == "." || "${VERSION}" == "/" ]]; then
   VERSION="$(date +%Y%m%d%H%M%S)"
@@ -64,12 +80,32 @@ install -d -o root -g root -m 755 /opt/mkfw/releases
 RELEASE_DIR="/opt/mkfw/releases/${VERSION}"
 rm -rf "${RELEASE_DIR}"
 mkdir -p "${RELEASE_DIR}"
-cp -a "${FROM_DIR}/." "${RELEASE_DIR}/"
+cp -r "${FROM_DIR}/." "${RELEASE_DIR}/"
+# права не наследовать от источника (scp с Windows даёт o+w): владелец root, остальным только чтение
+chown -R root:root "${RELEASE_DIR}"
+chmod -R u=rwX,go=rX "${RELEASE_DIR}"
 chmod 755 "${RELEASE_DIR}/${BIN_NAME}"
 
 ln -sfn "${RELEASE_DIR}" /opt/mkfw/current
 
 install -d -o mkfw -g mkfw -m 700 /var/lib/mkfw
+install -d -o mkfw -g mkfw -m 700 /var/lib/mkfw/pki
+
+# Свой сертификат панели: копируем в pki; при обновлении без ключей — остаётся прежний.
+if [[ -n "${PANEL_CERT}" || -n "${PANEL_KEY}" ]]; then
+  if [[ ! -f "${PANEL_CERT}" || ! -f "${PANEL_KEY}" ]]; then
+    echo "--panel-cert и --panel-key задаются вместе и должны быть файлами" >&2
+    exit 1
+  fi
+  install -o mkfw -g mkfw -m 600 "${PANEL_CERT}" /var/lib/mkfw/pki/panel.crt.pem
+  install -o mkfw -g mkfw -m 600 "${PANEL_KEY}" /var/lib/mkfw/pki/panel.key.pem
+fi
+PANEL_ENV=""
+if [[ -f /var/lib/mkfw/pki/panel.crt.pem && -f /var/lib/mkfw/pki/panel.key.pem ]]; then
+  PANEL_ENV="Environment=MkFw__PanelCertificatePath=/var/lib/mkfw/pki/panel.crt.pem
+Environment=MkFw__PanelCertificateKeyPath=/var/lib/mkfw/pki/panel.key.pem"
+  echo "Панель: свой сертификат (/var/lib/mkfw/pki/panel.crt.pem)"
+fi
 
 UNIT_PATH=/etc/systemd/system/mkfw-server.service
 cat > "${UNIT_PATH}" <<EOF
@@ -95,6 +131,7 @@ Environment=DOTNET_ENVIRONMENT=Production
 Environment=MkFw__DataDir=/var/lib/mkfw
 Environment=MkFw__PanelPort=8443
 Environment=MkFw__AgentPort=8444
+${PANEL_ENV}
 # логи в journald (stdout)
 SyslogIdentifier=mkfw-server
 

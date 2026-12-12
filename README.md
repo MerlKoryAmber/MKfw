@@ -41,6 +41,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\publish.ps1
 sudo bash scripts/install.sh --from dist/0.1.0/server-linux-x64
 ```
 
+Свой сертификат панели (8443), например от корпоративного CA: `--panel-cert <PEM лист+цепочка> --panel-key <PEM ключ>` — копируется в `/var/lib/mkfw/pki/panel.*` и сохраняется при обновлениях. Без него панель на внутреннем CA MK FW; канал агентов (8444) — всегда внутренний CA.
+
 Юнит `mkfw-server`, пользователь `mkfw`, `/opt/mkfw/current`, данные `/var/lib/mkfw`. Порты 8443/8444 добавляются в firewalld без `--reload`. Снятие: `scripts/uninstall.sh` (`--purge` удаляет данные).
 
 После install: `curl -sk https://127.0.0.1:8443/health` (вход `admin`/`admin` — этап 1).

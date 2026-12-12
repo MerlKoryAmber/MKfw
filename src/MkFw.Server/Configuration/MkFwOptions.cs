@@ -13,4 +13,13 @@ public sealed class MkFwOptions
     /// </summary>
     public string DataDir { get; set; } =
         OperatingSystem.IsWindows() ? "./data" : "/var/lib/mkfw";
+
+    /// <summary>
+    /// Необязательно: свой сертификат панели (PEM, лист + цепочка), например от корпоративного CA.
+    /// Пусто — панель на сертификате внутреннего CA. Канал агентов — всегда внутренний CA.
+    /// </summary>
+    public string? PanelCertificatePath { get; set; }
+
+    /// <summary>PEM-ключ для <see cref="PanelCertificatePath"/>.</summary>
+    public string? PanelCertificateKeyPath { get; set; }
 }

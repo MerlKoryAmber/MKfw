@@ -26,6 +26,15 @@ Directory.CreateDirectory(mkfwOptions.DataDir);
 var pki = PkiBootstrap.Ensure(mkfwOptions.DataDir);
 builder.Services.AddSingleton(pki);
 
+PanelCertificateLoader? panelCert = null;
+if (!string.IsNullOrWhiteSpace(mkfwOptions.PanelCertificatePath))
+{
+    panelCert = PanelCertificateLoader.Load(
+        mkfwOptions.PanelCertificatePath,
+        mkfwOptions.PanelCertificateKeyPath
+            ?? throw new InvalidOperationException("Задан MkFw:PanelCertificatePath, но не задан MkFw:PanelCertificateKeyPath."));
+}
+
 var dbPath = Path.GetFullPath(Path.Combine(mkfwOptions.DataDir, "mkfw.db"));
 builder.Services.AddDbContext<MkFwDbContext>(options =>
     options.UseSqlite($"Data Source={dbPath};Cache=Shared"));
@@ -42,7 +51,14 @@ if (!isTesting)
     {
         options.ListenAnyIP(mkfwOptions.PanelPort, listen =>
         {
-            listen.UseHttps(pki.ServerCertificate);
+            listen.UseHttps(https =>
+            {
+                https.ServerCertificate = panelCert?.Certificate ?? pki.ServerCertificate;
+                if (panelCert is not null)
+                {
+                    https.ServerCertificateChain = panelCert.Chain;
+                }
+            });
         });
 
         options.ListenAnyIP(mkfwOptions.AgentPort, listen =>
@@ -61,6 +77,8 @@ var app = builder.Build();
 var logger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("Startup");
 logger.LogInformation("DataDir={DataDir}; PanelPort={PanelPort}; AgentPort={AgentPort}",
     mkfwOptions.DataDir, mkfwOptions.PanelPort, mkfwOptions.AgentPort);
+logger.LogInformation("Сертификат панели: {Source}",
+    panelCert is null ? "внутренний CA MK FW" : $"свой ({panelCert.Certificate.Subject}, выдан {panelCert.Certificate.Issuer})");
 
 using (var scope = app.Services.CreateScope())
 {

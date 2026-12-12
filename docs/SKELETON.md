@@ -50,7 +50,7 @@ SQLite `DataDir/mkfw.db`, WAL. EF Core 10, миграция `InitialCreate`.
 
 Реестр (код): `agent.poll_interval_seconds` — дефолт 300 с, диапазон 30…86400. Страница настроек — этап 1.
 
-Конфиг до старта (`MkFw` в appsettings / env): `PanelPort`, `AgentPort`, `DataDir` (дефолт — только в `MkFwOptions`: Linux `/var/lib/mkfw`; разработка — `../../data` = корневой `data/`, в git не попадает).
+Конфиг до старта (`MkFw` в appsettings / env): `PanelPort`, `AgentPort`, `PanelCertificatePath` + `PanelCertificateKeyPath` (необязательно, свой сертификат панели — `Pki/PanelCertificateLoader.cs`; `install.sh --panel-cert/--panel-key`), `DataDir` (дефолт — только в `MkFwOptions`: Linux `/var/lib/mkfw`; разработка — `../../data` = корневой `data/`, в git не попадает).
 
 ## Чеклист обновления скелета
 
