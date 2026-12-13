@@ -20,10 +20,13 @@ public interface IPanelCertificateService
     /// <summary>Почему загруженный не действует (старт / повреждение) — для шапки вкладки.</summary>
     string? UploadNotAppliedReasonRu { get; }
 
+    /// <summary>Почему сертификат установки не загружен — для шапки вкладки (singleton).</summary>
+    string? InstallNotLoadedReasonRu { get; }
+
     /// <summary>Предупреждения по действующему сертификату (срок и т.п.).</summary>
     string? ActiveWarningRu { get; }
 
-    /// <summary>Есть сертификат установки — кнопка «Вернуть…» ведёт на него.</summary>
+    /// <summary>Есть рабочий сертификат установки — кнопка «Вернуть…» ведёт на него.</summary>
     bool HasInstallCertificate { get; }
 
     PanelCertificateValidationResult ValidatePfx(byte[] pfxBytes, string? password, string? panelHostHint);
@@ -79,10 +82,22 @@ public sealed partial class PanelCertificateService(
 
     public string? UploadNotAppliedReasonRu => provider.UploadNotAppliedReasonRu;
 
+    public string? InstallNotLoadedReasonRu
+    {
+        get
+        {
+            var reason = provider.InstallNotLoadedReasonRu;
+            return string.IsNullOrWhiteSpace(reason)
+                ? null
+                : "Сертификат установки не загружен: " + reason;
+        }
+    }
+
     public string? ActiveWarningRu => _activeWarningRu;
 
     public bool HasInstallCertificate =>
-        !string.IsNullOrWhiteSpace(options.Value.PanelCertificatePath);
+        !string.IsNullOrWhiteSpace(options.Value.PanelCertificatePath)
+        && string.IsNullOrWhiteSpace(provider.InstallNotLoadedReasonRu);
 
     public PanelCertificateInfo GetCurrent()
     {
@@ -296,8 +311,10 @@ public sealed partial class PanelCertificateService(
             var install = TryLoadInstall(options.Value, out var installError);
             PanelCertificateInfo target;
             PanelCertMeta meta;
+            string? revertAfterExtra = null;
             if (install is not null)
             {
+                provider.ClearInstallNotLoaded();
                 target = install;
                 meta = new PanelCertMeta
                 {
@@ -312,9 +329,15 @@ public sealed partial class PanelCertificateService(
             {
                 if (!string.IsNullOrWhiteSpace(installError))
                 {
+                    provider.SetInstallNotLoaded(installError);
+                    revertAfterExtra = "сертификат установки не загружен: " + installError;
                     logger.LogWarning(
                         "Возврат: сертификат установки не загружен ({Error}) — используем встроенный",
                         installError);
+                }
+                else
+                {
+                    provider.ClearInstallNotLoaded();
                 }
 
                 target = new PanelCertificateInfo
@@ -342,11 +365,14 @@ public sealed partial class PanelCertificateService(
             provider.ClearUploadNotApplied();
             RefreshActiveWarning(provider.Current);
 
+            var afterRu = string.IsNullOrWhiteSpace(revertAfterExtra)
+                ? provider.Current.SourceDisplayRu
+                : provider.Current.SourceDisplayRu + "; " + revertAfterExtra;
             await audit.WriteAsync(
                     actorLogin,
                     AuditActions.PanelCertRevert,
                     provider.Current.Thumbprint,
-                    after: provider.Current.SourceDisplayRu,
+                    after: TruncateAudit(afterRu),
                     cancellationToken: cancellationToken)
                 .ConfigureAwait(false);
         }

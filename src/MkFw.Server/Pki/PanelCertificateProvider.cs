@@ -14,6 +14,7 @@ public sealed class PanelCertificateProvider
     private readonly object _gate = new();
     private string? _uploadNotAppliedReasonRu;
     private DateTimeOffset? _uploadNotAppliedAt;
+    private string? _installNotLoadedReasonRu;
     private string? _lastSystemRejectReasonRu;
     private readonly List<PanelCertificateInfo> _pendingRetire = new();
 
@@ -96,6 +97,35 @@ public sealed class PanelCertificateProvider
         {
             _uploadNotAppliedReasonRu = null;
             _uploadNotAppliedAt = null;
+        }
+    }
+
+    /// <summary>Почему сертификат установки не действует (битый PEM/ключ) — видно из любого scope.</summary>
+    public string? InstallNotLoadedReasonRu
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _installNotLoadedReasonRu;
+            }
+        }
+    }
+
+    public void SetInstallNotLoaded(string reasonRu)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(reasonRu);
+        lock (_gate)
+        {
+            _installNotLoadedReasonRu = reasonRu;
+        }
+    }
+
+    public void ClearInstallNotLoaded()
+    {
+        lock (_gate)
+        {
+            _installNotLoadedReasonRu = null;
         }
     }
 

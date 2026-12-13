@@ -14,6 +14,10 @@
     {
         <p class="form-warn">@CertSvc.UploadNotAppliedReasonRu</p>
     }
+    @if (!string.IsNullOrEmpty(CertSvc.InstallNotLoadedReasonRu))
+    {
+        <p class="form-warn">@CertSvc.InstallNotLoadedReasonRu</p>
+    }
     @if (!string.IsNullOrEmpty(CertSvc.ActiveWarningRu))
     {
         <p class="form-warn">@CertSvc.ActiveWarningRu</p>

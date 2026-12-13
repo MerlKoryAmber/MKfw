@@ -220,13 +220,16 @@ public sealed class PanelCertificateRound3Tests : IClassFixture<MkFwWebApplicati
             var pki = PkiBootstrap.Ensure(dir);
             var provider = new PanelCertificateProvider(pki.ServerCertificate)
             {
-                RetireDelay = TimeSpan.FromMilliseconds(80),
+                RetireDelay = TimeSpan.FromSeconds(2),
             };
 
+            // Все сертификаты до первого Replace — RSA/LoadPfx не между Replace и счётчиком.
             var pfx1 = MakePfx("r1", "one.example.local");
             var pfx2 = MakePfx("r2", "two.example.local");
+            var pfx3 = MakePfx("r3", "three.example.local");
             var (c1, ch1) = PanelCertificateMaterial.LoadPfx(pfx1, "r1", durable: true);
             var (c2, ch2) = PanelCertificateMaterial.LoadPfx(pfx2, "r2", durable: true);
+            var (c3, ch3) = PanelCertificateMaterial.LoadPfx(pfx3, "r3", durable: true);
 
             provider.Replace(new PanelCertificateInfo
             {
@@ -240,13 +243,9 @@ public sealed class PanelCertificateRound3Tests : IClassFixture<MkFwWebApplicati
                 Chain = ch2,
                 Source = PanelCertSource.Uploaded,
             });
-
-            // Обе прежние версии (builtin не в очереди; c1 + предыдущий uploaded нет — только c1 после второго Replace).
-            // После двух Replace uploaded: в очереди c1 (builtin skipped). Третий Replace добавит c2.
+            // Builtin не в очереди; после двух Replace uploaded в очереди только c1.
             Assert.Equal(1, provider.PendingRetireCount);
 
-            var pfx3 = MakePfx("r3", "three.example.local");
-            var (c3, ch3) = PanelCertificateMaterial.LoadPfx(pfx3, "r3", durable: true);
             provider.Replace(new PanelCertificateInfo
             {
                 Certificate = c3,
@@ -255,7 +254,12 @@ public sealed class PanelCertificateRound3Tests : IClassFixture<MkFwWebApplicati
             });
             Assert.Equal(2, provider.PendingRetireCount);
 
-            await Task.Delay(250);
+            var deadline = DateTime.UtcNow.AddSeconds(10);
+            while (provider.PendingRetireCount != 0 && DateTime.UtcNow < deadline)
+            {
+                await Task.Delay(50);
+            }
+
             Assert.Equal(0, provider.PendingRetireCount);
             Assert.ThrowsAny<CryptographicException>(() => _ = c1.GetCertHash());
             Assert.ThrowsAny<CryptographicException>(() => _ = c2.GetCertHash());

@@ -45,6 +45,7 @@ public sealed partial class PanelCertificateService
                     }
 
                     provider.Replace(loaded);
+                    RefreshInstallAvailabilityFlag();
                     RefreshActiveWarning(provider.Current);
                     return;
                 }
@@ -64,6 +65,39 @@ public sealed partial class PanelCertificateService
         }
 
         await FallBackToInstallOrBuiltinAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Обновить флаг «install доступен» без подмены текущего сертификата (для кнопки «Вернуть…»).
+    /// </summary>
+    private void RefreshInstallAvailabilityFlag()
+    {
+        if (string.IsNullOrWhiteSpace(options.Value.PanelCertificatePath))
+        {
+            provider.ClearInstallNotLoaded();
+            return;
+        }
+
+        var install = TryLoadInstall(options.Value, out var installError);
+        if (install is not null)
+        {
+            try
+            {
+                install.Certificate.Dispose();
+            }
+            catch
+            {
+                // probe only
+            }
+
+            provider.ClearInstallNotLoaded();
+            return;
+        }
+
+        if (!string.IsNullOrWhiteSpace(installError))
+        {
+            provider.SetInstallNotLoaded(installError);
+        }
     }
 
     private async Task FailUploadedAsync(string reason, string? thumbprint, CancellationToken cancellationToken)
@@ -114,6 +148,7 @@ public sealed partial class PanelCertificateService
         var install = TryLoadInstall(options.Value, out var installError);
         if (install is not null)
         {
+            provider.ClearInstallNotLoaded();
             provider.Replace(install);
             RefreshActiveWarning(provider.Current);
             return;
@@ -121,10 +156,15 @@ public sealed partial class PanelCertificateService
 
         if (!string.IsNullOrWhiteSpace(installError))
         {
+            provider.SetInstallNotLoaded(installError);
             var msg = "сертификат установки не загружен при старте: " + installError;
             logger.LogWarning("{Message}", msg);
             await WriteSystemRejectIfChangedAsync(msg, thumbprint: null, cancellationToken)
                 .ConfigureAwait(false);
+        }
+        else
+        {
+            provider.ClearInstallNotLoaded();
         }
 
         provider.Replace(new PanelCertificateInfo

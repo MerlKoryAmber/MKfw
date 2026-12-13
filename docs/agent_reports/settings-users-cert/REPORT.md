@@ -185,3 +185,58 @@ build 0/0; test 317+1 skip; 7 тестов Round3 + откат всех 7; publi
 
 ### 👀 Требует ручной проверки
 Вкладка «Сертификат панели»: после F5 видна причина, если загруженный не применён; битый install-cert на стенде — сервер стартует на встроенном; тонкая полоса прокрутки вкладок.
+
+---
+
+## Раунд 4 (13.12.2026 ~17:55 МСК)
+
+**Роль:** Cursor-строитель  
+**Ветка:** `feature/settings-users-cert` (поверх `acabc97`)  
+**Версия:** **0.11.3**  
+**ТЗ:** `docs/cursor/TASK-cursor-settings-users-cert-round4.md`
+
+### Graphify
+
+**Сработал ли `tools\graphify.ps1`:** **да** (`query` / `explain` / `update .`).  
+После `update .`: граф **5948** nodes / **12667** edges.
+
+### Сделано (MEDIUM / LOW)
+
+1. **MEDIUM (тест):** `Replace_double_swap_schedules_both_retires` — все PFX/LoadPfx до первого `Replace`; `RetireDelay = 2 s`; счётчик сразу после `Replace`; Dispose — опрос до 10 с.  
+2. **LOW:** причина битого install в singleton (`InstallNotLoadedReasonRu`); строка на вкладке «Сертификат установки не загружен: …»; `HasInstallCertificate` = false при битом → кнопка «Вернуть встроенный»; `RevertToBuiltinAsync` пишет в журнал причину; bootstrap `Program` тоже кладёт причину в provider.
+
+### Стресс flaky-теста (сырые числа)
+
+Параллельно полный `dotnet test` (Passed **319**, Skipped **1**, exit **0**) + цикл 20× `--filter Replace_double_swap_schedules_both_retires`:
+
+| Прогон | Итог |
+|--------|------|
+| 1–20 | **PASS** каждый |
+| **Итого** | **20/20** |
+
+### Проверки (сырые числа)
+
+| Шаг | Результат |
+|-----|-----------|
+| `dotnet build MkFw.sln -c Release` | **0 Warning(s), 0 Error(s)** |
+| `dotnet test MkFw.sln -c Release` (прогон 1) | **Failed: 0, Passed: 319, Skipped: 1, Total: 320** (~1 m 11 s) |
+| `dotnet test MkFw.sln -c Release` (прогон 2) | **Failed: 0, Passed: 319, Skipped: 1, Total: 320** (~1 m 7 s) |
+| из них `PanelCertificateRound4Tests` | **Passed: 2, Failed: 0** |
+| `PanelCertificateRound3Tests` | **Passed: 7** |
+| `tools\publish.ps1` | **exit 0**, `dist/0.11.3/` (старые dist: оставлены `0.11.2` + `0.11.3`, удалён `0.11.1`) |
+
+### Publish
+- `dist/0.11.3/server-linux-x64`
+- `dist/0.11.3/agent-linux-x64`, `agent-win-x64`
+- пакеты MSI/RPM/DEB + `.sha256`
+
+### Хвосты
+- Живая загрузка сертификата на стенде — владелец.  
+- Верификация не автором — Claude Code (§26).  
+- §23: `PanelCertificateService` 482, `PanelCertificatePanel` 505 строк.
+
+### ✅ Проверено автоматически
+build 0/0; test×2 = 319+1 skip; flaky 20/20 под нагрузкой; 2 теста Round4; publish `dist/0.11.3/`; graphify обёртка ок.
+
+### 👀 Требует ручной проверки
+Вкладка «Сертификат панели» при битом install-пути: видна причина; кнопка «Вернуть встроенный» (не «…установки»); после возврата — запись в журнале с причиной.

@@ -75,6 +75,7 @@ if (!string.IsNullOrWhiteSpace(mkfwOptions.PanelCertificatePath))
     {
         // Самоблокировка панели недопустима — остаёмся на встроенном до LoadStored.
         panelInstallBootstrapError = ex.Message;
+        panelCertProvider.SetInstallNotLoaded(ex.Message);
     }
 }
 

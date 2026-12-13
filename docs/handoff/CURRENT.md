@@ -1,18 +1,22 @@
 # Handoff — MK FW
 
-## 13.12.2026 ~16:20 МСК — сертификат панели раунд 3: РЕАЛИЗОВАНО НО НЕ ПРИНЯТО — ветка, без push
+## 13.12.2026 ~17:55 МСК — сертификат панели раунд 4: РЕАЛИЗОВАНО НО НЕ ПРИНЯТО — ветка, без push
 
-**Срез:** Cursor-строитель, ветка `feature/settings-users-cert`, версия **0.11.2**, `dist/0.11.2/`. ТЗ `docs/cursor/TASK-cursor-settings-users-cert-round3.md`, отчёт `docs/agent_reports/settings-users-cert/REPORT.md` (раздел «Раунд 3»). Стенд/лаба/main/push — не трогали.
+**Срез:** Cursor-строитель, ветка `feature/settings-users-cert`, версия **0.11.3**, `dist/0.11.3/`. ТЗ `docs/cursor/TASK-cursor-settings-users-cert-round4.md`, отчёт `docs/agent_reports/settings-users-cert/REPORT.md` (раздел «Раунд 4»). Стенд/лаба/main/push — не трогали.
 
-**Сделано (р.3):** причина upload-not-applied + время в singleton `PanelCertificateProvider`; битый install не валит старт (Program try/catch + TryLoadInstall→null); Revert проверяет цель до удаления upload; `MutateGate` singleton; Replace — очередь Dispose без Cancel; system reject без дубля на старте; тонкий scrollbar вкладок; удалён тавтологичный Pending-тест. Тесты Round3: 7; полный suite — см. REPORT.
+**Сделано (р.4):** стабилизация `Replace_double_swap_schedules_both_retires` (сертификаты до Replace, `RetireDelay` секунды, опрос Dispose); причина битого install в singleton + строка на вкладке; `HasInstallCertificate` ложь при битом → «Вернуть встроенный»; журнал Revert с причиной. Тесты Round4: 2; стресс flaky 20/20 под параллельным suite. Полный suite — см. REPORT.
 
-**Хвосты:** живая загрузка на стенде — владелец; верификация — Claude Code (§26).
+**Хвосты:** живая загрузка на стенде — владелец; верификация — Claude Code (§26); `PanelCertificateService` 482 / `PanelCertificatePanel` 505 — §23.
 
 **Не делать:** push/мерж/деплой без команды.
 
+## 13.12.2026 ~16:20 МСК — сертификат панели раунд 3: РЕАЛИЗОВАНО НО НЕ ПРИНЯТО — ветка, без push (архив)
+
+**Срез:** версия **0.11.2**, `dist/0.11.2/`. ТЗ round3. См. раунд 4 выше.
+
 ## 13.12.2026 ~16:05 МСК — сертификат панели раунд 2: РЕАЛИЗОВАНО НО НЕ ПРИНЯТО — ветка, без push (архив)
 
-**Срез:** версия **0.11.1**, `dist/0.11.1/`. ТЗ round2. См. раунд 3 выше.
+**Срез:** версия **0.11.1**, `dist/0.11.1/`. ТЗ round2. См. раунд 4 выше.
 
 ## 13.12.2026 ~15:50 МСК — пользователи в настройках + сертификат панели: РЕАЛИЗОВАНО НО НЕ ПРИНЯТО — ветка (архив р.1)
 
