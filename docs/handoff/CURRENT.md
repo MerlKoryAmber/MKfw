@@ -1,15 +1,16 @@
 # Handoff — MK FW
 
-## 13.12.2026 ~17:55 МСК — сертификат панели раунд 4: РЕАЛИЗОВАНО НО НЕ ПРИНЯТО — ветка, без push
+## 13.12.2026 ~18:10 МСК — пользователи в настройках + сертификат панели: РЕАЛИЗОВАНО НО НЕ ПРИНЯТО — влито в main
 
-**Срез:** Cursor-строитель, ветка `feature/settings-users-cert`, версия **0.11.3**, `dist/0.11.3/`. ТЗ `docs/cursor/TASK-cursor-settings-users-cert-round4.md`, отчёт `docs/agent_reports/settings-users-cert/REPORT.md` (раздел «Раунд 4»). Стенд/лаба/main/push — не трогали.
+**Срез:** 0.11.3 на стенде (сервер; агенты 0.9.0). ТЗ `docs/cursor/TASK-cursor-settings-users-cert*.md` (4 раунда), отчёт `docs/agent_reports/settings-users-cert/REPORT.md`. Независимый аудит: р.1 HIGH (пароль PFX терялся после подтверждения SAN) → р.4 HIGH/MEDIUM нет. Claude: build 0/0, test 319+1, нестабильный тест 10/10.
 
-**Сделано (р.4):** стабилизация `Replace_double_swap_schedules_both_retires` (сертификаты до Replace, `RetireDelay` секунды, опрос Dispose); причина битого install в singleton + строка на вкладке; `HasInstallCertificate` ложь при битом → «Вернуть встроенный»; журнал Revert с причиной. Тесты Round4: 2; стресс flaky 20/20 под параллельным suite. Полный suite — см. REPORT.
+**Проверено вживую:** `/users` → `/settings?tab=users`; меню без «Пользователи»; вкладка «Сертификат панели» показывает действующий (лабораторный, «задан при установке»); `pki` 700 mkfw; вкладки в одну строку.
 
-**Хвосты:** живая загрузка на стенде — владелец; верификация — Claude Code (§26); `PanelCertificateService` 482 / `PanelCertificatePanel` 505 — §23.
+**Не проверено вживую:** загрузка PFX/PEM на стенде (риск потерять доступ к панели — решение владельца); битый install на стенде; на Linux путь PEM→PFX (тест гонялся на Windows).
 
-**Не делать:** push/мерж/деплой без команды.
+**Хвосты LOW:** §23 `PanelCertificateService` 482, `PanelCertificatePanel` 505; дедупликация `panel.cert.reject` по последним 20 записям журнала.
 
+**Следующее:** правка карты (ТЗ `docs/cursor/TASK-cursor-stage5d-round3.md`: боковая панель по щелчку, вид как в образце).
 ## 13.12.2026 ~16:20 МСК — сертификат панели раунд 3: РЕАЛИЗОВАНО НО НЕ ПРИНЯТО — ветка, без push (архив)
 
 **Срез:** версия **0.11.2**, `dist/0.11.2/`. ТЗ round3. См. раунд 4 выше.
@@ -237,7 +238,7 @@
 
 | Агент | Задача | Ветка | Файлы |
 |-------|--------|-------|-------|
-| Cursor | Пользователи в настройках + сертификат панели (ТЗ `docs/cursor/TASK-cursor-settings-users-cert.md`) | `feature/settings-users-cert` | Pages/Settings, Users, Pki, Program.cs (Kestrel) |
+| — | Свободно (сертификат влит); следующая — карта, `fix/map-ui` | — | — |
 | Claude | Ревью раунда 3, выкладка 0.5.1, lab188 (docker-порты + снятие) | `feature/stage3-apply-linux` | не автор |
 
 **Старт следующего агента:** `tools\rehydrate.ps1` → этот файл → `docs/agent_reports/stage3/REPORT.md` (§ Раунд 3) → ревью/lab188 (не автор кода). Коммит — по команде владельца.
