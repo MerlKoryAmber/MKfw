@@ -234,6 +234,8 @@ public sealed class HostAdminService(
         var pendingApps = host.Certificates
             .Where(c => c.RevokedAtUtc is null
                         && (c.IsPendingReplacement || host.ApprovalState == ApprovalState.Pending))
+            .GroupBy(c => c.ApplicationId == Guid.Empty ? c.Thumbprint : c.ApplicationId.ToString("D"))
+            .Select(g => g.OrderByDescending(c => c.IssuedAtUtc).ThenByDescending(c => c.RequestedAtUtc).First())
             .OrderByDescending(c => c.RequestedAtUtc ?? c.IssuedAtUtc)
             .Select(c =>
             {

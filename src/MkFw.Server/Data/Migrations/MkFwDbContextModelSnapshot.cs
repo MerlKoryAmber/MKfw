@@ -23,6 +23,9 @@ namespace MkFw.Server.Data.Migrations
                         .HasMaxLength(64)
                         .HasColumnType("TEXT");
 
+                    b.Property<Guid>("ApplicationId")
+                        .HasColumnType("TEXT");
+
                     b.Property<Guid?>("EnrollTokenId")
                         .HasColumnType("TEXT");
 
@@ -79,6 +82,8 @@ namespace MkFw.Server.Data.Migrations
                         .HasColumnType("TEXT");
 
                     b.HasKey("Thumbprint");
+
+                    b.HasIndex("ApplicationId");
 
                     b.HasIndex("EnrollTokenId");
 

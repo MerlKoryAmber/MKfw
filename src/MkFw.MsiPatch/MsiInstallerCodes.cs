@@ -22,6 +22,10 @@ public static class MsiInstallerCodes
     public static Guid ProductCode(string token, string address, string caFingerprint, string version) =>
         NameBased("product|" + Material(token, address, caFingerprint, version));
 
+    /// <summary>ProductCode шаблонного MSI (UUID v5 от версии, имя <c>template|</c>).</summary>
+    public static Guid TemplateProductCode(string version) =>
+        NameBased("template|" + (version ?? "").Trim());
+
     public static string Format(Guid id) => "{" + id.ToString("D").ToUpperInvariant() + "}";
 
     public static Guid NameBased(string name)

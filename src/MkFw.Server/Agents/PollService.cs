@@ -68,6 +68,7 @@ public sealed class PollService(
         var now = DateTimeOffset.UtcNow;
         var awaiting = host.ApprovalState != ApprovalState.Approved || pendingReplacement;
         var superseded = new List<string>();
+        RevokeOlderOfApplication(host, currentCert, now, superseded);
         if (awaiting)
         {
             currentCert.LastPolledAtUtc = now;
@@ -76,16 +77,6 @@ public sealed class PollService(
         if (!awaiting)
         {
             lastSeen.Touch(hostId, now);
-
-            // Renew: новый сертификат отзывает прочие активные. Заявки (pending) poll не трогает.
-            foreach (var other in host.Certificates.Where(c =>
-                         c.RevokedAtUtc is null
-                         && !c.IsPendingReplacement
-                         && !string.Equals(NormalizeThumb(c.Thumbprint), thumb, StringComparison.Ordinal)))
-            {
-                other.RevokedAtUtc = now;
-                superseded.Add(other.Thumbprint);
-            }
 
             var before = JsonSerializer.Serialize(new
             {
@@ -270,12 +261,14 @@ public sealed class PollService(
         }
 
         var issued = issuer.IssueFromCsr(request.CsrPem, host.Id, lifetime);
-        var dropOld = new List<string>();
+        var appId = current.ApplicationId != Guid.Empty ? current.ApplicationId : Guid.NewGuid();
+        current.ApplicationId = appId;
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
         db.AgentCertificates.Add(new AgentCertificate
         {
             Thumbprint = issued.Thumbprint,
             HostId = host.Id,
+            ApplicationId = appId,
             SerialNumber = issued.SerialNumber,
             NotBeforeUtc = issued.NotBeforeUtc,
             NotAfterUtc = issued.NotAfterUtc,
@@ -292,9 +285,6 @@ public sealed class PollService(
             LastPolledAtUtc = current.LastPolledAtUtc,
             EnrollTokenId = current.EnrollTokenId,
         });
-        current.RevokedAtUtc = now;
-        dropOld.Add(current.Thumbprint);
-        host.ApprovalRevision++;
 
         try
         {
@@ -309,10 +299,6 @@ public sealed class PollService(
         }
 
         await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
-        foreach (var t in dropOld)
-        {
-            certCache.Remove(t);
-        }
 
         certCache.Upsert(issued.Thumbprint, host.Id, pendingReplacement);
 
@@ -329,6 +315,28 @@ public sealed class PollService(
             CertificatePem = issued.CertificatePem,
             CaPem = issuer.GetCaPem(),
         };
+    }
+
+    private static void RevokeOlderOfApplication(
+        Data.Entities.Host host,
+        AgentCertificate current,
+        DateTimeOffset now,
+        List<string> superseded)
+    {
+        if (current.ApplicationId == Guid.Empty)
+        {
+            return;
+        }
+
+        foreach (var other in host.Certificates.Where(c =>
+                     c.RevokedAtUtc is null
+                     && c.ApplicationId == current.ApplicationId
+                     && c.IssuedAtUtc < current.IssuedAtUtc
+                     && !string.Equals(NormalizeThumb(c.Thumbprint), NormalizeThumb(current.Thumbprint), StringComparison.Ordinal)))
+        {
+            other.RevokedAtUtc = now;
+            superseded.Add(other.Thumbprint);
+        }
     }
 
     private static string NormalizeThumb(string thumbprint) =>

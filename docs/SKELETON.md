@@ -1,6 +1,6 @@
 # SKELETON — структурная карта MK FW
 
-Актуально: 13.12.2026 МСК · стадия: **0.12.4 — этап 1c раунд 5** (ветка `feature/stage1c-enroll`, без push); карта связей 0.11.13 в main.
+Актуально: 13.12.2026 МСК · стадия: **0.12.5 — этап 1c раунд 6** (ветка `feature/stage1c-enroll`, без push); карта связей 0.11.13 в main.
 Читать перед задачей, обновлять перед push (§6, `push-docs.mdc`). Код прав — скелет чинить.
 
 ## Файлы и роли
@@ -12,14 +12,14 @@
 | `.claude/settings.json`, `.claude/hooks/graphify-gate.ps1` | Хук: широкий поиск по коду — через graphify |
 | `tools/rehydrate.ps1` | Срез проекта в начале сессии |
 | `tools/graphify.ps1` | Обёртка graphify (обход «uv trampoline» в песочнице Cursor) |
-| `tools/publish.ps1` | Агенты → **MSI/RPM/DEB** (+ `.sha256` без BOM) → `server-linux-x64/agents/{rid,packages}/` + `installer/linux/` + `tools/nfpm` |
+| `tools/publish.ps1` | Агенты → **MSI/RPM/DEB** (+ `.sha256` без BOM) → `server-linux-x64/agents/{rid,packages}/` + `installer/linux/` + `tools/nfpm`; штамп ProductCode шаблона через `tools/StampMsiTemplate.cs` |
 | `tools/.cache/` | Кэш nFPM (вне git) |
 | `global.json` | SDK 10.0.405, `rollForward: latestFeature` |
-| `Directory.Build.props` | `net10.0`, Nullable, анализаторы, **Version 0.12.4** |
+| `Directory.Build.props` | `net10.0`, Nullable, анализаторы, **Version 0.12.5** |
 | `dotnet-tools.json` | `dotnet-ef` 10.0.16, **`wix` 5.0.2** |
 | `MkFw.sln` | Решение: Contracts / Server / Agent / Tests |
 | `src/MkFw.Contracts` | DTO агента + **`Apply/`** (компилятор, CIDR/порты, **`NftRulesetBuilder`**) |
-| `src/MkFw.MsiPatch` | Правка MSI через OpenMcdf: **кодировка имён потоков MSI** (U+3800/U+4800/U+4840) + `_StringPool`/`_StringData`; заглушки `__MKFW_*__`; **UUID v5 PackageCode/ProductCode** |
+| `src/MkFw.MsiPatch` | Правка MSI через OpenMcdf: **кодировка имён потоков MSI** (U+3800/U+4800/U+4840) + `_StringPool`/`_StringData`; заглушки `__MKFW_*__`; **UUID v5 PackageCode/ProductCode**; шаблон — `template\|` + версия |
 | `tests/fixtures/msi/enroll-fixture.wxs` | Мини-MSI WiX для тестов патча (собирается при `dotnet test`) |
 | `src/MkFw.Server` | ASP.NET Core 10 + Blazor Server: панель :8443, канал агентов :8444, PKI, EF+SQLite |
 | `src/MkFw.Server/Auth` | Cookie-аутентификация, revalidation, `PanelPermissions`, force password change |
@@ -79,7 +79,7 @@
 
 ## Модель данных
 
-SQLite `DataDir/mkfw.db`, WAL. Миграции: … `AddEnrollmentApplicationStage1c`, **`AddCertLastPolledStage1c`** (`AgentCertificate.LastPolledAtUtc`).
+SQLite `DataDir/mkfw.db`, WAL. Миграции: … `AddEnrollmentApplicationStage1c`, `AddCertLastPolledStage1c`, **`AddCertApplicationIdStage1c`** (`AgentCertificate.ApplicationId`).
 
 | Сущность | Поля | Назначение |
 |----------|------|------------|
@@ -89,7 +89,7 @@ SQLite `DataDir/mkfw.db`, WAL. Миграции: … `AddEnrollmentApplicationSt
 | `Host` | … + `ApprovalState`, `EnrollTokenId`, **`ApprovalRevision`**; `InboundDefault`, `DesiredVersion`/`Hash`, `AppliedVersion`, `ApplyStatus`; `Mode`: MonitorOnly / **Enforce** | Хост; личность с заявки — только после «Принять» |
 | `HostRule` | HostId, Order, Direction, Action, Protocol, Ports, RemoteAddresses, Comment, Enabled, audit | Правила хоста для применения |
 | `HostDesiredState` | HostId, Version, Hash, RulesJson, ConfirmWindowSeconds | Замороженный набор на момент «Применить» |
-| `AgentCertificate` | … + снимок заявки + **`LastPolledAtUtc`** | Заявка отдельно от хоста; poll pending пишет опрос заявки, не LastSeen |
+| `AgentCertificate` | … + снимок заявки + `LastPolledAtUtc` + **`ApplicationId`** | Заявка: renew не отзывает; отзыв прежних — poll новым той же заявки |
 | `EnrollToken` | … | Токены регистрации |
 | `HostState` | … + **`InterfacesJson`**, **`ContainerPortsJson`** | Последний снимок |
 | `NetConnection` | … | Агрегированные связи |

@@ -216,6 +216,7 @@ public sealed class AgentEnrollPackageService(
                 token,
             });
             await File.WriteAllTextAsync(enrollJson, enroll, Utf8NoBom, cancellationToken).ConfigureAwait(false);
+            File.SetLastWriteTimeUtc(enrollJson, new DateTime(2000, 1, 1, 0, 0, 0, DateTimeKind.Utc));
             UnixFilePerms.File600(enrollJson);
 
             var yamlPath = Path.Combine(work, "nfpm.yaml");

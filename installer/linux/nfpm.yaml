@@ -18,6 +18,7 @@ contents:
     dst: /opt/mkfw-agent/mkfw-agent
     file_info:
       mode: 0755
+      mtime: "2000-01-01T00:00:00Z"
   - src: /opt/mkfw-agent/mkfw-agent
     dst: /usr/bin/mkfw-agent
     type: symlink
@@ -25,11 +26,13 @@ contents:
     dst: /usr/lib/systemd/system/mkfw-agent.service
     file_info:
       mode: 0644
+      mtime: "2000-01-01T00:00:00Z"
   - src: ${DEFAULT_CONFIG}
     dst: /etc/mkfw-agent/agent.json
     type: config|noreplace
     file_info:
       mode: 0644
+      mtime: "2000-01-01T00:00:00Z"
   - dst: /etc/mkfw-agent
     type: dir
     file_info:

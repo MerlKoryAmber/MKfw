@@ -8,6 +8,9 @@ public sealed class AgentCertificate
 
     public Host Host { get; set; } = null!;
 
+    /// <summary>Одна заявка (enroll / pending replacement); renew копирует идентификатор, не создаёт новую строку в «Ожидают».</summary>
+    public Guid ApplicationId { get; set; }
+
     public required string SerialNumber { get; set; }
 
     public DateTimeOffset NotBeforeUtc { get; set; }

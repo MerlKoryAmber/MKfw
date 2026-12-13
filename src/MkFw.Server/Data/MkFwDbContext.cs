@@ -220,6 +220,7 @@ public sealed class MkFwDbContext(DbContextOptions<MkFwDbContext> options) : DbC
         cert.Property(x => x.Thumbprint).HasMaxLength(64);
         cert.Property(x => x.SerialNumber).HasMaxLength(64).IsRequired();
         cert.HasIndex(x => x.HostId);
+        cert.HasIndex(x => x.ApplicationId);
         cert.HasOne(x => x.Host)
             .WithMany(x => x.Certificates)
             .HasForeignKey(x => x.HostId)

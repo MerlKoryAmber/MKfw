@@ -36,6 +36,7 @@ public static class MsiPropertyPatcher
             var version = RequireOptional(properties, "VERSION") ?? "0";
             var productCode = MsiInstallerCodes.ProductCode(token, server, fp, version);
             var packageCode = MsiInstallerCodes.PackageCode(token, server, fp, version);
+            var templateCode = MsiInstallerCodes.TemplateProductCode(version);
             MsiOle.UpdateStringStreams(work, (pool, data) =>
             {
                 var map = MsiStringPool.PlaceholderMap(server, fp, token);
@@ -47,6 +48,9 @@ public static class MsiPropertyPatcher
                     {
                         [MsiInstallerCodes.ProductCodePlaceholder] = MsiInstallerCodes.Format(productCode),
                         [MsiInstallerCodes.ProductCodePlaceholder.Trim('{', '}')] =
+                            productCode.ToString("D").ToUpperInvariant(),
+                        [MsiInstallerCodes.Format(templateCode)] = MsiInstallerCodes.Format(productCode),
+                        [templateCode.ToString("D").ToUpperInvariant()] =
                             productCode.ToString("D").ToUpperInvariant(),
                     });
             });
@@ -62,6 +66,51 @@ public static class MsiPropertyPatcher
         finally
         {
             TryDelete(work);
+        }
+    }
+
+    public static void StampTemplateProductCode(string msiPath, string version)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(msiPath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(version);
+        if (!File.Exists(msiPath))
+        {
+            throw new FileNotFoundException("MSI не найден.", msiPath);
+        }
+
+        var product = MsiInstallerCodes.TemplateProductCode(version);
+        MsiOle.UpdateStringStreams(msiPath, (pool, data) =>
+            MsiStringPool.ReplaceIfPresent(
+                pool,
+                data,
+                new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    [MsiInstallerCodes.ProductCodePlaceholder] = MsiInstallerCodes.Format(product),
+                    [MsiInstallerCodes.ProductCodePlaceholder.Trim('{', '}')] =
+                        product.ToString("D").ToUpperInvariant(),
+                }));
+        EnsureNotPlaceholder(msiPath);
+        using var fs = File.OpenRead(msiPath);
+        var strings = ReadAllStrings(fs);
+        var formatted = MsiInstallerCodes.Format(product);
+        if (!strings.Any(s => string.Equals(s, formatted, StringComparison.OrdinalIgnoreCase)
+                              || string.Equals(s.Trim('{', '}'), product.ToString("D"), StringComparison.OrdinalIgnoreCase)))
+        {
+            throw new InvalidOperationException("После штампа шаблона MSI нет ProductCode версии (template|).");
+        }
+    }
+
+    public static void EnsureNotPlaceholder(string msiPath)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(msiPath);
+        using var fs = File.OpenRead(msiPath);
+        var strings = ReadAllStrings(fs);
+        var ph = MsiInstallerCodes.ProductCodePlaceholder;
+        if (strings.Any(s =>
+                string.Equals(s, ph, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(s.Trim('{', '}'), ph.Trim('{', '}'), StringComparison.OrdinalIgnoreCase)))
+        {
+            throw new InvalidOperationException("В выпущенном MSI осталась заглушка ProductCode.");
         }
     }
 

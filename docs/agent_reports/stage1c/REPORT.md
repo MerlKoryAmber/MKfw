@@ -235,3 +235,45 @@ PackageCode и ProductCode — UUID v5 (SHA-1, RFC 4122) от `token + address +
 
 - `Hosts.razor` **521** строк (ориентир §23 450–500) — таблица pending вынесена в `TableRows`, дальше не дробил.
 - WIX1076 ICE61 на same-version MajorUpgrade — ожидаемо от AllowSameVersionUpgrades.
+
+## Раунд 6 (13.12.2026 ~23:30 МСК)
+
+ТЗ: `docs/cursor/TASK-cursor-stage1c-round6.md`. Ветка `feature/stage1c-enroll`. Версия **0.12.5**.
+
+### Первые прогоны (сырые числа)
+
+| Прогон | Failed | Passed | Skipped | Total | Что упало |
+|--------|--------|--------|---------|-------|-----------|
+| `Stage1cRound6` до двухфазного renew / recheck system | **3** | **2** | **0** | **5** | `Renew_потерянный_ответ…`: poll старым **Forbidden** (ожидали OK). `Pending_renew_дважды…`: «Сертификат отозван или неизвестен» на втором renew. `Автоотклонение_system…`: RejectExpired вернул **1**, ожидали **0**. Прошли: `TemplateProductCode_…`; `Rpm_два_сбора_…` (nFPM был в `tools/.cache`). |
+| `Stage1cRound5`+`Round6` после правок | **0** | **14** | **0** | **14** | |
+| Полный `dotnet test` Release | **0** | **368** | **1** | **369** | Duration **1 m 11 s** |
+
+### Что сделано (п.1–4)
+
+1. `AgentCertificate.ApplicationId` (миграция `AddCertApplicationIdStage1c`). `RenewAsync` не отзывает current и не трогает кэш старого; poll (Pending и Approved) отзывает более ранние сертификаты той же заявки. «Ожидают» — группа по `ApplicationId`; «Принять» по любому отпечатку заявки — последний живой.
+2. `MsiInstallerCodes.TemplateProductCode(version)` = UUID v5 `template|`. `publish.ps1` штампует шаблон и падает, если в MSI заглушка `{A1B2C3D4-…}`. Пакет токена подменяет ProductCode шаблона на `product|…`.
+3. `RejectCoreAsync` для `system`: повторная проверка «ещё ожидает и просрочена»; принятый между выборкой и отклонением хост не отклоняется.
+4. nFPM: `SOURCE_DATE_EPOCH=946684800`, mtime `2000-01-01T00:00:00Z` у enroll.json / unit / конфиг / бинарника; тест двух сборов с очисткой кэша.
+
+### Проверки (сырые числа)
+
+| Проверка | Результат |
+|----------|-----------|
+| `dotnet build` Release | **0** ошибок, **0** предупреждений |
+| `dotnet test` Release | **Failed: 0**, **Passed: 368**, **Skipped: 1** (Etw smoke), **Total: 369**, Duration **1 m 11 s** |
+| `tools/publish.ps1` | Версия **0.12.5**; MSI **29 884.0 КБ**; RPM **35 200.8 КБ**; DEB **34 206.3 КБ**; server **378.7 МБ**; wix validate **WIX1076 ICE61** |
+| `dist/` | Оставлены **0.12.4**, **0.12.5** (удалён **0.12.3**) |
+
+### ✅ Проверено автоматически
+
+- Сборка 0/0; полный тест 368+1 skip.
+- `Stage1cRound6Tests`: потерянный renew → poll старым 200 → повторный renew → poll новым отзывает старые; две продления Pending — одна строка, принять по первому отпечатку, poll последним 200; ProductCode шаблона; автоотклонение не трогает Approved; RPM sha совпал (nFPM был).
+
+### 👀 Требует ручной проверки
+
+- msiexec / лаба — вне ТЗ. Шаблон N→N+1 на живой Windows (1638 не должно быть у шаблонов разных версий).
+
+### Хвосты раунда 6
+
+- `HostApprovalService` ~360 строк — `RULE-EXCEPTION` §23.
+- `Hosts.razor` 521 — как в р.5.

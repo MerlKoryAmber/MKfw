@@ -160,6 +160,7 @@ public sealed class EnrollService(
             {
                 Thumbprint = issued.Thumbprint,
                 HostId = host.Id,
+                ApplicationId = Guid.NewGuid(),
                 SerialNumber = issued.SerialNumber,
                 NotBeforeUtc = issued.NotBeforeUtc,
                 NotAfterUtc = issued.NotAfterUtc,

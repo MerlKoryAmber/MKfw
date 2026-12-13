@@ -52,13 +52,12 @@ public sealed class Stage1cRound5Tests : IClassFixture<MkFwWebApplicationFactory
             var db = scope.ServiceProvider.GetRequiredService<MkFwDbContext>();
             var host = await db.Hosts.Include(h => h.Certificates).FirstAsync(h => h.Id == hostId);
             var live = host.Certificates.Where(c => c.RevokedAtUtc is null).ToList();
-            Assert.Single(live);
-            Assert.Equal(newThumb, live[0].Thumbprint, StringComparer.OrdinalIgnoreCase);
+            Assert.Contains(live, c => string.Equals(c.Thumbprint, newThumb, StringComparison.OrdinalIgnoreCase));
             var items = await scope.ServiceProvider.GetRequiredService<HostAdminService>().ListAsync();
             var row = items.First(h => h.Id == hostId);
             Assert.Single(row.PendingApplications ?? []);
             await scope.ServiceProvider.GetRequiredService<HostApprovalService>()
-                .ApproveByThumbprintsAsync([live[0].Thumbprint], "admin", UserRole.Admin);
+                .ApproveByThumbprintsAsync([newThumb], "admin", UserRole.Admin);
         }
 
         var poll = await client.SendAsync(Mtls(loaded, HttpMethod.Post, "/api/agent/poll", Poll("wait-r5")));
@@ -218,7 +217,16 @@ public sealed class Stage1cRound5Tests : IClassFixture<MkFwWebApplicationFactory
             // заявка изменилась параллельно
         }
 
-        _ = await renewTask;
+        var renewResp = await renewTask;
+        if (renewResp.IsSuccessStatusCode)
+        {
+            var body = JsonSerializer.Deserialize<RenewResponse>(await renewResp.Content.ReadAsStringAsync(), JsonOptions)!;
+            using var pem = X509Certificate2.CreateFromPem(body.CertificatePem);
+            using var withKey = pem.CopyWithPrivateKey(ecdsa);
+            var loaded = LoadPfx(withKey);
+            var poll = await client.SendAsync(Mtls(loaded, HttpMethod.Post, "/api/agent/poll", Poll("race5")));
+            Assert.Equal(HttpStatusCode.OK, poll.StatusCode);
+        }
 
         await using (var scope = _factory.Services.CreateAsyncScope())
         {

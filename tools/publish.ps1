@@ -152,6 +152,26 @@ function Build-Msi {
     if ($LASTEXITCODE -ne 0) {
         Write-Warning "wix msi validate вернул код $LASTEXITCODE (продолжаем)."
     }
+
+    Stamp-TemplateMsi -MsiPath $OutMsi -Version $Version
+    $bytes = [System.IO.File]::ReadAllBytes($OutMsi)
+    $ascii = [System.Text.Encoding]::ASCII.GetString($bytes)
+    if ($ascii.Contains("A1B2C3D4-E5F6-4789-8BCD-111111111111")) {
+        throw "В выпущенном MSI осталась заглушка ProductCode."
+    }
+}
+
+function Stamp-TemplateMsi {
+    param(
+        [string]$MsiPath,
+        [string]$Version
+    )
+    $stampCs = Join-Path $repoRoot "tools\StampMsiTemplate.cs"
+    Write-Host "stamp template ProductCode → $MsiPath"
+    & $dotnet run --file $stampCs -- $MsiPath $Version
+    if ($LASTEXITCODE -ne 0) {
+        throw "StampMsiTemplate failed"
+    }
 }
 
 function Build-LinuxPackages {
@@ -178,13 +198,25 @@ function Build-LinuxPackages {
     $rpmOut = Join-Path $PackagesDir $rpmName
     $debOut = Join-Path $PackagesDir $debName
 
-    Write-Host "nfpm package rpm → $rpmOut"
-    & $nfpm package -f $tmpYaml -p rpm -t $rpmOut
-    if ($LASTEXITCODE -ne 0) { throw "nfpm rpm failed" }
+    $prevEpoch = $env:SOURCE_DATE_EPOCH
+    $env:SOURCE_DATE_EPOCH = "946684800"
+    try {
+        Write-Host "nfpm package rpm → $rpmOut"
+        & $nfpm package -f $tmpYaml -p rpm -t $rpmOut
+        if ($LASTEXITCODE -ne 0) { throw "nfpm rpm failed" }
 
-    Write-Host "nfpm package deb → $debOut"
-    & $nfpm package -f $tmpYaml -p deb -t $debOut
-    if ($LASTEXITCODE -ne 0) { throw "nfpm deb failed" }
+        Write-Host "nfpm package deb → $debOut"
+        & $nfpm package -f $tmpYaml -p deb -t $debOut
+        if ($LASTEXITCODE -ne 0) { throw "nfpm deb failed" }
+    }
+    finally {
+        if ($null -eq $prevEpoch) {
+            Remove-Item Env:SOURCE_DATE_EPOCH -ErrorAction SilentlyContinue
+        }
+        else {
+            $env:SOURCE_DATE_EPOCH = $prevEpoch
+        }
+    }
 
     Write-Sha256Sidecar $rpmOut
     Write-Sha256Sidecar $debOut

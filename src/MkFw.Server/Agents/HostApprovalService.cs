@@ -7,6 +7,7 @@ using MkFw.Server.Users;
 
 namespace MkFw.Server.Agents;
 
+// # [RULE-EXCEPTION: CLAUDE.md §23] HostApprovalService ~360 строк — принять/отклонить/автоотклонение одной заявки, не дробил в раунде 6.
 public sealed class HostApprovalService(
     MkFwDbContext db,
     IAuditService audit,
@@ -88,18 +89,33 @@ public sealed class HostApprovalService(
 
         var revokedThumbs = new List<string>();
         var activateThumbs = new List<(string Thumb, Guid HostId)>();
+        var seenApps = new HashSet<Guid>();
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-        foreach (var chosen in certs)
+        foreach (var clicked in certs)
         {
-            var host = chosen.Host;
-            if (chosen.RevokedAtUtc is not null)
+            var host = clicked.Host;
+            var appId = clicked.ApplicationId;
+            if (appId != Guid.Empty && !seenApps.Add(appId))
             {
                 continue;
             }
 
-            var isApp = chosen.IsPendingReplacement
+            var latest = host.Certificates
+                .Where(c => c.RevokedAtUtc is null
+                            && (appId == Guid.Empty
+                                ? string.Equals(c.Thumbprint, clicked.Thumbprint, StringComparison.OrdinalIgnoreCase)
+                                : c.ApplicationId == appId))
+                .OrderByDescending(c => c.IssuedAtUtc)
+                .ThenByDescending(c => c.RequestedAtUtc)
+                .FirstOrDefault();
+            if (latest is null)
+            {
+                continue;
+            }
+
+            var isApp = latest.IsPendingReplacement
                         || host.ApprovalState == ApprovalState.Pending;
             if (!isApp)
             {
@@ -108,25 +124,25 @@ public sealed class HostApprovalService(
 
             foreach (var other in host.Certificates.Where(c =>
                          c.RevokedAtUtc is null
-                         && !string.Equals(c.Thumbprint, chosen.Thumbprint, StringComparison.OrdinalIgnoreCase)))
+                         && !string.Equals(c.Thumbprint, latest.Thumbprint, StringComparison.OrdinalIgnoreCase)))
             {
                 other.RevokedAtUtc = now;
                 revokedThumbs.Add(other.Thumbprint);
             }
 
-            chosen.IsPendingReplacement = false;
-            ApplyRequestedIdentity(host, chosen);
+            latest.IsPendingReplacement = false;
+            ApplyRequestedIdentity(host, latest);
             host.ApprovalState = ApprovalState.Approved;
             host.IsRevoked = false;
             host.RevokedAtUtc = null;
             host.RevokedBy = null;
             host.ApprovalRevision++;
-            activateThumbs.Add((chosen.Thumbprint, host.Id));
+            activateThumbs.Add((latest.Thumbprint, host.Id));
             await audit.WriteAsync(
                     actorLogin,
                     AuditActions.HostApprove,
                     host.Id.ToString("D"),
-                    after: $"{host.Hostname}; cert={chosen.Thumbprint}",
+                    after: $"{host.Hostname}; cert={latest.Thumbprint}",
                     cancellationToken: cancellationToken)
                 .ConfigureAwait(false);
         }
@@ -194,14 +210,15 @@ public sealed class HostApprovalService(
         await RejectCoreAsync(hostIds, actorLogin, cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task RejectCoreAsync(
+    private async Task<int> RejectCoreAsync(
         IReadOnlyCollection<Guid> hostIds,
         string actorLogin,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        DateTimeOffset? expireIfRequestedBeforeUtc = null)
     {
         if (hostIds.Count == 0)
         {
-            return;
+            return 0;
         }
 
         var now = DateTimeOffset.UtcNow;
@@ -213,11 +230,30 @@ public sealed class HostApprovalService(
 
         var dropThumbs = new List<string>();
         var dropHosts = new List<Guid>();
+        var processed = 0;
         try
         {
         foreach (var host in hosts)
         {
             var pendingCerts = host.Certificates.Where(c => c.RevokedAtUtc is null && c.IsPendingReplacement).ToList();
+            if (string.Equals(actorLogin, "system", StringComparison.Ordinal)
+                && expireIfRequestedBeforeUtc is { } cutoff)
+            {
+                pendingCerts = pendingCerts
+                    .Where(c => c.RequestedAtUtc is not null && c.RequestedAtUtc < cutoff)
+                    .ToList();
+                var hostExpiredPending = host.ApprovalState == ApprovalState.Pending
+                                         && !host.IsRevoked
+                                         && host.Certificates.Any(c =>
+                                             c.RevokedAtUtc is null
+                                             && c.RequestedAtUtc is not null
+                                             && c.RequestedAtUtc < cutoff);
+                if (!hostExpiredPending && pendingCerts.Count == 0)
+                {
+                    continue;
+                }
+            }
+
             if (host.ApprovalState == ApprovalState.Approved && pendingCerts.Count > 0)
             {
                 foreach (var c in pendingCerts)
@@ -226,6 +262,7 @@ public sealed class HostApprovalService(
                     dropThumbs.Add(c.Thumbprint);
                 }
 
+                processed++;
                 host.ApprovalRevision++;
                 await audit.WriteAsync(
                         actorLogin,
@@ -242,6 +279,7 @@ public sealed class HostApprovalService(
                 continue;
             }
 
+            processed++;
             host.ApprovalState = ApprovalState.Rejected;
             host.ApprovalRevision++;
             host.IsRevoked = true;
@@ -279,10 +317,18 @@ public sealed class HostApprovalService(
         {
             certCache.RemoveHost(id);
         }
+
+        return processed;
     }
+
+    public Task<int> RejectExpiredApplicationsAsync(
+        int olderThanDays,
+        CancellationToken cancellationToken = default) =>
+        RejectExpiredApplicationsAsync(olderThanDays, preselectedHostIds: null, cancellationToken);
 
     public async Task<int> RejectExpiredApplicationsAsync(
         int olderThanDays,
+        IReadOnlyCollection<Guid>? preselectedHostIds,
         CancellationToken cancellationToken = default)
     {
         if (olderThanDays <= 0)
@@ -291,25 +337,26 @@ public sealed class HostApprovalService(
         }
 
         var cutoff = DateTimeOffset.UtcNow.AddDays(-olderThanDays);
-        var ids = await db.Hosts
-            .Where(h =>
-                (h.ApprovalState == ApprovalState.Pending && !h.IsRevoked
-                    && h.Certificates.Any(c => c.RevokedAtUtc == null
+        var ids = preselectedHostIds is { Count: > 0 }
+            ? preselectedHostIds.ToList()
+            : await db.Hosts
+                .Where(h =>
+                    (h.ApprovalState == ApprovalState.Pending && !h.IsRevoked
+                        && h.Certificates.Any(c => c.RevokedAtUtc == null
+                                                   && c.RequestedAtUtc != null
+                                                   && c.RequestedAtUtc < cutoff))
+                    || h.Certificates.Any(c => c.RevokedAtUtc == null
+                                               && c.IsPendingReplacement
                                                && c.RequestedAtUtc != null
                                                && c.RequestedAtUtc < cutoff))
-                || h.Certificates.Any(c => c.RevokedAtUtc == null
-                                           && c.IsPendingReplacement
-                                           && c.RequestedAtUtc != null
-                                           && c.RequestedAtUtc < cutoff))
-            .Select(h => h.Id)
-            .ToListAsync(cancellationToken)
-            .ConfigureAwait(false);
+                .Select(h => h.Id)
+                .ToListAsync(cancellationToken)
+                .ConfigureAwait(false);
         if (ids.Count == 0)
         {
             return 0;
         }
 
-        await RejectCoreAsync(ids, "system", cancellationToken).ConfigureAwait(false);
-        return ids.Count;
+        return await RejectCoreAsync(ids, "system", cancellationToken, cutoff).ConfigureAwait(false);
     }
 }
