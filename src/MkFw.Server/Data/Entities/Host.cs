@@ -46,6 +46,12 @@ public sealed class Host
 
     public DateTimeOffset EnrolledAtUtc { get; set; }
 
+    public ApprovalState ApprovalState { get; set; } = ApprovalState.Approved;
+
+    public Guid? EnrollTokenId { get; set; }
+
+    public EnrollToken? EnrollToken { get; set; }
+
     public DateTimeOffset? LastSeenAtUtc { get; set; }
 
     public bool IsRevoked { get; set; }

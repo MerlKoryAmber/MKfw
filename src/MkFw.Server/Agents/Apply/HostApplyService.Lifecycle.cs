@@ -107,6 +107,11 @@ public sealed partial class HostApplyService
             return null;
         }
 
+        if (!HostApprovalGate.ParticipatesInOperations(host))
+        {
+            return null;
+        }
+
         var cfgMode = await effective.ResolveAsync(host, ct).ConfigureAwait(false);
         if (cfgMode.Mode != HostMode.Enforce)
         {
@@ -165,6 +170,8 @@ public sealed partial class HostApplyService
                 StatusCode = StatusCodes.Status403Forbidden,
             };
         }
+
+        HostApprovalGate.EnsureApprovedForAgentOps(host);
 
         var status = request.Status?.Trim() ?? string.Empty;
 
@@ -257,6 +264,8 @@ public sealed partial class HostApplyService
                 StatusCode = StatusCodes.Status403Forbidden,
             };
         }
+
+        HostApprovalGate.EnsureApprovedForAgentOps(host);
 
         if (request.Version != host.DesiredVersion
             || !string.Equals(request.Hash, host.DesiredHash, StringComparison.OrdinalIgnoreCase))

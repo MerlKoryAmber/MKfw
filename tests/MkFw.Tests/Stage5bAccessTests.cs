@@ -71,7 +71,7 @@ public sealed class Stage5bAccessTests
         await Assert.ThrowsAsync<PanelAccessException>(() =>
             objects.CreateAsync("x", NetObjectKind.Addresses, "10.0.0.6", null, audLogin, UserRole.Auditor));
         await Assert.ThrowsAsync<PanelAccessException>(() =>
-            tokens.CreateAsync(audLogin, UserRole.Auditor, EnrollTokenKind.Single, "t", null, null));
+            tokens.CreateAsync(audLogin, UserRole.Auditor, "t", null, null));
 
         // Наблюдатель — как раньше
         await AuthTestHelper.EnsureReadOnlyUserAsync(fx);

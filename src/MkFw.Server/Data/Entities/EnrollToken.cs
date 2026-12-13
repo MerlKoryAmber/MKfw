@@ -6,8 +6,11 @@ public sealed class EnrollToken
 
     public EnrollTokenKind Kind { get; set; }
 
-    /// <summary>SHA-256 (hex, нижний регистр) от сырого токена. Сам токен не хранится.</summary>
+    /// <summary>SHA-256 (hex, нижний регистр) от сырого токена.</summary>
     public required string TokenHash { get; set; }
+
+    /// <summary>Зашифрованный сырой токен (Data Protection) для сборки пакетов. У старых — null.</summary>
+    public string? TokenProtected { get; set; }
 
     public required string Name { get; set; }
 

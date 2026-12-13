@@ -115,6 +115,11 @@ public sealed class MkFwDbContext(DbContextOptions<MkFwDbContext> options) : DbC
         host.Property(x => x.NetStatsOverride).HasConversion<string>().HasMaxLength(32);
         host.Property(x => x.NetStatsStatus).HasConversion<string>().HasMaxLength(32);
         host.Property(x => x.NetStatsStatusReason).HasMaxLength(512);
+        host.Property(x => x.ApprovalState).HasConversion<string>().HasMaxLength(32);
+        host.HasOne(x => x.EnrollToken)
+            .WithMany()
+            .HasForeignKey(x => x.EnrollTokenId)
+            .OnDelete(DeleteBehavior.SetNull);
 
         var hostState = modelBuilder.Entity<HostState>();
         hostState.ToTable("host_states");
@@ -234,6 +239,7 @@ public sealed class MkFwDbContext(DbContextOptions<MkFwDbContext> options) : DbC
         token.HasKey(x => x.Id);
         token.Property(x => x.Kind).HasConversion<string>().HasMaxLength(32);
         token.Property(x => x.TokenHash).HasMaxLength(64).IsRequired();
+        token.Property(x => x.TokenProtected).HasMaxLength(4096);
         token.HasIndex(x => x.TokenHash).IsUnique();
         token.Property(x => x.Name).HasMaxLength(128).IsRequired();
         token.Property(x => x.CreatedBy).HasMaxLength(128).IsRequired();

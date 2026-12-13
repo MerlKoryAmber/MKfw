@@ -23,6 +23,7 @@ public sealed class Worker(
     private int _pollIntervalSeconds = 300;
     private int _jitterPercent = 10;
     private bool _revokedLogged;
+    private DateTimeOffset _lastApprovalLogUtc;
     private TimeSpan _errorBackoff = TimeSpan.FromSeconds(5);
     private MonitoringRuntime? _monitoring;
 
@@ -254,6 +255,21 @@ public sealed class Worker(
         _jitterPercent = Math.Clamp(poll.JitterPercent, 0, 50);
         logger.LogDebug("poll OK: interval={Interval}s renew={Renew} sendState={Send}",
             poll.PollIntervalSeconds, poll.RenewCertificate, poll.SendState);
+
+        if (poll.AwaitingApproval)
+        {
+            var now = DateTimeOffset.UtcNow;
+            var logEvery = poll.ApprovalLogIntervalMinutes > 0 ? poll.ApprovalLogIntervalMinutes : 15;
+            if (_lastApprovalLogUtc == default || now - _lastApprovalLogUtc >= TimeSpan.FromMinutes(logEvery))
+            {
+                logger.LogInformation(
+                    "Ожидает подтверждения администратора в панели; опрос продолжается каждые {Interval} с.",
+                    poll.PollIntervalSeconds);
+                _lastApprovalLogUtc = now;
+            }
+
+            return;
+        }
 
         _monitoring?.ApplyPoll(poll, opts.ServerUrl, dataDir);
         if (_monitoring is not null)

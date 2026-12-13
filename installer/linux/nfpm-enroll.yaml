@@ -1,0 +1,56 @@
+# nFPM: пакет с вшитым enroll.json (этап 1c). Подстановка — AgentEnrollPackageService.
+name: mkfw-agent
+arch: amd64
+platform: linux
+version: ${VERSION}
+release: "1"
+section: admin
+priority: optional
+maintainer: MKIdea <noreply@example.local>
+description: |
+  Агент MK FW — централизованное управление файрволом (с параметрами регистрации).
+vendor: MKIdea
+homepage: https://example.local
+license: Proprietary
+contents:
+  - src: ${AGENT_BIN}
+    dst: /opt/mkfw-agent/mkfw-agent
+    file_info:
+      mode: 0755
+  - src: /opt/mkfw-agent/mkfw-agent
+    dst: /usr/bin/mkfw-agent
+    type: symlink
+  - src: ${SERVICE_UNIT}
+    dst: /usr/lib/systemd/system/mkfw-agent.service
+    file_info:
+      mode: 0644
+  - src: ${DEFAULT_CONFIG}
+    dst: /etc/mkfw-agent/agent.json
+    type: config|noreplace
+    file_info:
+      mode: 0644
+  - src: ${ENROLL_JSON}
+    dst: /etc/mkfw-agent/enroll.json
+    file_info:
+      mode: 0600
+  - dst: /etc/mkfw-agent
+    type: dir
+    file_info:
+      mode: 0755
+  - dst: /var/lib/mkfw-agent
+    type: dir
+    file_info:
+      mode: 0700
+      owner: root
+      group: root
+scripts:
+  postinstall: ${SCRIPTS_DIR}/postinstall.sh
+  preremove: ${SCRIPTS_DIR}/preremove.sh
+rpm:
+  compression: gzip
+  packager: MKIdea
+  group: System Environment/Daemons
+deb:
+  compression: gzip
+  fields:
+    Multi-Arch: foreign

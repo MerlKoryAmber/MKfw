@@ -21,7 +21,10 @@ public static class AuditActions
     public const string HostDuplicateSuspected = "host.duplicate_suspected";
     public const string HostIdentityChange = "host.identity_change";
     public const string HostRevoke = "host.revoke";
+    public const string HostApprove = "host.approve";
+    public const string HostReject = "host.reject";
     public const string HostDelete = "host.delete";
+    public const string AgentPackageDownload = "agent.package.download";
     public const string EnrollTokenCreate = "enroll_token.create";
     public const string EnrollTokenRevoke = "enroll_token.revoke";
     public const string AgentCertRenew = "agent.cert_renew";
@@ -82,7 +85,10 @@ public static class AuditActions
             [HostDuplicateSuspected] = "Возможен клон ВМ",
             [HostIdentityChange] = "Смена имени или IP хоста",
             [HostRevoke] = "Отзыв хоста",
+            [HostApprove] = "Подтверждение хоста",
+            [HostReject] = "Отклонение хоста",
             [HostDelete] = "Удаление хоста",
+            [AgentPackageDownload] = "Скачивание пакета агента с токеном",
             [EnrollTokenCreate] = "Создание токена регистрации",
             [EnrollTokenRevoke] = "Отзыв токена регистрации",
             [AgentCertRenew] = "Обновление сертификата агента",

@@ -6,6 +6,7 @@
 @using MkFw.Server.Data.Entities
 @using MkFw.Server.Users
 @inject HostAdminService HostAdmin
+@inject HostApprovalService Approval
 @inject MkFw.Server.Agents.Apply.HostTagService Tags
 @inject AuthenticationStateProvider AuthState
 @inject NavigationManager Nav
@@ -35,6 +36,13 @@
     </div>
 
     <div class="form-actions" style="gap:8px;margin-bottom:8px;flex-wrap:wrap;">
+        <div class="field" style="margin:0;">
+            <label>Вкладка</label>
+            <select class="input" @bind="_listMode">
+                <option value="all">Все хосты</option>
+                <option value="pending">Ожидают подтверждения (@_pendingCount)</option>
+            </select>
+        </div>
         <div class="field" style="margin:0;">
             <label for="f-group">Группа</label>
             <select id="f-group" class="input" @bind="_filterGroup">
@@ -72,6 +80,12 @@
                 <tr>
                     @if (_isAdmin) { <th></th> }
                     <th>Имя</th>
+                    @if (_listMode == "pending")
+                    {
+                        <th>Токен</th>
+                        <th>Регистрация</th>
+                        <th></th>
+                    }
                     <th>ОС</th>
                     <th>Группы</th>
                     <th>Теги</th>
@@ -96,6 +110,18 @@
                         </td>
                     }
                     <td>@h.Hostname</td>
+                    @if (_listMode == "pending")
+                    {
+                        <td>@(h.EnrollTokenName ?? "—")</td>
+                        <td>@FormatMsk(h.EnrolledAtUtc)</td>
+                        <td @onclick:stopPropagation="true">
+                            @if (_isAdmin)
+                            {
+                                <button type="button" class="btn btn-sm btn-primary" @onclick="() => ApproveOneAsync(h.Id)">Принять</button>
+                                <button type="button" class="btn btn-sm btn-secondary" @onclick="() => RejectOneAsync(h.Id)">Отклонить</button>
+                            }
+                        </td>
+                    }
                     <td>@OsLabel(h)</td>
                     <td>@(h.Groups is { Count: > 0 } ? string.Join(", ", h.Groups) : "—")</td>
                     <td>@(h.Tags is { Count: > 0 } ? string.Join(", ", h.Tags) : "—")</td>
@@ -139,8 +165,11 @@
     private HashSet<Guid> _checked = [];
     private List<string> _groupNames = [];
     private List<string> _tagNames = [];
+    private string _listMode = "all";
+    private int _pendingCount;
 
     private List<HostListItem> Filtered => _items
+        .Where(h => _listMode != "pending" || h.ApprovalState == ApprovalState.Pending)
         .Where(h => string.IsNullOrEmpty(_filterGroup) || (h.Groups?.Contains(_filterGroup) ?? false))
         .Where(h => string.IsNullOrEmpty(_filterTag) || (h.Tags?.Any(t => string.Equals(t, _filterTag, StringComparison.OrdinalIgnoreCase)) ?? false))
         .ToList();
@@ -151,6 +180,12 @@
         _actor = state.User.Identity?.Name ?? "";
         _actorRole = PanelClaims.GetRole(state.User) ?? UserRole.ReadOnly;
         _isAdmin = PanelPermissions.Has(_actorRole, PanelPermissions.HostsEdit);
+        var uri = Nav.ToAbsoluteUri(Nav.Uri);
+        if (Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(uri.Query).ContainsKey("pending"))
+        {
+            _listMode = "pending";
+        }
+
         await ReloadAsync();
     }
 
@@ -165,6 +200,7 @@
     private async Task ReloadAsync()
     {
         _items = (await HostAdmin.ListAsync()).ToList();
+        _pendingCount = _items.Count(h => h.ApprovalState == ApprovalState.Pending);
         _groupNames = _items.SelectMany(h => h.Groups ?? []).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => x).ToList();
         _tagNames = _items.SelectMany(h => h.Tags ?? []).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => x).ToList();
         if (HostId is Guid id)
@@ -201,6 +237,44 @@
     }
 
     private void Open(Guid id) => Nav.NavigateTo($"/hosts/{id}");
+
+    private async Task ApproveOneAsync(Guid id)
+    {
+        try
+        {
+            await Approval.ApproveAsync([id], _actor, _actorRole);
+            _ok = "Хост принят.";
+            _error = null;
+            await ReloadAsync();
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+    }
+
+    private Task RejectOneAsync(Guid id)
+    {
+        if (_confirm is null) return Task.CompletedTask;
+        return _confirm.ShowAsync(
+            "Отклонить хост? Сертификат будет отозван.",
+            async () =>
+            {
+                try
+                {
+                    await Approval.RejectAsync([id], _actor, _actorRole);
+                    _ok = "Хост отклонён.";
+                    _error = null;
+                    await ReloadAsync();
+                }
+                catch (Exception ex)
+                {
+                    _error = ex.Message;
+                }
+            },
+            title: "Отклонение хоста",
+            confirmText: "Отклонить");
+    }
 
     private Task ConfirmRevoke()
     {

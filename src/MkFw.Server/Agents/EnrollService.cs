@@ -56,10 +56,7 @@ public sealed class EnrollService(
             .FirstOrDefaultAsync(t => t.TokenHash == tokenHash, cancellationToken)
             .ConfigureAwait(false);
 
-        if (token is null
-            || token.RevokedAtUtc is not null
-            || token.ExpiresAtUtc < now
-            || token.UsedCount >= token.MaxUses)
+        if (token is null || !EnrollTokenRules.IsValid(token, now))
         {
             throw new AgentProtocolException("Токен регистрации недействителен.")
             {
@@ -94,8 +91,8 @@ public sealed class EnrollService(
             var consumed = await db.EnrollTokens
                 .Where(t => t.Id == tokenId
                             && t.RevokedAtUtc == null
-                            && t.ExpiresAtUtc >= now
-                            && t.UsedCount < t.MaxUses)
+                            && t.ExpiresAtUtc > now
+                            && (t.MaxUses == 0 || t.UsedCount < t.MaxUses))
                 .ExecuteUpdateAsync(
                     s => s.SetProperty(t => t.UsedCount, t => t.UsedCount + 1)
                           .SetProperty(t => t.LastUsedAtUtc, now),
@@ -125,12 +122,19 @@ public sealed class EnrollService(
                     AgentVersion = string.Empty,
                     Mode = HostMode.MonitorOnly,
                     EnrolledAtUtc = now,
+                    ApprovalState = ApprovalState.Pending,
+                    EnrollTokenId = token.Id,
                 };
                 db.Hosts.Add(host);
             }
             else
             {
                 host = existing;
+                host.EnrollTokenId = token.Id;
+                if (host.ApprovalState == ApprovalState.Rejected)
+                {
+                    host.ApprovalState = ApprovalState.Pending;
+                }
                 // Флаг «возможен клон» ставит CloneDetector, когда после этой перерегистрации кто-то
                 // придёт со старым сертификатом. Сама перерегистрация (переустановка) флаг снимает.
                 host.DuplicateSuspected = false;

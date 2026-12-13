@@ -37,7 +37,15 @@ public sealed class PollService(
             .FirstOrDefaultAsync(h => h.Id == hostId, cancellationToken)
             .ConfigureAwait(false);
 
-        if (host is null || host.IsRevoked)
+        if (host is null)
+        {
+            throw new AgentProtocolException("Хост отозван или не найден.")
+            {
+                StatusCode = StatusCodes.Status403Forbidden,
+            };
+        }
+
+        if (host.IsRevoked)
         {
             throw new AgentProtocolException("Хост отозван или не найден.")
             {
@@ -47,6 +55,8 @@ public sealed class PollService(
 
         var now = DateTimeOffset.UtcNow;
         lastSeen.Touch(hostId, now);
+
+        var awaiting = host.ApprovalState != ApprovalState.Approved;
 
         // После renew: опрос с новым сертификатом → отзываем остальные активные.
         var thumb = NormalizeThumb(certThumbprint);
@@ -128,6 +138,29 @@ public sealed class PollService(
                         || !string.Equals(request.RulesHash, knownRules, StringComparison.OrdinalIgnoreCase)
                         || !string.Equals(request.PortsHash, knownPorts, StringComparison.OrdinalIgnoreCase);
 
+        if (awaiting)
+        {
+            var logMin = await settings
+                .GetIntAsync(SettingRegistry.AgentApprovalLogIntervalMinutesKey, cancellationToken)
+                .ConfigureAwait(false);
+            return new PollResponse
+            {
+                PollIntervalSeconds = pollInterval,
+                JitterPercent = jitter,
+                RenewCertificate = renew,
+                Mode = HostMode.MonitorOnly.ToString(),
+                SendState = false,
+                NetStatsEnabled = false,
+                NetStatsBatchIntervalMinutes = 0,
+                NetStatsMaxPerBatch = 0,
+                NetStatsAgentBufferMb = 0,
+                DesiredVersion = 0,
+                ClearRules = false,
+                AwaitingApproval = true,
+                ApprovalLogIntervalMinutes = logMin,
+            };
+        }
+
         var cfg = await effective.ResolveAsync(host, cancellationToken).ConfigureAwait(false);
         var netEnabled = cfg.NetStatsEnabled;
         var batchInterval = await settings
@@ -156,6 +189,8 @@ public sealed class PollService(
                 ? host.DesiredVersion
                 : 0,
             ClearRules = host.ApplyStatus == ApplyStatus.PendingClear,
+            AwaitingApproval = false,
+            ApprovalLogIntervalMinutes = 0,
         };
     }
 
@@ -177,6 +212,8 @@ public sealed class PollService(
                 StatusCode = StatusCodes.Status403Forbidden,
             };
         }
+
+        HostApprovalGate.EnsureApprovedForAgentOps(host);
 
         var lifetime = await settings.GetIntAsync(SettingRegistry.AgentCertLifetimeDaysKey, cancellationToken)
             .ConfigureAwait(false);

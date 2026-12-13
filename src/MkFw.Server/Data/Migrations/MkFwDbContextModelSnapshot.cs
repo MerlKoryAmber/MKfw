@@ -135,6 +135,10 @@ namespace MkFw.Server.Data.Migrations
                         .HasMaxLength(64)
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("TokenProtected")
+                        .HasMaxLength(4096)
+                        .HasColumnType("TEXT");
+
                     b.Property<int>("UsedCount")
                         .HasColumnType("INTEGER");
 
@@ -169,6 +173,11 @@ namespace MkFw.Server.Data.Migrations
                         .HasMaxLength(32)
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("ApprovalState")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("Comment")
                         .HasMaxLength(512)
                         .HasColumnType("TEXT");
@@ -182,6 +191,9 @@ namespace MkFw.Server.Data.Migrations
 
                     b.Property<bool>("DuplicateSuspected")
                         .HasColumnType("INTEGER");
+
+                    b.Property<Guid?>("EnrollTokenId")
+                        .HasColumnType("TEXT");
 
                     b.Property<long>("EnrolledAtUtc")
                         .HasColumnType("INTEGER");
@@ -259,6 +271,8 @@ namespace MkFw.Server.Data.Migrations
                         .HasColumnType("TEXT");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("EnrollTokenId");
 
                     b.HasIndex("MachineId")
                         .IsUnique();
@@ -977,6 +991,16 @@ namespace MkFw.Server.Data.Migrations
                         .IsRequired();
 
                     b.Navigation("Host");
+                });
+
+            modelBuilder.Entity("MkFw.Server.Data.Entities.Host", b =>
+                {
+                    b.HasOne("MkFw.Server.Data.Entities.EnrollToken", "EnrollToken")
+                        .WithMany()
+                        .HasForeignKey("EnrollTokenId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.Navigation("EnrollToken");
                 });
 
             modelBuilder.Entity("MkFw.Server.Data.Entities.HostDesiredState", b =>

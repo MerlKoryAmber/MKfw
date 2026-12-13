@@ -29,6 +29,7 @@ public sealed class HostAdminService(
         var hosts = await db.Hosts.AsNoTracking()
             .Include(h => h.Certificates)
             .Include(h => h.Tags)
+            .Include(h => h.EnrollToken)
             .OrderBy(h => h.Hostname)
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
@@ -54,6 +55,7 @@ public sealed class HostAdminService(
         var host = await db.Hosts.AsNoTracking()
             .Include(h => h.Certificates)
             .Include(h => h.Tags)
+            .Include(h => h.EnrollToken)
             .FirstOrDefaultAsync(h => h.Id == hostId, cancellationToken)
             .ConfigureAwait(false);
         return host is null
@@ -147,7 +149,8 @@ public sealed class HostAdminService(
         return new HostDashboardStats(
             Online: items.Count(i => i.Status == HostConnectionStatus.Online),
             Offline: items.Count(i => i.Status == HostConnectionStatus.Offline),
-            Revoked: items.Count(i => i.Status == HostConnectionStatus.Revoked));
+            Revoked: items.Count(i => i.Status == HostConnectionStatus.Revoked),
+            PendingApproval: items.Count(i => i.ApprovalState == ApprovalState.Pending));
     }
 
     public string GetCaFingerprint() => issuer.GetCaFingerprintSha256Hex();
@@ -241,6 +244,8 @@ public sealed class HostAdminService(
         return new HostListItem(
             Id: host.Id,
             Hostname: host.Hostname,
+            ApprovalState: host.ApprovalState,
+            EnrollTokenName: host.EnrollToken?.Name,
             OsFamily: host.OsFamily,
             OsName: host.OsName,
             OsVersion: host.OsVersion,
@@ -287,6 +292,8 @@ public enum HostConnectionStatus
 public sealed record HostListItem(
     Guid Id,
     string Hostname,
+    ApprovalState ApprovalState,
+    string? EnrollTokenName,
     OsFamily OsFamily,
     string OsName,
     string OsVersion,
@@ -321,4 +328,4 @@ public sealed record HostListItem(
     string? HostRulesEnabledSourceRu = null,
     IReadOnlyList<Apply.HostGroupMembershipInfo>? GroupDetails = null);
 
-public sealed record HostDashboardStats(int Online, int Offline, int Revoked);
+public sealed record HostDashboardStats(int Online, int Offline, int Revoked, int PendingApproval);

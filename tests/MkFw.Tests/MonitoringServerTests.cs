@@ -397,7 +397,7 @@ public sealed class MonitoringServerTests : IClassFixture<MkFwWebApplicationFact
         await using var scope = _factory.Services.CreateAsyncScope();
         var tokens = scope.ServiceProvider.GetRequiredService<EnrollTokenService>();
         var (_, raw) = await tokens.CreateAsync(
-            "admin", UserRole.Admin, EnrollTokenKind.Single, "mon-" + Guid.NewGuid().ToString("N")[..6], null, null);
+            "admin", UserRole.Admin, "mon-" + Guid.NewGuid().ToString("N")[..6], null, null);
 
         var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         var csr = new CertificateRequest("CN=tmp", key, HashAlgorithmName.SHA256).CreateSigningRequestPem();
@@ -417,6 +417,8 @@ public sealed class MonitoringServerTests : IClassFixture<MkFwWebApplicationFact
         var body = await resp.Content.ReadAsStringAsync();
         Assert.True(resp.IsSuccessStatusCode, body);
         var enroll = JsonSerializer.Deserialize<EnrollResponse>(body, JsonOptions)!;
+        var approval = scope.ServiceProvider.GetRequiredService<HostApprovalService>();
+        await approval.ApproveAsync([enroll.HostId], "admin", UserRole.Admin);
         using var cert = X509Certificate2.CreateFromPem(enroll.CertificatePem);
         using var withKey = cert.CopyWithPrivateKey(key);
         var loaded = X509CertificateLoader.LoadPkcs12(

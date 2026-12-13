@@ -16,6 +16,8 @@ $NfpmVersion = "2.49.2"
 $NfpmZipName = "nfpm_${NfpmVersion}_Windows_x86_64.zip"
 $NfpmSha256 = "bff0281ea31e9606b203809750309073b7a721bac09e6d866b9b917125c73aa0"
 $NfpmUrl = "https://github.com/goreleaser/nfpm/releases/download/v$NfpmVersion/$NfpmZipName"
+$NfpmLinuxTar = "nfpm_${NfpmVersion}_Linux_x86_64.tar.gz"
+$NfpmLinuxUrl = "https://github.com/goreleaser/nfpm/releases/download/v$NfpmVersion/$NfpmLinuxTar"
 
 function Get-ProductVersion {
     $propsPath = Join-Path $repoRoot "Directory.Build.props"
@@ -237,6 +239,34 @@ Copy-Item -LiteralPath (Join-Path $agentWinDist "mkfw-agent.exe.sha256") -Destin
 Get-ChildItem -LiteralPath $packagesDir -File |
     Where-Object { $_.Name -match '\.(msi|rpm|deb)(\.sha256)?$' } |
     Copy-Item -Destination $packagesInServer -Force
+
+$installerDest = Join-Path $serverDir "installer"
+if (Test-Path (Join-Path $repoRoot "installer\linux")) {
+    if (Test-Path $installerDest) { Remove-Item -LiteralPath $installerDest -Recurse -Force }
+    Copy-Item -LiteralPath (Join-Path $repoRoot "installer\linux") -Destination (Join-Path $installerDest "linux") -Recurse -Force
+}
+
+$serverTools = Join-Path $serverDir "tools"
+New-Item -ItemType Directory -Path $serverTools -Force | Out-Null
+try {
+    $nfpmLinuxCache = Join-Path $repoRoot "tools\.cache\nfpm\$NfpmVersion"
+    $nfpmLinuxBin = Join-Path $nfpmLinuxCache "nfpm"
+    if (-not (Test-Path $nfpmLinuxBin)) {
+        New-Item -ItemType Directory -Path $nfpmLinuxCache -Force | Out-Null
+        $tarPath = Join-Path $nfpmLinuxCache $NfpmLinuxTar
+        Write-Host "Скачивание nFPM (linux x86_64) для сервера…"
+        Invoke-WebRequest -Uri $NfpmLinuxUrl -OutFile $tarPath -UseBasicParsing
+        tar -xzf $tarPath -C $nfpmLinuxCache nfpm
+    }
+    if (Test-Path $nfpmLinuxBin) {
+        Copy-Item -LiteralPath $nfpmLinuxBin -Destination (Join-Path $serverTools "nfpm") -Force
+        $nfpmSha = Get-FileSha256Hex (Join-Path $serverTools "nfpm")
+        Set-Content -LiteralPath (Join-Path $serverTools "nfpm.sha256.txt") -Value "$nfpmSha  nfpm v$NfpmVersion linux-x86_64" -Encoding UTF8
+    }
+}
+catch {
+    Write-Warning "nFPM linux для сервера не скопирован: $_"
+}
 
 Write-Host "Готово:"
 Get-ChildItem -LiteralPath $outRoot -Directory | ForEach-Object {

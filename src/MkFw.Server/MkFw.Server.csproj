@@ -6,6 +6,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\MkFw.Contracts\MkFw.Contracts.csproj" />
+    <ProjectReference Include="..\MkFw.MsiPatch\MkFw.MsiPatch.csproj" />
   </ItemGroup>
 
   <ItemGroup>

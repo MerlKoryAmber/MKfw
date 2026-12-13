@@ -53,6 +53,8 @@ public sealed partial class NetStatsService(
             };
         }
 
+        HostApprovalGate.EnsureApprovedForAgentOps(host);
+
         if (!await IsEffectivelyEnabledAsync(host, cancellationToken).ConfigureAwait(false))
         {
             UpdateCollectorStatus(host, request);

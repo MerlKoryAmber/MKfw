@@ -4,8 +4,7 @@ public static class SettingRegistry
 {
     public const string AgentPollIntervalSecondsKey = "agent.poll_interval_seconds";
     public const string AgentPublicAddressKey = "agent.public_address";
-    public const string AgentEnrollTokenTtlMinutesKey = "agent.enroll_token_ttl_minutes";
-    public const string AgentEnrollGroupTokenMaxDaysKey = "agent.enroll_group_token_max_days";
+    public const string AgentApprovalLogIntervalMinutesKey = "agent.approval_log_interval_minutes";
     public const string AgentEnrollRatePerMinuteKey = "agent.enroll_rate_per_minute";
     public const string AgentCertLifetimeDaysKey = "agent.cert_lifetime_days";
     public const string AgentCertRenewBeforeDaysKey = "agent.cert_renew_before_days";
@@ -58,8 +57,7 @@ public static class SettingRegistry
 
     public const int AgentPollIntervalSecondsDefault = 300;
     public const string AgentPublicAddressDefault = "";
-    public const int AgentEnrollTokenTtlMinutesDefault = 60;
-    public const int AgentEnrollGroupTokenMaxDaysDefault = 7;
+    public const int AgentApprovalLogIntervalMinutesDefault = 15;
     public const int AgentEnrollRatePerMinuteDefault = 30;
     public const int AgentCertLifetimeDaysDefault = 30;
     public const int AgentCertRenewBeforeDaysDefault = 7;
@@ -134,36 +132,20 @@ public static class SettingRegistry
         DefaultValue = AgentPublicAddressDefault,
     };
 
-    public static readonly SettingDefinition AgentEnrollTokenTtlMinutes = new()
+    public static readonly SettingDefinition AgentApprovalLogIntervalMinutes = new()
     {
-        Key = AgentEnrollTokenTtlMinutesKey,
+        Key = AgentApprovalLogIntervalMinutesKey,
         GroupKey = "agents",
         GroupNameRu = "Агенты",
         GroupOrder = 20,
         Order = 30,
-        DisplayNameRu = "Срок разового токена",
-        DescriptionRu = "Через сколько минут разовый токен регистрации перестаёт действовать, если не использован.",
+        DisplayNameRu = "Журнал «ожидает подтверждения»",
+        DescriptionRu = "Как часто агент пишет в журнал, пока хост не подтверждён в панели.",
         ValueType = SettingValueType.Integer,
         UnitRu = "мин",
         Min = 5,
-        Max = 10080,
-        DefaultValue = AgentEnrollTokenTtlMinutesDefault.ToString(),
-    };
-
-    public static readonly SettingDefinition AgentEnrollGroupTokenMaxDays = new()
-    {
-        Key = AgentEnrollGroupTokenMaxDaysKey,
-        GroupKey = "agents",
-        GroupNameRu = "Агенты",
-        GroupOrder = 20,
-        Order = 40,
-        DisplayNameRu = "Наибольший срок группового токена",
-        DescriptionRu = "Верхняя граница срока действия группового токена при создании в панели.",
-        ValueType = SettingValueType.Integer,
-        UnitRu = "дн",
-        Min = 1,
-        Max = 90,
-        DefaultValue = AgentEnrollGroupTokenMaxDaysDefault.ToString(),
+        Max = 1440,
+        DefaultValue = AgentApprovalLogIntervalMinutesDefault.ToString(),
     };
 
     public static readonly SettingDefinition AgentEnrollRatePerMinute = new()
@@ -172,7 +154,7 @@ public static class SettingRegistry
         GroupKey = "agents",
         GroupNameRu = "Агенты",
         GroupOrder = 20,
-        Order = 50,
+        Order = 40,
         DisplayNameRu = "Регистраций в минуту с одного адреса",
         DescriptionRu = "Ограничение частоты POST /api/agent/enroll с одного IP. Сверх лимита — отказ.",
         ValueType = SettingValueType.Integer,
@@ -789,8 +771,7 @@ public static class SettingRegistry
         {
             [AgentPollIntervalSeconds.Key] = AgentPollIntervalSeconds,
             [AgentPublicAddress.Key] = AgentPublicAddress,
-            [AgentEnrollTokenTtlMinutes.Key] = AgentEnrollTokenTtlMinutes,
-            [AgentEnrollGroupTokenMaxDays.Key] = AgentEnrollGroupTokenMaxDays,
+            [AgentApprovalLogIntervalMinutes.Key] = AgentApprovalLogIntervalMinutes,
             [AgentEnrollRatePerMinute.Key] = AgentEnrollRatePerMinute,
             [AgentCertLifetimeDays.Key] = AgentCertLifetimeDays,
             [AgentCertRenewBeforeDays.Key] = AgentCertRenewBeforeDays,

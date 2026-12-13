@@ -36,7 +36,7 @@ public sealed class MsiPropertyPatcherTests
     public void SanitizeTokenSlug_убирает_небезопасные_символы()
     {
         Assert.Equal("lab-gpo", MsiPropertyPatcher.SanitizeTokenSlug("lab gpo"));
-        Assert.Equal("tok", MsiPropertyPatcher.SanitizeTokenSlug("!!!"));
+        Assert.Equal("token", MsiPropertyPatcher.SanitizeTokenSlug("!!!"));
     }
 
     private static string? EnsureTemplateMsi()
