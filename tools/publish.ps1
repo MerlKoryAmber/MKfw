@@ -36,10 +36,15 @@ function Get-FileSha256Hex([string]$path) {
     return $hash.Hash.ToLowerInvariant()
 }
 
+function Write-Utf8NoBom([string]$path, [string]$text) {
+    $enc = New-Object System.Text.UTF8Encoding $false
+    [System.IO.File]::WriteAllText($path, $text, $enc)
+}
+
 function Write-Sha256Sidecar([string]$path) {
     $name = Split-Path -Leaf $path
     $sha = Get-FileSha256Hex $path
-    Set-Content -LiteralPath ($path + ".sha256") -Value "$sha  $name" -Encoding ASCII
+    Write-Utf8NoBom ($path + ".sha256") "$sha  $name`n"
 }
 
 function Publish-Agent {
@@ -167,7 +172,7 @@ function Build-LinuxPackages {
         Replace('${DEFAULT_CONFIG}', ((Join-Path $linuxDir "agent.json.default") -replace '\\', '/'))
 
     $tmpYaml = Join-Path $PackagesDir "nfpm.generated.yaml"
-    Set-Content -LiteralPath $tmpYaml -Value $rendered -Encoding UTF8
+    Write-Utf8NoBom $tmpYaml $rendered
 
     $rpmName = "mkfw-agent-$Version.x86_64.rpm"
     $debName = "mkfw-agent_${Version}_amd64.deb"
@@ -276,7 +281,17 @@ if (-not (Test-Path $nfpmLinuxBin)) {
 }
 Copy-Item -LiteralPath $nfpmLinuxBin -Destination (Join-Path $serverTools "nfpm") -Force
 $nfpmSha = Get-FileSha256Hex (Join-Path $serverTools "nfpm")
-Set-Content -LiteralPath (Join-Path $serverTools "nfpm.sha256.txt") -Value "$nfpmSha  nfpm v$NfpmVersion linux-x86_64" -Encoding UTF8
+Write-Utf8NoBom (Join-Path $serverTools "nfpm.sha256.txt") "$nfpmSha  nfpm v$NfpmVersion linux-x86_64`n"
+
+$distRoot = Join-Path $repoRoot "dist"
+$oldDist = Get-ChildItem -LiteralPath $distRoot -Directory -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -match '^\d+\.\d+' } |
+    Sort-Object { [version]$_.Name } -Descending |
+    Select-Object -Skip 2
+foreach ($d in $oldDist) {
+    Write-Host "Удаляю старый dist $($d.Name)"
+    Remove-Item -LiteralPath $d.FullName -Recurse -Force
+}
 
 Write-Host "Готово:"
 Get-ChildItem -LiteralPath $outRoot -Directory | ForEach-Object {

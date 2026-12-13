@@ -7,8 +7,8 @@ internal static class MsiOle
     public static void UpdateStringStreams(string msiPath, Func<byte[], byte[], (byte[] Pool, byte[] Data)> update)
     {
         using var root = RootStorage.Open(msiPath, FileMode.Open, FileAccess.ReadWrite);
-        using var poolStream = OpenRequired(root, "_StringPool");
-        using var dataStream = OpenRequired(root, "_StringData");
+        using var poolStream = OpenLogical(root, "_StringPool");
+        using var dataStream = OpenLogical(root, "_StringData");
         var pool = ReadAll(poolStream);
         var data = ReadAll(dataStream);
         var (newPool, newData) = update(pool, data);
@@ -20,35 +20,68 @@ internal static class MsiOle
     public static (byte[] Pool, byte[] Data) ReadStringStreams(string msiPath)
     {
         using var root = RootStorage.OpenRead(msiPath);
-        using var poolStream = OpenRequired(root, "_StringPool");
-        using var dataStream = OpenRequired(root, "_StringData");
+        using var poolStream = OpenLogical(root, "_StringPool");
+        using var dataStream = OpenLogical(root, "_StringData");
         return (ReadAll(poolStream), ReadAll(dataStream));
     }
 
-    public static void WriteStringStreams(string msiPath, byte[] pool, byte[] data)
+    public static Dictionary<string, byte[]> ReadLogicalStreams(string msiPath)
     {
-        using var root = RootStorage.Create(msiPath);
-        using (var poolStream = root.CreateStream("_StringPool"))
-        {
-            poolStream.Write(pool, 0, pool.Length);
-        }
+        using var root = RootStorage.OpenRead(msiPath);
+        var map = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+        CollectStreams(root, map);
+        return map;
+    }
 
-        using (var dataStream = root.CreateStream("_StringData"))
+    private static void CollectStreams(Storage storage, Dictionary<string, byte[]> map)
+    {
+        foreach (var entry in storage.EnumerateEntries())
         {
-            dataStream.Write(data, 0, data.Length);
+            if (entry.Type == EntryType.Storage)
+            {
+                CollectStreams(storage.OpenStorage(entry.Name), map);
+                continue;
+            }
+
+            if (entry.Type != EntryType.Stream)
+            {
+                continue;
+            }
+
+            var key = MsiStreamName.DecodeLogical(entry.Name);
+            using var stream = storage.OpenStream(entry.Name);
+            map[key] = ReadAll(stream);
         }
     }
 
-    private static CfbStream OpenRequired(RootStorage root, string name)
+    private static CfbStream OpenLogical(RootStorage root, string logicalName)
     {
-        try
+        var table = MsiStreamName.Encode(logicalName, asTable: true);
+        var nontable = MsiStreamName.Encode(logicalName, asTable: false);
+        foreach (var candidate in new[] { table, nontable, logicalName })
         {
-            return root.OpenStream(name);
+            if (root.TryOpenStream(candidate, out var hit) && hit is not null)
+            {
+                return hit;
+            }
         }
-        catch (Exception ex)
+
+        foreach (var entry in root.EnumerateEntries())
         {
-            throw new InvalidOperationException($"MSI: нет потока {name}.", ex);
+            if (entry.Type != EntryType.Stream)
+            {
+                continue;
+            }
+
+            if (!string.Equals(MsiStreamName.DecodeLogical(entry.Name), logicalName, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            return root.OpenStream(entry.Name);
         }
+
+        throw new InvalidOperationException($"MSI: нет потока {logicalName} (кодировка имён Windows Installer).");
     }
 
     private static byte[] ReadAll(Stream stream)

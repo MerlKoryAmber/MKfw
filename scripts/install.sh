@@ -94,7 +94,7 @@ chmod 755 "${RELEASE_DIR}/${BIN_NAME}"
 if [[ -f "${RELEASE_DIR}/tools/nfpm" ]]; then
   chmod 755 "${RELEASE_DIR}/tools/nfpm"
   if [[ -f "${RELEASE_DIR}/tools/nfpm.sha256.txt" ]]; then
-    expected="$(awk '{print $1}' "${RELEASE_DIR}/tools/nfpm.sha256.txt")"
+    expected="$(tr -d '\r' < "${RELEASE_DIR}/tools/nfpm.sha256.txt" | sed $'s/^\xef\xbb\xbf//' | awk '{print $1}')"
     actual="$(sha256sum "${RELEASE_DIR}/tools/nfpm" | awk '{print $1}')"
     if [[ "${expected}" != "${actual}" ]]; then
       echo "SHA-256 tools/nfpm не совпал (ожидалось ${expected}, получено ${actual})" >&2

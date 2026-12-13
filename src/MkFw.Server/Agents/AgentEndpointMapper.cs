@@ -7,6 +7,8 @@ using MkFw.Server.Auth;
 using MkFw.Server.Configuration;
 using MkFw.Server.Data.Entities;
 using MkFw.Server.Users;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 namespace MkFw.Server.Agents;
@@ -394,10 +396,16 @@ public static class AgentEndpointMapper
                     }
                     catch (InvalidOperationException ex)
                     {
+                        var log = http.RequestServices.GetRequiredService<ILoggerFactory>()
+                            .CreateLogger("MkFw.Server.Agents.EnrollPackage");
+                        log.LogError(ex, "Сборка пакета enroll {TokenId} {Artifact}", tokenId, artifact);
                         return Results.Json(new { error = ex.Message }, JsonOptions, statusCode: StatusCodes.Status400BadRequest);
                     }
                     catch (Exception ex)
                     {
+                        var log = http.RequestServices.GetRequiredService<ILoggerFactory>()
+                            .CreateLogger("MkFw.Server.Agents.EnrollPackage");
+                        log.LogError(ex, "Сборка пакета enroll {TokenId} {Artifact}", tokenId, artifact);
                         return Results.Json(
                             new { error = "Не удалось собрать пакет: " + ex.Message },
                             JsonOptions,

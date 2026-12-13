@@ -59,7 +59,9 @@
                         {
                             @if (!string.IsNullOrEmpty(t.TokenProtected))
                             {
-                                <a class="btn btn-secondary btn-sm" href="@($"/downloads/agent/enroll/{t.Id:D}/msi")">Скачать пакет</a>
+                                <a class="btn btn-secondary btn-sm" href="@($"/downloads/agent/enroll/{t.Id:D}/msi")">MSI</a>
+                                <a class="btn btn-secondary btn-sm" href="@($"/downloads/agent/enroll/{t.Id:D}/rpm")">RPM</a>
+                                <a class="btn btn-secondary btn-sm" href="@($"/downloads/agent/enroll/{t.Id:D}/deb")">DEB</a>
                             }
                             else
                             {

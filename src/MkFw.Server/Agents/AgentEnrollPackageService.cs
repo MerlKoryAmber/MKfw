@@ -126,18 +126,26 @@ public sealed class AgentEnrollPackageService(
         }
 
         byte[] bytes;
-        switch (format)
+        try
         {
-            case EnrollPackageFormat.Msi:
-                bytes = BuildMsi(address, fp, raw);
-                break;
-            case EnrollPackageFormat.Rpm:
-            case EnrollPackageFormat.Deb:
-                bytes = await BuildLinuxAsync(address, fp, raw, version, format, cancellationToken)
-                    .ConfigureAwait(false);
-                break;
-            default:
-                throw new ArgumentOutOfRangeException(nameof(format));
+            switch (format)
+            {
+                case EnrollPackageFormat.Msi:
+                    bytes = BuildMsi(address, fp, raw);
+                    break;
+                case EnrollPackageFormat.Rpm:
+                case EnrollPackageFormat.Deb:
+                    bytes = await BuildLinuxAsync(address, fp, raw, version, format, cancellationToken)
+                        .ConfigureAwait(false);
+                    break;
+                default:
+                    throw new ArgumentOutOfRangeException(nameof(format));
+            }
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Сборка пакета enroll {Format} токен {TokenId}", format, tokenId);
+            throw;
         }
 
         var tmp = cacheFile + ".tmp";
@@ -311,23 +319,13 @@ public sealed class AgentEnrollPackageService(
 
     private static string FindInstallerRoot()
     {
-        if (File.Exists(Path.Combine(AppContext.BaseDirectory, "installer", "linux", "nfpm-enroll.yaml")))
+        var root = AppContext.BaseDirectory;
+        if (File.Exists(Path.Combine(root, "installer", "linux", "nfpm-enroll.yaml")))
         {
-            return AppContext.BaseDirectory;
+            return root;
         }
 
-        var dir = AppContext.BaseDirectory;
-        while (dir is not null)
-        {
-            if (File.Exists(Path.Combine(dir, "MkFw.sln"))
-                || File.Exists(Path.Combine(dir, "installer", "linux", "nfpm-enroll.yaml")))
-            {
-                return dir;
-            }
-
-            dir = Directory.GetParent(dir)?.FullName;
-        }
-
-        throw new InvalidOperationException("Не найден каталог installer/linux рядом с сервером.");
+        throw new InvalidOperationException(
+            "Не найден installer/linux/nfpm-enroll.yaml в каталоге сервера (AppContext.BaseDirectory).");
     }
 }

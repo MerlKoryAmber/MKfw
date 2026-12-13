@@ -67,34 +67,24 @@ public static class MsiPropertyPatcher
         }
     }
 
-    /// <summary>Пишет минимальный OLE с пулом строк (фикстура тестов, не полный MSI).</summary>
-    public static void WritePlaceholderFixture(string path)
+    public static Dictionary<string, byte[]> ReadLogicalStreams(Stream msi)
     {
-        var strings = new[]
+        ArgumentNullException.ThrowIfNull(msi);
+        var work = Path.Combine(Path.GetTempPath(), "mkfw-msi-list-" + Guid.NewGuid().ToString("N") + ".msi");
+        try
         {
-            "KEEP_THIS_STRING",
-            MsiEnrollPlaceholders.Server,
-            "ANOTHER_KEEP",
-            MsiEnrollPlaceholders.CaFingerprint,
-            MsiEnrollPlaceholders.Token,
-            "Property",
-            "SERVER",
-            "CA_FINGERPRINT",
-            "TOKEN",
-        };
-        var (pool, data) = MsiStringPool.CreateNew(strings, codepage: 65001);
-        var dir = Path.GetDirectoryName(path);
-        if (!string.IsNullOrEmpty(dir))
-        {
-            Directory.CreateDirectory(dir);
-        }
+            msi.Position = 0;
+            using (var fs = File.Create(work))
+            {
+                msi.CopyTo(fs);
+            }
 
-        if (File.Exists(path))
-        {
-            File.Delete(path);
+            return MsiOle.ReadLogicalStreams(work);
         }
-
-        MsiOle.WriteStringStreams(path, pool, data);
+        finally
+        {
+            TryDelete(work);
+        }
     }
 
     public static string SanitizeTokenSlug(string tokenName, int maxLen = 40)

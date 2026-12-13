@@ -31,4 +31,10 @@
     <ProjectReference Include="..\..\src\MkFw.MsiPatch\MkFw.MsiPatch.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <None Include="..\..\installer\linux\**\*"
+          Link="installer\linux\%(RecursiveDir)%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>

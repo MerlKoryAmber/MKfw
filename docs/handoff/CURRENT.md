@@ -1,5 +1,17 @@
 # Handoff — MK FW
 
+## 13.12.2026 ~21:30 МСК — этап 1c раунд 3: РЕАЛИЗОВАНО НО НЕ ПРИНЯТО — ветка `feature/stage1c-enroll`, без push
+
+**Срез:** версия **0.12.2**, `dist/0.12.2/` (оставлен ещё `0.12.1`). Cursor-строитель. ТЗ `docs/cursor/TASK-cursor-stage1c-round3.md`, отчёт `docs/agent_reports/stage1c/REPORT.md` (раздел «Раунд 3»).
+
+**Сделано:** кодировка имён потоков MSI (Wine); фикстура WiX `enroll-fixture.wxs`; `installer/linux` в составе сервера, путь только BaseDirectory; sha256 без BOM; меню Хосты; три пакета на Токенах; лог ошибки сборки.
+
+**Проверки:** build 0/0; test Failed 0, Passed 343, Skipped 1; publish 0.12.2; патч `dist/0.12.2/.../mkfw-agent-0.12.2-x64.msi` — 327 строк пула, 29 прочих потоков совпали, заглушки заменены.
+
+**Не делалось:** push, merge в main, лаба, msiexec на рабочей машине.
+
+**Следующее:** верификация Claude (§26); живая установка MSI на win102; приёмка владельцем.
+
 ## 13.12.2026 ~21:20 МСК — этап 1c раунд 2: РЕАЛИЗОВАНО НО НЕ ПРИНЯТО — ветка `feature/stage1c-enroll`, без push
 
 **Срез:** версия **0.12.1**, `dist/0.12.1/`. Cursor-строитель. ТЗ `docs/cursor/TASK-cursor-stage1c-round2.md`, отчёт `docs/agent_reports/stage1c/REPORT.md` (раздел «Раунд 2»).

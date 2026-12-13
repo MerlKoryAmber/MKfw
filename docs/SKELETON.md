@@ -1,6 +1,6 @@
 # SKELETON — структурная карта MK FW
 
-Актуально: 13.12.2026 МСК · стадия: **0.12.1 — этап 1c раунд 2** (ветка `feature/stage1c-enroll`, без push); карта связей 0.11.13 в main.
+Актуально: 13.12.2026 МСК · стадия: **0.12.2 — этап 1c раунд 3** (ветка `feature/stage1c-enroll`, без push); карта связей 0.11.13 в main.
 Читать перед задачей, обновлять перед push (§6, `push-docs.mdc`). Код прав — скелет чинить.
 
 ## Файлы и роли
@@ -12,14 +12,15 @@
 | `.claude/settings.json`, `.claude/hooks/graphify-gate.ps1` | Хук: широкий поиск по коду — через graphify |
 | `tools/rehydrate.ps1` | Срез проекта в начале сессии |
 | `tools/graphify.ps1` | Обёртка graphify (обход «uv trampoline» в песочнице Cursor) |
-| `tools/publish.ps1` | Агенты → **MSI/RPM/DEB** (+ `.sha256`) → `server-linux-x64/agents/{rid,packages}/` |
+| `tools/publish.ps1` | Агенты → **MSI/RPM/DEB** (+ `.sha256` без BOM) → `server-linux-x64/agents/{rid,packages}/` + `installer/linux/` + `tools/nfpm` |
 | `tools/.cache/` | Кэш nFPM (вне git) |
 | `global.json` | SDK 10.0.405, `rollForward: latestFeature` |
-| `Directory.Build.props` | `net10.0`, Nullable, анализаторы, **Version 0.12.1** |
+| `Directory.Build.props` | `net10.0`, Nullable, анализаторы, **Version 0.12.2** |
 | `dotnet-tools.json` | `dotnet-ef` 10.0.16, **`wix` 5.0.2** |
 | `MkFw.sln` | Решение: Contracts / Server / Agent / Tests |
 | `src/MkFw.Contracts` | DTO агента + **`Apply/`** (компилятор, CIDR/порты, **`NftRulesetBuilder`**) |
-| `src/MkFw.MsiPatch` | Правка MSI через OpenMcdf + `_StringPool`/`_StringData` (без msi.dll); заглушки `__MKFW_*__` |
+| `src/MkFw.MsiPatch` | Правка MSI через OpenMcdf: **кодировка имён потоков MSI** (U+3800/U+4800/U+4840) + `_StringPool`/`_StringData`; заглушки `__MKFW_*__` |
+| `tests/fixtures/msi/enroll-fixture.wxs` | Мини-MSI WiX для тестов патча (собирается при `dotnet test`) |
 | `src/MkFw.Server` | ASP.NET Core 10 + Blazor Server: панель :8443, канал агентов :8444, PKI, EF+SQLite |
 | `src/MkFw.Server/Auth` | Cookie-аутентификация, revalidation, `PanelPermissions`, force password change |
 | `src/MkFw.Server/Auth/Ad` | LDAP (`ILdapClient` / Protocols + WhoAmI), `AdAuthService` (вход как admanager: префикс/UPN/objectSid/WhoAmI `u:NETBIOS\sam` из crossRef/tokenGroups/перебор КД, стоп на LDAP 49; Base DN vs домен при входе), `AdLoginRules`/`SidCodec`/`LdapAttributeReader`, `AdGroupRoleMap` (SID→роль, Domain Admins = domainSid-512), `AdSettingsMigrator` (`ad.server`→`ad.servers`), `LdapTlsSetup`, секрет (Data Protection); UI поиска групп — `AdGroupRoleMapEditor` |

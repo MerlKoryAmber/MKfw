@@ -21,7 +21,13 @@
         </div>
         <nav class="sidebar-nav">
             <NavLink class="nav-item" href="/" Match="NavLinkMatch.All">Главная</NavLink>
-            <NavLink class="nav-item" href="/hosts">Хосты@if (_pendingHosts > 0) { <span class="muted"> (@_pendingHosts)</span> }</NavLink>
+            <NavLink class="nav-item" href="/hosts">
+                Хосты
+                @if (_pendingHosts > 0)
+                {
+                    <span class="muted"> (@_pendingHosts)</span>
+                }
+            </NavLink>
             <NavLink class="nav-item" href="/map">Карта связей</NavLink>
             <NavLink class="nav-item" href="/policies">Политики</NavLink>
             <NavLink class="nav-item" href="/rollouts">Выкатки</NavLink>

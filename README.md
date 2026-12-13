@@ -64,7 +64,7 @@ sudo bash scripts/install.sh --from dist/<версия>/server-linux-x64
 
 ## Установка агента
 
-Панель → «Хосты» → «Добавить хост»: токен (разовый или групповой), кнопки «Скачать MSI / RPM / DEB» с SHA-256 и готовые команды.
+Панель → «Хосты» → «Добавить хост» или «Токены»: токен, кнопки MSI / RPM / DEB (на «Добавить хост» ещё SHA-256) и готовые команды.
 
 - **Windows** (cmd от администратора): `msiexec /i mkfw-agent-<ver>-x64.msi SERVER=<хост:8444> CA_FINGERPRINT=<hex> TOKEN=<токен> /qn` — подходит для GPO/SCCM/Intune. Токен не пишется в журнал msiexec. Обновление — MSI новой версии без свойств; удаление — «Программы и компоненты» / `msiexec /x`.
 - **RHEL / AlmaLinux / Rocky / CentOS Stream**: `sudo dnf install ./mkfw-agent-<ver>.x86_64.rpm`, затем `printf '%s' '<токен>' | sudo mkfw-agent configure --server <хост:8444> --ca-fingerprint <hex> --token-file -`.

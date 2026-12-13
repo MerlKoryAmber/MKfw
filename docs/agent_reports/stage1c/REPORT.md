@@ -87,3 +87,49 @@
 
 - Фикстура MSI — минимальный OLE с пулом, не полный WiX-пакет агента (≤1 МБ, согласовано).
 - Подпись запроса старым ключом (альтернатива mTLS) не делалась — достаточно клиентского сертификата на enroll.
+
+## Раунд 3 (13.12.2026 ~21:30 МСК)
+
+ТЗ: `docs/cursor/TASK-cursor-stage1c-round3.md`. Ветка `feature/stage1c-enroll`. Версия **0.12.2**.
+
+### Стенд 0.12.1 (факты)
+
+- «Скачать пакет» → 400 `Unable to find the specified file.` — OpenMcdf не видел `_StringPool` под обычным именем.
+- RPM/DEB: `installer/linux` искался обходом вверх к `MkFw.sln`.
+- `nfpm.sha256.txt` с BOM → `install.sh` рвал сверку.
+- Меню «Хосты» — сырой Razor; на «Токенах» только MSI.
+
+### Что сделано
+
+1. **MSI:** `MsiStreamName` (алфавит `0-9A-Za-z._`, пары 0x3800+c0+(c1<<6), одиночный 0x4800, таблицы U+4840). `MsiOle` открывает логические `_StringPool`/`_StringData`. Фикстура WiX `tests/fixtures/msi/enroll-fixture.wxs` (32768 байт). Самодельный `enroll-placeholders.msi` убран.
+2. **nFPM:** `installer/linux/**` копируется в выход сервера (`csproj` + `publish.ps1`); `FindInstallerRoot` — только `AppContext.BaseDirectory`.
+3. **SHA:** `Write-Utf8NoBom`; sidecar `.sha256` и `nfpm.sha256.txt` без BOM; `install.sh` снимает BOM/`\r`.
+4. Меню «Хосты»: счётчик только при N>0. «Токены»: MSI / RPM / DEB. Ошибка сборки — `LogError` с исключением.
+
+### Проверки (сырые числа)
+
+| Проверка | Результат |
+|----------|-----------|
+| `dotnet build` Release | **0** ошибок, **0** предупреждений |
+| `dotnet test` Release | **Failed: 0**, **Passed: 343**, **Skipped: 1** (Etw smoke), **Total: 344**, Duration **1 m 4 s** |
+| `tools/publish.ps1` | Версия **0.12.2**; MSI **29 900.0 КБ** (30 617 600 байт); RPM **35 200.7 КБ**; DEB **34 206.3 КБ**; server **378.6 МБ** |
+| `dist/` | Оставлены **0.12.1**, **0.12.2** (удалён **0.12.0**) |
+| WiX-фикстура | **32 768** байт; патч + прочие потоки совпали |
+| Патч `dist/0.12.2/packages/mkfw-agent-0.12.2-x64.msi` | file **30617600**; strings **327**; streams **31**; `_StringPool` **1316**; `_StringData` **10691**; patched_bytes **30617600**; other_same **29**; other_diff **0**; server=True token=True placeholder_server_after=False |
+| `nfpm.sha256.txt` / `*.sha256` | BOM=**False** (голова `64-32-32-39…` = ASCII hex) |
+| `server-linux-x64/installer/linux/nfpm-enroll.yaml` | есть |
+
+### ✅ Проверено автоматически
+
+- Патч на WiX-фикстуре и на настоящем MSI агента 0.12.2; прочие потоки побайтно совпали (29/29).
+- Сборка 0/0; полный тест 343+1 skip.
+
+### 👀 Требует ручной проверки
+
+- Живая установка MSI на win102 (msiexec на рабочей машине Cursor не вызывал).
+- Скачивание RPM/DEB с токена на Linux-сервере.
+- UI: меню «Хосты» без сырого `@if`; три кнопки на «Токенах».
+
+### Хвосты раунда 3
+
+- Нет. Живая msiexec — вне этого раунда (запрет ТЗ).
