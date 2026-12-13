@@ -40,4 +40,30 @@ public static class ActorGuard
             throw new PanelAccessException("Недостаточно прав для изменения.");
         }
     }
+
+    /// <summary>Роль из БД, если логин жив и имеет право; иначе null.</summary>
+    public static async Task<UserRole?> TryGetRoleIfPermittedAsync(
+        MkFwDbContext db,
+        string actorLogin,
+        string permission,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(actorLogin) || string.IsNullOrWhiteSpace(permission))
+        {
+            return null;
+        }
+
+        var login = actorLogin.Trim();
+        var actor = await db.Users.AsNoTracking()
+            .Where(x => x.Login == login)
+            .Select(x => new { x.Role, x.IsDisabled })
+            .FirstOrDefaultAsync(cancellationToken)
+            .ConfigureAwait(false);
+        if (actor is null || actor.IsDisabled || !PanelPermissions.Has(actor.Role, permission))
+        {
+            return null;
+        }
+
+        return actor.Role;
+    }
 }

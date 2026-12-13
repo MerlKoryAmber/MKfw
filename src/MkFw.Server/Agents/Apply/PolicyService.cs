@@ -11,8 +11,7 @@ namespace MkFw.Server.Agents.Apply;
 public sealed class PolicyService(
     MkFwDbContext db,
     IAuditService audit,
-    EffectiveHostConfigService effective,
-    HostApplyService apply)
+    EffectiveHostConfigService effective)
 {
     public async Task<IReadOnlyList<PolicyListItem>> ListAsync(CancellationToken ct = default)
     {
@@ -238,44 +237,6 @@ public sealed class PolicyService(
                 after: $"групп: {assignments.Count}",
                 cancellationToken: ct)
             .ConfigureAwait(false);
-    }
-
-    /// <summary>Выкатка с политики: только Enforce-хосты из затронутых.</summary>
-    public async Task<int> ApplyToAffectedAsync(
-        Guid policyId,
-        string actorLogin,
-        UserRole actorRole,
-        CancellationToken ct = default)
-    {
-        await ActorGuard.RequirePermissionAsync(db, actorLogin, actorRole, PanelPermissions.ApplyRequest, ct).ConfigureAwait(false);
-        var p = await db.Policies.AsNoTracking().FirstOrDefaultAsync(x => x.Id == policyId, ct)
-            .ConfigureAwait(false)
-            ?? throw new InvalidOperationException("Политика не найдена.");
-        var diffs = await effective.DiffPolicyImpactAsync(policyId, ct).ConfigureAwait(false);
-        var targets = diffs.Where(d => d.WillApply).ToList();
-        await audit.WriteAsync(
-                actorLogin,
-                AuditActions.PolicyApplyBatch,
-                p.Name,
-                after: $"Применить на {targets.Count} хостов (политика «{p.Name}»)",
-                cancellationToken: ct)
-            .ConfigureAwait(false);
-
-        var ok = 0;
-        var policyName = p.Name;
-        foreach (var d in targets)
-        {
-            await apply.RequestApplyAsync(
-                    d.HostId,
-                    actorLogin,
-                    actorRole,
-                    ct,
-                    v => $"Запрошено применение версии {v} (по политике «{policyName}»)")
-                .ConfigureAwait(false);
-            ok++;
-        }
-
-        return ok;
     }
 
     private void ValidateRuleDraft(HostRuleDraft draft)

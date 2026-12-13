@@ -2,6 +2,7 @@
 @using System.Text.Json
 @using MkFw.Contracts.Agent
 @using MkFw.Server.Agents
+@using MkFw.Server.Agents.Apply
 @using MkFw.Server.Agents.Monitoring
 @using MkFw.Server.Audit
 @using MkFw.Server.Data.Entities
@@ -9,7 +10,8 @@
 @inject HostStateService HostStates
 @inject NetStatsService NetStats
 @inject IAuditService Audit
-@inject MkFw.Server.Agents.Apply.HostTagService HostTags
+@inject HostTagService HostTags
+@inject RolloutService RolloutSvc
 @inject IJSRuntime Js
 
 @if (Host is null)
@@ -19,6 +21,13 @@
 
 <div class="panel-card">
     <h2>Карточка — @Host.Hostname</h2>
+    @if (_activeRollout is not null)
+    {
+        <p class="form-ok" style="margin-top:8px;">
+            Участвует в выкатке «@_activeRollout.PolicyName» (@RolloutDisplay.StageRu(_activeRollout.Stage)) —
+            <a href="@($"/rollouts/{_activeRollout.RolloutId}")">открыть</a>
+        </p>
+    }
     <div class="tabs" style="display:flex;gap:8px;flex-wrap:wrap;margin:12px 0;">
         @foreach (var t in Tabs)
         {
@@ -314,6 +323,7 @@
     private string _newTag = "";
     private List<string> _tagSuggest = [];
     private string? _copyHint;
+    private HostActiveRolloutRef? _activeRollout;
 
     private async Task CopyTextAsync(string? text)
     {
@@ -338,6 +348,7 @@
         if (Host is null) return;
         _override = Host.NetStatsOverride;
         _tagSuggest = (await HostTags.SuggestAsync(null)).ToList();
+        _activeRollout = await RolloutSvc.GetActiveForHostAsync(Host.Id);
         await LoadTabDataAsync();
     }
 

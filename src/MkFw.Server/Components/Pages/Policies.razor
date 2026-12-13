@@ -4,11 +4,14 @@
 @using MkFw.Server.Agents.Apply
 @using MkFw.Server.Auth
 @using MkFw.Server.Data.Entities
+@using MkFw.Server.Settings
 @using MkFw.Server.Ui
 @using MkFw.Server.Users
 @inject PolicyService PoliciesSvc
+@inject RolloutService RolloutSvc
 @inject HostGroupService GroupSvc
 @inject NetObjectService ObjectSvc
+@inject NavigationManager Nav
 @inject AuthenticationStateProvider AuthState
 @rendermode InteractiveServer
 
@@ -202,14 +205,26 @@
         @{
             var n = _detail.AffectedHosts.Count(h => h.WillApply);
         }
-        @if (_isAdmin && n > 0)
+        @if (_canApply && n > 0)
+        {
+            <div class="form-actions" style="margin-top:12px;gap:12px;align-items:center;flex-wrap:wrap;">
+                <button type="button" class="btn btn-primary" @onclick="OpenRolloutDialogAsync">@RuPlural.RollOutOnHosts(n)</button>
+                @if (_activeRolloutId is Guid rid)
+                {
+                    <a class="btn btn-secondary btn-sm" href="@($"/rollouts/{rid}")">Активная выкатка</a>
+                }
+            </div>
+        }
+        else if (_activeRolloutId is Guid ridOnly)
         {
             <div class="form-actions" style="margin-top:12px;">
-                <button type="button" class="btn btn-primary" @onclick="AskApplyBatchAsync">@RuPlural.ApplyOnHosts(n)</button>
+                <a class="btn btn-secondary btn-sm" href="@($"/rollouts/{ridOnly}")">Активная выкатка</a>
             </div>
         }
     </div>
 }
+
+<RolloutStartDialog @ref="_rolloutDialog" />
 
 @if (_showCreate)
 {
@@ -242,6 +257,7 @@
     private Dictionary<Guid, NetObject> _objects = [];
     private HashSet<Guid> _assignIds = [];
     private bool _isAdmin;
+    private bool _canApply;
     private UserRole _actorRole = UserRole.ReadOnly;
     private string _actor = "";
     private string? _error;
@@ -256,6 +272,8 @@
     private HostRuleEditDialog? _ruleDialog;
     private ConfirmDialog? _confirm;
     private Guid? _editRuleId;
+    private Guid? _activeRolloutId;
+    private RolloutStartDialog? _rolloutDialog;
 
     protected override async Task OnInitializedAsync()
     {
@@ -263,6 +281,7 @@
         _actor = state.User.Identity?.Name ?? "";
         _actorRole = PanelClaims.GetRole(state.User) ?? UserRole.ReadOnly;
         _isAdmin = PanelPermissions.Has(_actorRole, PanelPermissions.PoliciesEdit);
+        _canApply = PanelPermissions.Has(_actorRole, PanelPermissions.ApplyRequest);
         await ReloadListAsync();
     }
 
@@ -303,6 +322,7 @@
         _allGroups = (await GroupSvc.ListAsync()).ToList();
         _objects = (await ObjectSvc.ListAsync()).ToDictionary(o => o.Id);
         _assignIds = _detail.Groups.Where(g => g.Enabled).Select(g => g.GroupId).ToHashSet();
+        _activeRolloutId = await RolloutSvc.GetActiveIdForPolicyAsync(id);
         await ReloadListAsync();
     }
 
@@ -441,20 +461,10 @@
         }, title: "Удаление политики", confirmText: "Удалить");
     }
 
-    private async Task AskApplyBatchAsync()
+    private async Task OpenRolloutDialogAsync()
     {
-        if (_confirm is null || _detail is null) return;
-        var n = _detail.AffectedHosts.Count(h => h.WillApply);
-        await _confirm.ShowAsync(
-            $"Применить политику «{_detail.Name}» на {RuPlural.Hosts(n)} в режиме «Применять»?",
-            async () =>
-            {
-                var applied = await PoliciesSvc.ApplyToAffectedAsync(_detail.Id, _actor, UserRole.Admin);
-                _ok = $"Запрошено применение на {RuPlural.Hosts(applied)}.";
-                await OpenAsync(_detail.Id);
-            },
-            title: "Выкатка политики",
-            confirmText: "Применить");
+        if (_detail is null || _rolloutDialog is null) return;
+        await _rolloutDialog.ShowAsync(_detail.Id, _detail.Name, _actor, _actorRole);
     }
 
     private static string InboundLabel(InboundDefault? v) => v switch

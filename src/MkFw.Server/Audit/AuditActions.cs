@@ -50,6 +50,12 @@ public static class AuditActions
     public const string PolicyDelete = "policy.delete";
     public const string PolicyAssignmentChange = "policy.assignment_change";
     public const string PolicyApplyBatch = "policy.apply_batch";
+    public const string RolloutStart = "rollout.start";
+    public const string RolloutContinue = "rollout.continue";
+    public const string RolloutPause = "rollout.pause";
+    public const string RolloutRetry = "rollout.retry";
+    public const string RolloutCancel = "rollout.cancel";
+    public const string RolloutComplete = "rollout.complete";
 
     private static readonly IReadOnlyDictionary<string, string> DisplayNamesRu =
         new Dictionary<string, string>(StringComparer.Ordinal)
@@ -102,6 +108,12 @@ public static class AuditActions
             [PolicyDelete] = "Удаление политики",
             [PolicyAssignmentChange] = "Назначение политики на группы",
             [PolicyApplyBatch] = "Выкатка политики на хосты",
+            [RolloutStart] = "Запуск выкатки",
+            [RolloutContinue] = "Продолжение выкатки",
+            [RolloutPause] = "Пауза выкатки",
+            [RolloutRetry] = "Повтор выкатки на сбойных",
+            [RolloutCancel] = "Отмена выкатки",
+            [RolloutComplete] = "Завершение выкатки",
         };
 
     public static IReadOnlyList<(string Code, string DisplayNameRu)> AllForFilter { get; } =

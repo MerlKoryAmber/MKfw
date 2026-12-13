@@ -1,0 +1,136 @@
+@using MkFw.Server.Agents
+@using MkFw.Server.Agents.Apply
+@using MkFw.Server.Data.Entities
+@using MkFw.Server.Settings
+@using MkFw.Server.Users
+@inject RolloutService RolloutSvc
+@inject NavigationManager Nav
+
+@if (_visible && !string.IsNullOrEmpty(_policyName))
+{
+    <div class="modal-backdrop" @onclick="Close">
+        <div class="modal-card panel-card" style="max-width:720px;max-height:90vh;overflow:auto;" @onclick:stopPropagation="true">
+            <h2 class="modal-title">Выкатка «@_policyName»</h2>
+            <p class="field-hint">Отметьте пробные хосты (минимум 1). По умолчанию — до 2 в сети. Остальные уйдут порциями после «Продолжить».</p>
+            <div class="table-wrap">
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th>Пробный</th>
+                            <th>Хост</th>
+                            <th>ОС</th>
+                            <th>Связь</th>
+                            <th>Изменение</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                    @foreach (var c in _candidates)
+                    {
+                        <tr>
+                            <td>
+                                <label class="field-check">
+                                    <input type="checkbox" checked="@_pilotIds.Contains(c.HostId)" @onchange="e => TogglePilot(c.HostId, e.Value)" />
+                                </label>
+                            </td>
+                            <td>@c.Hostname</td>
+                            <td>@(c.OsFamily == OsFamily.Windows ? "Windows" : "Linux")</td>
+                            <td>@(c.Online ? "В сети" : "Не в сети")</td>
+                            <td>@c.ChangeRu</td>
+                        </tr>
+                    }
+                    </tbody>
+                </table>
+            </div>
+            <div class="field" style="margin-top:12px;">
+                <label for="rollout-batch">Размер порции</label>
+                <input id="rollout-batch" class="input" type="number" min="1" max="500" @bind="_batch" />
+                <p class="field-hint">Сколько хостов в одной порции после пробных (1–500).</p>
+            </div>
+            <p>Пробных: @_pilotIds.Count, порций: @RolloutPlanner.CountBatchStages(_candidates.Count, _pilotIds.Count, Math.Max(1, _batch))@(_batch > 0 ? $" по {_batch}" : "")</p>
+            @if (_candidates.Count > 0 && !_candidates.Any(c => c.Online) && _pilotIds.Count == 0)
+            {
+                <p class="field-hint">В сети никого нет — отметьте пробные хосты вручную, иначе запуск недоступен.</p>
+            }
+            @if (!string.IsNullOrEmpty(_error))
+            {
+                <p class="form-error">@_error</p>
+            }
+            <div class="form-actions">
+                <button type="button" class="btn btn-primary" @onclick="StartAsync"
+                        disabled="@(_pilotIds.Count < 1 || _busy)">
+                    @(_busy ? "Запуск…" : "Запустить")
+                </button>
+                <button type="button" class="btn btn-secondary" @onclick="Close" disabled="@_busy">Отмена</button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    private bool _visible;
+    private Guid _policyId;
+    private string _policyName = "";
+    private string _actor = "";
+    private UserRole _actorRole = UserRole.ReadOnly;
+    private List<RolloutHostCandidate> _candidates = [];
+    private HashSet<Guid> _pilotIds = [];
+    private int _batch = SettingRegistry.RolloutBatchSizeDefault;
+    private string? _error;
+    private bool _busy;
+
+    public async Task ShowAsync(Guid policyId, string policyName, string actor, UserRole actorRole)
+    {
+        _policyId = policyId;
+        _policyName = policyName;
+        _actor = actor;
+        _actorRole = actorRole;
+        _error = null;
+        _busy = false;
+        _candidates = (await RolloutSvc.GetCandidatesAsync(policyId)).ToList();
+        _pilotIds = _candidates.Where(c => c.DefaultPilot).Select(c => c.HostId).ToHashSet();
+        // Если в сети никого — по умолчанию никто не отмечен (п.11).
+        _batch = await RolloutSvc.GetDefaultBatchSizeAsync();
+        _visible = true;
+        StateHasChanged();
+    }
+
+    private void Close()
+    {
+        if (_busy) return;
+        _visible = false;
+        _error = null;
+    }
+
+    private void TogglePilot(Guid hostId, object? value)
+    {
+        var on = value is bool b && b || value is string s && bool.TryParse(s, out var p) && p;
+        if (on) _pilotIds.Add(hostId);
+        else _pilotIds.Remove(hostId);
+    }
+
+    private async Task StartAsync()
+    {
+        if (_pilotIds.Count < 1 || _busy) return;
+        _busy = true;
+        _error = null;
+        try
+        {
+            var id = await RolloutSvc.StartAsync(
+                _policyId,
+                _pilotIds.ToList(),
+                _batch,
+                _actor,
+                _actorRole);
+            _visible = false;
+            Nav.NavigateTo($"/rollouts/{id}");
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}

@@ -41,6 +41,10 @@ public sealed class MkFwDbContext(DbContextOptions<MkFwDbContext> options) : DbC
 
     public DbSet<PolicyAssignment> PolicyAssignments => Set<PolicyAssignment>();
 
+    public DbSet<Rollout> Rollouts => Set<Rollout>();
+
+    public DbSet<RolloutHost> RolloutHosts => Set<RolloutHost>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         var setting = modelBuilder.Entity<Setting>();
@@ -365,5 +369,51 @@ public sealed class MkFwDbContext(DbContextOptions<MkFwDbContext> options) : DbC
             .WithMany(x => x.PolicyAssignments)
             .HasForeignKey(x => x.HostGroupId)
             .OnDelete(DeleteBehavior.Cascade);
+
+        var rollout = modelBuilder.Entity<Rollout>();
+        rollout.ToTable("rollouts");
+        rollout.HasKey(x => x.Id);
+        rollout.Property(x => x.PolicyName).HasMaxLength(128).IsRequired();
+        rollout.Property(x => x.PolicyHash).HasMaxLength(128).IsRequired();
+        rollout.Property(x => x.Status).HasConversion<string>().HasMaxLength(32);
+        rollout.Property(x => x.PauseReason).HasMaxLength(512);
+        rollout.Property(x => x.CreatedBy).HasMaxLength(128).IsRequired();
+        rollout.Property(x => x.LastActor).HasMaxLength(128);
+        rollout.Property(x => x.Revision).IsConcurrencyToken();
+        rollout.Property(x => x.CreatedAtUtc)
+            .HasConversion(v => v.UtcTicks, v => new DateTimeOffset(v, TimeSpan.Zero));
+        rollout.Property(x => x.FinishedAtUtc)
+            .HasConversion(
+                v => v.HasValue ? v.Value.UtcTicks : (long?)null,
+                v => v.HasValue ? new DateTimeOffset(v.Value, TimeSpan.Zero) : null);
+        rollout.HasIndex(x => x.PolicyId);
+        rollout.HasIndex(x => x.Status);
+        rollout.HasIndex(x => x.CreatedAtUtc);
+
+        var rh = modelBuilder.Entity<RolloutHost>();
+        rh.ToTable("rollout_hosts");
+        rh.HasKey(x => x.Id);
+        rh.Property(x => x.HostName).HasMaxLength(256).IsRequired();
+        rh.Property(x => x.Status).HasConversion<string>().HasMaxLength(32);
+        rh.Property(x => x.Error).HasMaxLength(1024);
+        rh.Property(x => x.SentAtUtc)
+            .HasConversion(
+                v => v.HasValue ? v.Value.UtcTicks : (long?)null,
+                v => v.HasValue ? new DateTimeOffset(v.Value, TimeSpan.Zero) : null);
+        rh.Property(x => x.FinishedAtUtc)
+            .HasConversion(
+                v => v.HasValue ? v.Value.UtcTicks : (long?)null,
+                v => v.HasValue ? new DateTimeOffset(v.Value, TimeSpan.Zero) : null);
+        rh.HasIndex(x => new { x.RolloutId, x.Stage });
+        rh.HasIndex(x => x.HostId);
+        rh.HasOne(x => x.Rollout)
+            .WithMany(x => x.Hosts)
+            .HasForeignKey(x => x.RolloutId)
+            .OnDelete(DeleteBehavior.Cascade);
+        // SetNull + HostName: история выкатки читается после удаления отозванного хоста.
+        rh.HasOne(x => x.Host)
+            .WithMany()
+            .HasForeignKey(x => x.HostId)
+            .OnDelete(DeleteBehavior.SetNull);
     }
 }

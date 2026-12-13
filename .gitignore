@@ -4,7 +4,8 @@ dist/
 publish/
 # рабочие данные разработки — только корневой data/ (на Windows git регистронезависим: «data/» прятал код src/*/Data)
 /data/
-**/pki/
+# не «**/pki/»: на Windows ловило код src/MkFw.Server/Pki. Ключи/сертификаты закрыты масками ниже.
+*.key
 *.pem
 *.user
 .vs/

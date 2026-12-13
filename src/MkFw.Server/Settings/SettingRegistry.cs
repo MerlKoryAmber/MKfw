@@ -31,6 +31,8 @@ public static class SettingRegistry
     public const string ApplyManagementPortsKey = "apply.management_ports";
     public const string ApplyManagementPortsWindowsKey = "apply.management_ports_windows";
     public const string ApplyConfirmWindowSecondsKey = "apply.confirm_window_seconds";
+    public const string RolloutBatchSizeKey = "rollout.batch_size";
+    public const string RolloutHostTimeoutSecondsKey = "rollout.host_timeout_seconds";
 
     public const string PolicyHostRulesEnabledKey = "policy.host_rules_enabled";
 
@@ -77,6 +79,8 @@ public static class SettingRegistry
     public const string ApplyManagementPortsDefault = "22,9090";
     public const string ApplyManagementPortsWindowsDefault = "22,3389,5985,5986";
     public const int ApplyConfirmWindowSecondsDefault = 60;
+    public const int RolloutBatchSizeDefault = 20;
+    public const int RolloutHostTimeoutSecondsDefault = 900;
     public const bool PolicyHostRulesEnabledDefault = true;
 
     public const bool AdEnabledDefault = false;
@@ -491,6 +495,38 @@ public static class SettingRegistry
         DefaultValue = ApplyConfirmWindowSecondsDefault.ToString(),
     };
 
+    public static readonly SettingDefinition RolloutBatchSize = new()
+    {
+        Key = RolloutBatchSizeKey,
+        GroupKey = "apply",
+        GroupNameRu = "Применение",
+        GroupOrder = 40,
+        Order = 40,
+        DisplayNameRu = "Размер порции выкатки",
+        DescriptionRu = "Сколько хостов в одной порции после пробных. В окне запуска выкатки можно изменить для этой выкатки.",
+        ValueType = SettingValueType.Integer,
+        UnitRu = "хост.",
+        Min = 1,
+        Max = 500,
+        DefaultValue = RolloutBatchSizeDefault.ToString(),
+    };
+
+    public static readonly SettingDefinition RolloutHostTimeoutSeconds = new()
+    {
+        Key = RolloutHostTimeoutSecondsKey,
+        GroupKey = "apply",
+        GroupNameRu = "Применение",
+        GroupOrder = 40,
+        Order = 50,
+        DisplayNameRu = "Таймаут ответа хоста при выкатке",
+        DescriptionRu = "Сколько ждать итог применения от хоста после отправки. Нет ответа — хост «таймаут», выкатка на паузе. Учитывайте интервал опроса агента.",
+        ValueType = SettingValueType.Integer,
+        UnitRu = "с",
+        Min = 60,
+        Max = 86400,
+        DefaultValue = RolloutHostTimeoutSecondsDefault.ToString(),
+    };
+
     public static readonly SettingDefinition PolicyHostRulesEnabled = new()
     {
         Key = PolicyHostRulesEnabledKey,
@@ -709,6 +745,8 @@ public static class SettingRegistry
             [ApplyManagementPorts.Key] = ApplyManagementPorts,
             [ApplyManagementPortsWindows.Key] = ApplyManagementPortsWindows,
             [ApplyConfirmWindowSeconds.Key] = ApplyConfirmWindowSeconds,
+            [RolloutBatchSize.Key] = RolloutBatchSize,
+            [RolloutHostTimeoutSeconds.Key] = RolloutHostTimeoutSeconds,
             [PolicyHostRulesEnabled.Key] = PolicyHostRulesEnabled,
             [AdEnabled.Key] = AdEnabled,
             [AdDomain.Key] = AdDomain,

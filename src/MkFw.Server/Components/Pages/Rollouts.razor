@@ -1,0 +1,72 @@
+@page "/rollouts"
+@attribute [Authorize]
+@using System.Globalization
+@using MkFw.Server.Agents.Apply
+@using MkFw.Server.Ui
+@inject RolloutService RolloutSvc
+@rendermode InteractiveServer
+
+<PageTitle>Выкатки — MK FW</PageTitle>
+
+<div class="panel-card">
+    <div class="form-actions" style="justify-content:space-between;margin-bottom:12px;">
+        <h2 style="margin:0;">Выкатки</h2>
+        <label class="field-check">
+            <input type="checkbox" @bind="_activeOnly" @bind:after="ReloadAsync" />
+            Только активные
+        </label>
+    </div>
+    <div class="table-wrap">
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th>Политика</th>
+                    <th>Статус</th>
+                    <th>Прогресс</th>
+                    <th>Кто</th>
+                    <th>Когда</th>
+                </tr>
+            </thead>
+            <tbody>
+            @if (_list.Count == 0)
+            {
+                <tr><td colspan="5" class="muted">Нет выкаток.</td></tr>
+            }
+            @foreach (var r in _list)
+            {
+                <tr style="cursor:pointer;" @onclick="() => Go(r.Id)">
+                    <td>@r.PolicyName</td>
+                    <td>@r.StatusRu</td>
+                    <td>Применено @r.HostApplied из @r.HostTotal@(r.HostFailed > 0 ? $", сбоев {r.HostFailed}" : "")</td>
+                    <td>@r.CreatedBy</td>
+                    <td>@FormatMsk(r.CreatedAtUtc)</td>
+                </tr>
+            }
+            </tbody>
+        </table>
+    </div>
+</div>
+
+@code {
+    [Inject] private NavigationManager Nav { get; set; } = default!;
+
+    private static readonly TimeZoneInfo Msk =
+        TimeZoneInfo.FindSystemTimeZoneById(
+            OperatingSystem.IsWindows() ? "Russian Standard Time" : "Europe/Moscow");
+
+    private List<RolloutListItem> _list = [];
+    private bool _activeOnly;
+
+    protected override async Task OnInitializedAsync() => await ReloadAsync();
+
+    private async Task ReloadAsync() =>
+        _list = (await RolloutSvc.ListAsync(_activeOnly)).ToList();
+
+    private void Go(Guid id) => Nav.NavigateTo($"/rollouts/{id}");
+
+    private static string FormatMsk(DateTimeOffset utc)
+    {
+        var msk = TimeZoneInfo.ConvertTime(utc, Msk);
+        return msk.ToString("dd.MM.yyyy HH:mm", CultureInfo.GetCultureInfo("ru-RU")) + " МСК";
+    }
+}

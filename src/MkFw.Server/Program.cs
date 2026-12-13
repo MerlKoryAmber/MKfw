@@ -131,10 +131,19 @@ builder.Services.AddScoped<MkFw.Server.Agents.Apply.HostApplyService>();
 builder.Services.AddScoped<MkFw.Server.Agents.Apply.HostGroupService>();
 builder.Services.AddScoped<MkFw.Server.Agents.Apply.NetObjectService>();
 builder.Services.AddScoped<MkFw.Server.Agents.Apply.PolicyService>();
+builder.Services.AddSingleton<MkFw.Server.Agents.Apply.RolloutGate>();
+builder.Services.AddSingleton<MkFw.Server.Agents.Apply.RolloutWake>();
+builder.Services.AddScoped<MkFw.Server.Agents.Apply.RolloutProgressor>();
+builder.Services.AddScoped<MkFw.Server.Agents.Apply.RolloutService>();
 builder.Services.AddScoped<MkFw.Server.Agents.Apply.HostTagService>();
 builder.Services.AddScoped<MkFw.Server.Agents.Apply.ConnectionSummaryService>();
 builder.Services.AddHostedService<LastSeenFlushWorker>();
 builder.Services.AddHostedService<NetStatsRetentionWorker>();
+// В тестах фон выкатки отключён — иначе делит БД с юнит-тестами.
+if (!builder.Environment.IsEnvironment("Testing"))
+{
+    builder.Services.AddHostedService<MkFw.Server.Agents.Apply.RolloutWorker>();
+}
 
 builder.Services
     .AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)

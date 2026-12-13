@@ -1,0 +1,271 @@
+using Microsoft.EntityFrameworkCore;
+using MkFw.Server.Audit;
+using MkFw.Server.Data;
+using MkFw.Server.Data.Entities;
+using MkFw.Server.Settings;
+
+namespace MkFw.Server.Agents.Apply;
+
+/// <summary>Идемпотентный шаг выкатки: опрос итогов хостов + отправка текущей порции.</summary>
+public sealed class RolloutProgressor(
+    MkFwDbContext db,
+    IAuditService audit,
+    ISettingsService settings,
+    HostApplyService apply,
+    EffectiveHostConfigService effective,
+    RolloutGate gate)
+{
+    public async Task TickOneAsync(Guid rolloutId, CancellationToken ct = default)
+    {
+        SendPlan? plan = null;
+        await gate.RunAsync(async c =>
+        {
+            plan = await ProbeAndPlanAsync(rolloutId, c).ConfigureAwait(false);
+        }, ct).ConfigureAwait(false);
+
+        if (plan is null)
+        {
+            return;
+        }
+
+        // Семафор между хостами: «Отменить»/«Продолжить» не ждут всю порцию.
+        foreach (var hostRowId in plan.QueuedHostIds)
+        {
+            RolloutTestHooks.NotifyBeforeNextHost();
+            var stop = false;
+            await gate.RunAsync(async c =>
+            {
+                stop = !await RolloutSender.SendOneQueuedAsync(
+                        db, audit, apply, rolloutId, hostRowId, plan.Diffs, c)
+                    .ConfigureAwait(false);
+            }, ct).ConfigureAwait(false);
+            if (stop)
+            {
+                return;
+            }
+        }
+    }
+
+    /// <summary>Без семафора — только из уже удерживающего <see cref="RolloutGate"/> кода.</summary>
+    public Task TickOneCoreAsync(Guid rolloutId, CancellationToken ct = default) =>
+        TickOneUnlockedAsync(rolloutId, ct);
+
+    public async Task TickAllAsync(CancellationToken ct = default)
+    {
+        var ids = await db.Rollouts.AsNoTracking()
+            .Where(r => r.Status == RolloutStatus.Running || r.Status == RolloutStatus.WaitingApproval)
+            .Select(r => r.Id)
+            .ToListAsync(ct)
+            .ConfigureAwait(false);
+        foreach (var id in ids)
+        {
+            await TickOneAsync(id, ct).ConfigureAwait(false);
+        }
+    }
+
+    private async Task TickOneUnlockedAsync(Guid rolloutId, CancellationToken ct)
+    {
+        var plan = await ProbeAndPlanAsync(rolloutId, ct).ConfigureAwait(false);
+        if (plan is null)
+        {
+            return;
+        }
+
+        foreach (var hostRowId in plan.QueuedHostIds)
+        {
+            RolloutTestHooks.NotifyBeforeNextHost();
+            if (!await RolloutSender.SendOneQueuedAsync(
+                    db, audit, apply, rolloutId, hostRowId, plan.Diffs, ct)
+                .ConfigureAwait(false))
+            {
+                return;
+            }
+        }
+    }
+
+    private async Task<SendPlan?> ProbeAndPlanAsync(Guid rolloutId, CancellationToken ct)
+    {
+        for (var attempt = 0; attempt < 4; attempt++)
+        {
+            try
+            {
+                return await ProbeAndPlanAttemptAsync(rolloutId, ct).ConfigureAwait(false);
+            }
+            catch (DbUpdateConcurrencyException) when (attempt < 3)
+            {
+                db.ChangeTracker.Clear();
+            }
+        }
+
+        return null;
+    }
+
+    private async Task<SendPlan?> ProbeAndPlanAttemptAsync(Guid rolloutId, CancellationToken ct)
+    {
+        var r = await db.Rollouts
+            .Include(x => x.Hosts)
+            .FirstOrDefaultAsync(x => x.Id == rolloutId, ct)
+            .ConfigureAwait(false);
+        if (r is null)
+        {
+            return null;
+        }
+
+        // R2: в WaitingApproval тоже опрашиваем Sent (итог/таймаут пробного).
+        if (r.Status is not (RolloutStatus.Running or RolloutStatus.WaitingApproval))
+        {
+            return null;
+        }
+
+        var timeout = await settings.GetIntAsync(SettingRegistry.RolloutHostTimeoutSecondsKey, ct)
+            .ConfigureAwait(false);
+        var now = DateTimeOffset.UtcNow;
+        var hostIds = r.Hosts.Where(h => h.HostId is not null).Select(h => h.HostId!.Value).Distinct().ToList();
+        var hostMap = await db.Hosts.AsNoTracking()
+            .Where(h => hostIds.Contains(h.Id))
+            .ToDictionaryAsync(h => h.Id, ct)
+            .ConfigureAwait(false);
+
+        if (RolloutSentProbe.UpdateSentHosts(r, hostMap, now, timeout))
+        {
+            RolloutSender.Bump(r);
+            await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        }
+
+        // R2/R4: пробный TimedOut/Failed в WaitingApproval → пауза с причиной (не висеть «Ожидает»).
+        if (r.Status == RolloutStatus.WaitingApproval)
+        {
+            var waFail = r.Hosts.FirstOrDefault(h => RolloutDisplay.IsFailure(h.Status));
+            if (waFail is not null)
+            {
+                var name = RolloutSentProbe.DisplayName(waFail, hostMap);
+                await RolloutSender.PauseAsync(
+                        db, audit, r,
+                        $"Сбой на хосте «{name}»: {waFail.Error ?? RolloutDisplay.HostStatusRu(waFail.Status)}",
+                        ct)
+                    .ConfigureAwait(false);
+            }
+
+            return null;
+        }
+
+        var policyCheck = await EvaluatePolicyAsync(r, ct).ConfigureAwait(false);
+        if (policyCheck is not null)
+        {
+            await RolloutSender.PauseAsync(db, audit, r, policyCheck, ct).ConfigureAwait(false);
+            return null;
+        }
+
+        var fail = r.Hosts.FirstOrDefault(h => RolloutDisplay.IsFailure(h.Status));
+        if (fail is not null)
+        {
+            var name = RolloutSentProbe.DisplayName(fail, hostMap);
+            await RolloutSender.PauseAsync(
+                    db, audit, r,
+                    $"Сбой на хосте «{name}»: {fail.Error ?? RolloutDisplay.HostStatusRu(fail.Status)}",
+                    ct)
+                .ConfigureAwait(false);
+            return null;
+        }
+
+        if (AwaitingPilotGate(r, out var zeroPilotsMsg))
+        {
+            r.Status = RolloutStatus.WaitingApproval;
+            if (zeroPilotsMsg)
+            {
+                r.PauseReason = "Ни один пробный хост не применил правила";
+            }
+
+            RolloutSender.Bump(r);
+            await db.SaveChangesAsync(ct).ConfigureAwait(false);
+            return null;
+        }
+
+        var pending = r.Hosts
+            .Where(h => !RolloutDisplay.IsTerminalOk(h.Status) && !RolloutDisplay.IsFailure(h.Status))
+            .ToList();
+        if (pending.Count == 0)
+        {
+            if (r.Hosts.All(h => RolloutDisplay.IsTerminalOk(h.Status)))
+            {
+                await CompleteAsync(r, "завершена", ct).ConfigureAwait(false);
+            }
+
+            return null;
+        }
+
+        var currentStage = pending.Min(h => h.Stage);
+        if (currentStage > 0 && !r.AfterPilotsApproved)
+        {
+            r.Status = RolloutStatus.WaitingApproval;
+            var stage0 = r.Hosts.Where(h => h.Stage == 0).ToList();
+            if (stage0.Count > 0 && stage0.All(h => h.Status != RolloutHostStatus.Applied))
+            {
+                r.PauseReason = "Ни один пробный хост не применил правила";
+            }
+
+            RolloutSender.Bump(r);
+            await db.SaveChangesAsync(ct).ConfigureAwait(false);
+            return null;
+        }
+
+        if (await RolloutSender.ResolveSendActorAsync(db, r, ct).ConfigureAwait(false) is null)
+        {
+            await RolloutSender.PauseAsync(db, audit, r, RolloutSender.NoActorPauseReason, ct)
+                .ConfigureAwait(false);
+            return null;
+        }
+
+        // Diff один раз на порцию.
+        var diffs = await effective.DiffPolicyImpactAsync(r.PolicyId, ct).ConfigureAwait(false);
+        var queued = r.Hosts
+            .Where(h => h.Stage == currentStage && h.Status == RolloutHostStatus.Queued)
+            .Select(h => h.Id)
+            .ToList();
+        return new SendPlan(queued, diffs);
+    }
+
+    private static bool AwaitingPilotGate(Rollout r, out bool zeroPilotsApplied)
+    {
+        var stage0 = r.Hosts.Where(h => h.Stage == 0).ToList();
+        var hasBatchQueued = r.Hosts.Any(h => h.Stage > 0 && h.Status == RolloutHostStatus.Queued);
+        zeroPilotsApplied = stage0.Count > 0 && stage0.All(h => h.Status != RolloutHostStatus.Applied);
+        return stage0.Count > 0
+               && stage0.All(h => RolloutDisplay.IsTerminalOk(h.Status))
+               && hasBatchQueued
+               && !r.AfterPilotsApproved;
+    }
+
+    private async Task<string?> EvaluatePolicyAsync(Rollout r, CancellationToken ct)
+    {
+        var policy = await db.Policies.AsNoTracking()
+            .Include(p => p.Rules)
+            .Include(p => p.Assignments)
+            .FirstOrDefaultAsync(p => p.Id == r.PolicyId, ct)
+            .ConfigureAwait(false);
+        if (policy is null)
+        {
+            return "Политика удалена";
+        }
+
+        var objects = await RolloutMutations.LoadRuleObjectsAsync(db, policy, ct).ConfigureAwait(false);
+        var hash = RolloutPlanner.ComputePolicyHash(policy, objects);
+        return string.Equals(hash, r.PolicyHash, StringComparison.Ordinal)
+            ? null
+            : "Политика изменена после запуска — отмените и запустите заново";
+    }
+
+    private async Task CompleteAsync(Rollout r, string suffix, CancellationToken ct)
+    {
+        r.Status = RolloutStatus.Completed;
+        r.FinishedAtUtc = DateTimeOffset.UtcNow;
+        RolloutSender.Bump(r);
+        await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        await audit.WriteAsync("system", AuditActions.RolloutComplete, r.Id.ToString("D"),
+            after: $"Выкатка «{r.PolicyName}» {suffix}", cancellationToken: ct).ConfigureAwait(false);
+    }
+
+    private sealed record SendPlan(
+        IReadOnlyList<Guid> QueuedHostIds,
+        IReadOnlyList<AffectedHostDiff> Diffs);
+}

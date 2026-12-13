@@ -22,6 +22,7 @@
             <NavLink class="nav-item" href="/" Match="NavLinkMatch.All">Главная</NavLink>
             <NavLink class="nav-item" href="/hosts">Хосты</NavLink>
             <NavLink class="nav-item" href="/policies">Политики</NavLink>
+            <NavLink class="nav-item" href="/rollouts">Выкатки</NavLink>
             <NavLink class="nav-item" href="/groups">Группы</NavLink>
             <NavLink class="nav-item" href="/objects">Объекты</NavLink>
             <NavLink class="nav-item" href="/network-stats">Статистика сети</NavLink>
@@ -71,6 +72,11 @@
     private static string ResolveTitle(string relative)
     {
         var path = relative.Split('?', '#')[0].Trim('/');
+        if (path.StartsWith("rollouts/", StringComparison.OrdinalIgnoreCase))
+        {
+            return "Выкатка";
+        }
+
         return path switch
         {
             "" => "Главная",
@@ -78,6 +84,7 @@
             "hosts/add" => "Добавить хост",
             "tokens" => "Токены",
             "policies" => "Политики",
+            "rollouts" => "Выкатки",
             "groups" => "Группы",
             "objects" => "Объекты",
             "network-stats" => "Статистика сети",
