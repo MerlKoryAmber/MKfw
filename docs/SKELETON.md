@@ -1,6 +1,6 @@
 # SKELETON — структурная карта MK FW
 
-Актуально: 13.12.2026 МСК · стадия: **0.12.6 — этап 1c раунд 7** (ветка `feature/stage1c-enroll`, без push); карта связей 0.11.13 в main.
+Актуально: 14.12.2026 МСК · стадия: **0.12.7 — этап 1c и колёсико карты в main**, ждут приёмки.
 Читать перед задачей, обновлять перед push (§6, `push-docs.mdc`). Код прав — скелет чинить.
 
 ## Файлы и роли
@@ -15,7 +15,7 @@
 | `tools/publish.ps1` | Агенты → **MSI/RPM/DEB** (+ `.sha256` без BOM) → `server-linux-x64/agents/{rid,packages}/` + `installer/linux/` + `tools/nfpm`; штамп ProductCode шаблона через `tools/StampMsiTemplate.cs`; **`wix msi validate` после штампа**, кроме ICE61 — сбой |
 | `tools/.cache/` | Кэш nFPM (вне git) |
 | `global.json` | SDK 10.0.405, `rollForward: latestFeature` |
-| `Directory.Build.props` | `net10.0`, Nullable, анализаторы, **Version 0.12.6** |
+| `Directory.Build.props` | `net10.0`, Nullable, анализаторы, **Version 0.12.7** |
 | `dotnet-tools.json` | `dotnet-ef` 10.0.16, **`wix` 5.0.2** |
 | `MkFw.sln` | Решение: Contracts / Server / Agent / Tests |
 | `src/MkFw.Contracts` | DTO агента + **`Apply/`** (компилятор, CIDR/порты, **`NftRulesetBuilder`**) |

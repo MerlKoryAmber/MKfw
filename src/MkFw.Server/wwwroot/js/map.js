@@ -405,7 +405,7 @@ export async function init(dotNetRef, containerId) {
       }},
       { selector: 'node:selected', style: { 'border-color': '#ffffff', 'border-width': 3 } }
     ],
-    wheelSensitivity: 1.1,
+    wheelSensitivity: 7, // ~+21% за щелчок колёсика (замер в браузере; 1.1 давало ~+3%)
     boxSelectionEnabled: true,
     selectionType: 'additive'
   });
