@@ -50,6 +50,21 @@ function edgeStateClass(state, closing) {
   return 'none';
 }
 
+// Подпись свёрнутой группы: «Имя · N» → строки не длиннее ~12 символов, плашка под них.
+function groupBox(label) {
+  const words = String(label || '').replace(/\s*·\s*/g, '\n').split(/\n/).flatMap((part, i) => {
+    const out = []; let line = '';
+    for (const w of part.split(/\s+/).filter(Boolean)) {
+      if (line && (line + ' ' + w).length > 12) { out.push(line); line = w; } else { line = line ? line + ' ' + w : w; }
+    }
+    if (line) out.push(line);
+    return out;
+  });
+  const lines = words.length ? words : [''];
+  const longest = Math.max(...lines.map(l => l.length));
+  return { text: lines.join('\n'), w: Math.max(60, longest * 7 + 20), h: Math.max(40, lines.length * 15 + 16) };
+}
+
 function toElements(graph) {
   const nodes = (graph.nodes || []).map(n => ({
     data: {
@@ -68,7 +83,11 @@ function toElements(graph) {
       monitorOnly: !!n.monitorOnly,
       nowUnavailable: !!n.nowUnavailable,
       ambiguousHosts: n.ambiguousHosts || [],
-      connCount: 0
+      connCount: 0,
+      // свёрнутая группа: подпись в столбик внутри плашки, размер — по строкам
+      groupLabel: groupBox(n.label).text,
+      boxW: groupBox(n.label).w,
+      boxH: groupBox(n.label).h
     },
     classes: n.kind + (n.kind === 'group' && !n.parentId && (n.hostCount || 0) > 0 ? ' collapsed' : '')
   }));
@@ -353,7 +372,8 @@ export async function init(dotNetRef, containerId) {
       { selector: 'node.group', style: {
         'background-color': '#d4a24a', 'shape': 'round-rectangle',
         'color': '#111', 'text-outline-width': 0, 'font-weight': 'bold', 'text-valign': 'center',
-        'width': 60, 'height': 40, 'border-width': 0
+        'width': 'data(boxW)', 'height': 'data(boxH)', 'border-width': 0,
+        'label': 'data(groupLabel)', 'text-wrap': 'wrap', 'text-max-width': 1000, 'text-halign': 'center'
       }},
       { selector: 'node:parent', style: {
         'background-color': '#16212d', 'background-opacity': 0.6,
