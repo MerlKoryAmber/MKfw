@@ -215,7 +215,7 @@
 
 | Агент | Задача | Ветка | Файлы |
 |-------|--------|-------|-------|
-| — | Свободно (5d влит в main) | — | — |
+| Cursor | Пользователи в настройках + сертификат панели (ТЗ `docs/cursor/TASK-cursor-settings-users-cert.md`) | `feature/settings-users-cert` | Pages/Settings, Users, Pki, Program.cs (Kestrel) |
 | Claude | Ревью раунда 3, выкладка 0.5.1, lab188 (docker-порты + снятие) | `feature/stage3-apply-linux` | не автор |
 
 **Старт следующего агента:** `tools\rehydrate.ps1` → этот файл → `docs/agent_reports/stage3/REPORT.md` (§ Раунд 3) → ревью/lab188 (не автор кода). Коммит — по команде владельца.
