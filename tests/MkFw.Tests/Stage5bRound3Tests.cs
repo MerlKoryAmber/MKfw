@@ -76,7 +76,7 @@ public sealed class Stage5bRound3Tests
         await using var fx = new Round3Factory();
         fx.Ldap.Users.Add(ValidUser("adstamp", "Pass1!"));
         await using var scope = fx.Services.CreateAsyncScope();
-        await ConfigureAdAsync(scope);
+        await AdTestHelpers.ConfigureAdAsync(scope);
         var db = scope.ServiceProvider.GetRequiredService<MkFwDbContext>();
         var users = scope.ServiceProvider.GetRequiredService<IUserService>();
 
@@ -89,7 +89,7 @@ public sealed class Stage5bRound3Tests
             Role = UserRole.Operator,
             AuthSource = UserAuthSource.ActiveDirectory,
             AdUserDn = "CN=adstamp,OU=Users,DC=example,DC=local",
-            AdMappedGroup = "CN=MKFW-Operators,OU=Groups,DC=example,DC=local",
+            AdMappedGroup = "MKFW-Operators",
             CreatedAtUtc = DateTimeOffset.UtcNow,
         };
         db.Users.Add(adUser);
@@ -114,7 +114,7 @@ public sealed class Stage5bRound3Tests
         await using var fx = new Round3Factory();
         fx.Ldap.Users.Add(ValidUser("valprin", "Pass1!"));
         await using var scope = fx.Services.CreateAsyncScope();
-        await ConfigureAdAsync(scope);
+        await AdTestHelpers.ConfigureAdAsync(scope);
         var db = scope.ServiceProvider.GetRequiredService<MkFwDbContext>();
         var users = scope.ServiceProvider.GetRequiredService<IUserService>();
 
@@ -127,7 +127,7 @@ public sealed class Stage5bRound3Tests
             Role = UserRole.Operator,
             AuthSource = UserAuthSource.ActiveDirectory,
             AdUserDn = "CN=valprin,OU=Users,DC=example,DC=local",
-            AdMappedGroup = "CN=MKFW-Operators,OU=Groups,DC=example,DC=local",
+            AdMappedGroup = "MKFW-Operators",
             CreatedAtUtc = DateTimeOffset.UtcNow,
         };
         db.Users.Add(adUser);
@@ -170,21 +170,14 @@ public sealed class Stage5bRound3Tests
     }
 
     [Fact]
-    public async Task Disabled_account_excluded_by_uac_in_custom_filter()
+    public async Task Disabled_account_excluded_by_uac_in_fixed_filter()
     {
         await using var fx = new Round3Factory();
         var u = ValidUser("disfilt", "Pass1!");
         u.IsDisabled = true;
         fx.Ldap.Users.Add(u);
         await using var scope = fx.Services.CreateAsyncScope();
-        await ConfigureAdAsync(scope);
-        var settings = scope.ServiceProvider.GetRequiredService<ISettingsService>();
-        // Свой фильтр без UAC — сервер обязан дописать исключение сам.
-        await settings.SetAsync(
-            SettingRegistry.AdUserFilterKey,
-            "(sAMAccountName={0})",
-            "admin",
-            UserRole.Admin);
+        await AdTestHelpers.ConfigureAdAsync(scope);
 
         var users = scope.ServiceProvider.GetRequiredService<IUserService>();
         var result = await users.TryLoginAsync("disfilt", "Pass1!", null);
@@ -195,39 +188,7 @@ public sealed class Stage5bRound3Tests
             "userAccountControl:1.2.840.113556.1.4.803:=2",
             fx.Ldap.LastUserSearchFilter,
             StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public async Task Ad_user_filter_invalid_rejected_on_save_not_500()
-    {
-        await using var fx = new Round3Factory();
-        await using var scope = fx.Services.CreateAsyncScope();
-        var settings = scope.ServiceProvider.GetRequiredService<ISettingsService>();
-
-        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
-            settings.SetAsync(SettingRegistry.AdUserFilterKey, "(cn={1})", "admin", UserRole.Admin));
-
-        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
-            settings.SetAsync(SettingRegistry.AdUserFilterKey, "(cn={0})(extra={1})", "admin", UserRole.Admin));
-
-        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
-            settings.SetAsync(SettingRegistry.AdUserFilterKey, "((cn={0})", "admin", UserRole.Admin));
-
-        // валидный
-        await settings.SetAsync(
-            SettingRegistry.AdUserFilterKey,
-            "(&(objectClass=user)(sAMAccountName={0}))",
-            "admin",
-            UserRole.Admin);
-    }
-
-    [Fact]
-    public void Ad_user_filter_format_exception_returns_friendly_error()
-    {
-        Assert.NotNull(AdUserFilterValidator.Validate("{0}{0}"));
-        Assert.NotNull(AdUserFilterValidator.Validate("(cn=*)"));
-        Assert.Null(AdUserFilterValidator.Validate("(sAMAccountName={0})"));
-        Assert.Equal("(sAMAccountName={0})", AdUserFilterValidator.EnsureWrapped("sAMAccountName={0}"));
+        Assert.Contains("objectCategory=person", fx.Ldap.LastUserSearchFilter, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -268,7 +229,7 @@ public sealed class Stage5bRound3Tests
     {
         await using var fx = new Round3Factory();
         await using var scope = fx.Services.CreateAsyncScope();
-        await ConfigureAdAsync(scope);
+        await AdTestHelpers.ConfigureAdAsync(scope);
         var ad = scope.ServiceProvider.GetRequiredService<IAdAuthService>();
         var users = scope.ServiceProvider.GetRequiredService<IUserService>();
         var op = "opconn_" + Guid.NewGuid().ToString("N")[..4];
@@ -299,39 +260,8 @@ public sealed class Stage5bRound3Tests
         Assert.True(state.DelayMilliseconds <= LoginLockoutService.MaxDelayMilliseconds);
     }
 
-    private static FakeLdapUser ValidUser(string sam, string password) => new()
-    {
-        SamAccountName = sam,
-        Dn = $"CN={sam},OU=Users,DC=example,DC=local",
-        Password = password,
-        DisplayName = sam,
-        MemberOf = ["CN=MKFW-Operators,OU=Groups,DC=example,DC=local"],
-    };
-
-    private static async Task ConfigureAdAsync(AsyncServiceScope scope)
-    {
-        var settings = scope.ServiceProvider.GetRequiredService<ISettingsService>();
-        await settings.SetAsync(SettingRegistry.AdEnabledKey, "true", "admin", UserRole.Admin);
-        await settings.SetAsync(SettingRegistry.AdServerKey, "dc.example.local", "admin", UserRole.Admin);
-        await settings.SetAsync(SettingRegistry.AdPortKey, "636", "admin", UserRole.Admin);
-        await settings.SetAsync(SettingRegistry.AdUseSslKey, "true", "admin", UserRole.Admin);
-        await settings.SetAsync(SettingRegistry.AdValidateCertificateKey, "false", "admin", UserRole.Admin);
-        await settings.SetAsync(SettingRegistry.AdBaseDnKey, "DC=example,DC=local", "admin", UserRole.Admin);
-        await settings.SetAsync(SettingRegistry.AdBindUserKey, "CN=svc,DC=example,DC=local", "admin", UserRole.Admin);
-        await settings.SetAsync(SettingRegistry.AdBindPasswordKey, "svc-secret", "admin", UserRole.Admin);
-        await settings.SetAsync(
-            SettingRegistry.AdGroupRoleMapKey,
-            """[{"group":"CN=MKFW-Operators,OU=Groups,DC=example,DC=local","role":"Operator"}]""",
-            "admin",
-            UserRole.Admin);
-
-        var ldap = scope.ServiceProvider.GetRequiredService<ILdapClient>() as FakeLdapClient;
-        ldap?.Groups.Add(new FakeLdapGroup
-        {
-            Cn = "MKFW-Operators",
-            Dn = "CN=MKFW-Operators,OU=Groups,DC=example,DC=local",
-        });
-    }
+    private static FakeLdapUser ValidUser(string sam, string password) =>
+        AdTestHelpers.User(sam, password, [AdTestHelpers.OpsGroupSid]);
 
     private static X509Certificate2 CreateSelfSigned(string dnsName, bool includeServerAuth, bool includeClientAuth)
     {

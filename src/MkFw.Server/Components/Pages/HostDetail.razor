@@ -10,6 +10,7 @@
 @inject NetStatsService NetStats
 @inject IAuditService Audit
 @inject MkFw.Server.Agents.Apply.HostTagService HostTags
+@inject IJSRuntime Js
 
 @if (Host is null)
 {
@@ -28,13 +29,34 @@
     @if (_tab == "summary")
     {
         <div class="stat-grid">
-            <div class="stat-item"><span class="label">ID хоста</span><span class="value">@Host.Id</span></div>
-            <div class="stat-item"><span class="label">ID машины</span><span class="value">@Host.MachineId</span></div>
             <div class="stat-item"><span class="label">ОС</span><span class="value">@OsLabel(Host)</span></div>
             <div class="stat-item"><span class="label">Режим</span><span class="value">@ModeLabel(Host.Mode) <span class="muted">(@(Host.ModeSourceRu ?? "—"))</span></span></div>
             <div class="stat-item"><span class="label">Состояние</span><span class="value">@StatusLabel(Host)</span></div>
             <div class="stat-item"><span class="label">Зарегистрирован</span><span class="value">@FormatMsk(Host.EnrolledAtUtc)</span></div>
         </div>
+        <details style="margin-top:12px;">
+            <summary class="muted" style="cursor:pointer;">Технические сведения</summary>
+            <div class="stat-grid" style="margin-top:8px;">
+                <div class="stat-item">
+                    <span class="label">ID хоста</span>
+                    <span class="value" style="display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap;">
+                        <code>@Host.Id</code>
+                        <button type="button" class="btn btn-sm btn-secondary" @onclick="() => CopyTextAsync(Host.Id.ToString())">Копировать</button>
+                    </span>
+                </div>
+                <div class="stat-item">
+                    <span class="label">ID машины</span>
+                    <span class="value" style="display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap;">
+                        <code>@Host.MachineId</code>
+                        <button type="button" class="btn btn-sm btn-secondary" @onclick="() => CopyTextAsync(Host.MachineId)">Копировать</button>
+                    </span>
+                </div>
+            </div>
+            @if (!string.IsNullOrEmpty(_copyHint))
+            {
+                <p class="form-ok" style="margin-top:6px;">@_copyHint</p>
+            }
+        </details>
         <div class="field" style="margin-top:16px;">
             <span class="label">Теги</span>
             <p>@(Host.Tags is { Count: > 0 } ? string.Join(", ", Host.Tags) : "—")</p>
@@ -43,7 +65,7 @@
                 <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;">
                     <input class="input" style="max-width:200px;" list="tag-suggest" @bind="_newTag" placeholder="новый тег" />
                     <datalist id="tag-suggest">@foreach (var s in _tagSuggest) { <option value="@s" /> }</datalist>
-                    <button type="button" class="btn btn-sm btn-secondary" @onclick="AddTagAsync">Добавить</button>
+                    <button type="button" class="btn btn-sm btn-secondary" @onclick="AddTagAsync">Добавить тег</button>
                 </div>
                 @if (Host.Tags is { Count: > 0 })
                 {
@@ -291,6 +313,25 @@
     private string? _overrideOk;
     private string _newTag = "";
     private List<string> _tagSuggest = [];
+    private string? _copyHint;
+
+    private async Task CopyTextAsync(string? text)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            return;
+        }
+
+        try
+        {
+            await Js.InvokeVoidAsync("navigator.clipboard.writeText", text);
+            _copyHint = "Скопировано";
+        }
+        catch
+        {
+            _copyHint = "Не удалось скопировать";
+        }
+    }
 
     protected override async Task OnParametersSetAsync()
     {

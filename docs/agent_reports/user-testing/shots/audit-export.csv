@@ -1,0 +1,9 @@
+﻿Время МСК;Кто;Действие;Объект;Было;Стало
+13.12.2026 03:53:35;admin;Создание группы хостов;cursor-ut-group;—;cursor-ut-group
+13.12.2026 03:53:27;admin;Изменение политики;cursor-ut-policy;—;добавлено правило 0
+13.12.2026 03:53:25;admin;Изменение политики;cursor-ut-policy;cursor-ut-policy;версия 2
+13.12.2026 03:53:23;admin;Создание политики;cursor-ut-policy;—;cursor-ut-policy
+13.12.2026 03:53:19;admin;Изменение объекта;cursor-ut-addr;cursor-ut-addr (адреса: 10.0.0.5/32);cursor-ut-addr (адреса: 10.0.0.5/32, 10.0.0.6/32)
+13.12.2026 03:53:16;admin;Создание объекта;cursor-ut-svc;—;cursor-ut-svc (сервис: tcp:8080)
+13.12.2026 03:53:14;admin;Создание объекта;cursor-ut-addr;—;cursor-ut-addr (адреса: 10.0.0.5/32)
+13.12.2026 03:52:55;admin;Добавление тега хоста;DESKTOP-DI2B6ND;—;cursor-ut

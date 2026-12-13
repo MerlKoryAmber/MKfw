@@ -1,0 +1,199 @@
+@using MkFw.Server.Auth
+@using MkFw.Server.Auth.Ad
+@using MkFw.Server.Data.Entities
+@using MkFw.Server.Users
+
+<div class="field">
+    <label>Сопоставление групп AD и ролей</label>
+    <p class="field-hint">Группа выбирается поиском в AD; роль привязана к SID (переименование группы не ломает сопоставление). При нескольких совпадениях — самая сильная роль. Строки без SID нужно выбрать заново.</p>
+    <div class="table-wrap">
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th>Группа</th>
+                    <th>Роль</th>
+                    <th></th>
+                </tr>
+            </thead>
+            <tbody>
+            @for (var i = 0; i < Map.Count; i++)
+            {
+                var idx = i;
+                var row = Map[idx];
+                <tr>
+                    <td>
+                        @if (row.NeedsReselect)
+                        {
+                            <p class="form-error" style="margin:0;">Укажите группу заново@(string.IsNullOrWhiteSpace(row.GroupName) ? "" : $" («{row.GroupName}»)")</p>
+                        }
+                        else
+                        {
+                            <div><strong>@row.GroupName</strong></div>
+                            @if (!string.IsNullOrWhiteSpace(row.GroupPath))
+                            {
+                                <div class="muted" style="font-size:0.85em;">@row.GroupPath</div>
+                            }
+                        }
+                    </td>
+                    <td>
+                        <select class="input" value="@row.Role" disabled="@(!CanEdit)"
+                                @onchange="e => OnRoleChanged(idx, e)">
+                            <option value="@UserRole.Admin">Администратор</option>
+                            <option value="@UserRole.Operator">Оператор</option>
+                            <option value="@UserRole.ReadOnly">Наблюдатель</option>
+                            <option value="@UserRole.Auditor">Аудитор</option>
+                        </select>
+                    </td>
+                    <td>
+                        @if (CanEdit)
+                        {
+                            <button type="button" class="btn btn-danger btn-sm" @onclick="() => RemoveAt(idx)">Удалить</button>
+                        }
+                    </td>
+                </tr>
+            }
+            </tbody>
+        </table>
+    </div>
+    @if (CanEdit)
+    {
+        <button type="button" class="btn btn-secondary btn-sm" @onclick="OpenPicker">Добавить группу</button>
+    }
+</div>
+
+@if (_pickerOpen)
+{
+    <div class="modal-backdrop" @onclick="ClosePicker">
+        <div class="modal-card modal-card-wide panel-card" @onclick:stopPropagation="true">
+            <h2 class="modal-title">Выбор группы AD</h2>
+            <div class="field">
+                <label for="ad-group-q">Имя группы (часть)</label>
+                <input id="ad-group-q" class="input" @bind="_query" @bind:event="oninput" autocomplete="off" />
+                <p class="field-hint">Не меньше 2 символов. Поиск сервисной учёткой.</p>
+            </div>
+            <div class="form-actions">
+                <button type="button" class="btn btn-primary" disabled="@_busy" @onclick="SearchAsync">Найти</button>
+                <button type="button" class="btn btn-secondary" @onclick="ClosePicker">Отмена</button>
+            </div>
+            @if (!string.IsNullOrEmpty(_searchMsg))
+            {
+                <p class="@(_searchOk ? "form-ok" : "form-error")">@_searchMsg</p>
+            }
+            @if (_results.Count > 0)
+            {
+                <div class="table-wrap" style="margin-top:12px;max-height:320px;overflow:auto;">
+                    <table class="data-table">
+                        <thead>
+                            <tr>
+                                <th>Имя</th>
+                                <th>Путь</th>
+                                <th>Описание</th>
+                                <th></th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                        @foreach (var g in _results)
+                        {
+                            <tr>
+                                <td>@g.Name</td>
+                                <td class="muted">@g.Path</td>
+                                <td>@g.Description</td>
+                                <td>
+                                    <button type="button" class="btn btn-sm btn-primary" @onclick="() => SelectGroup(g)">Выбрать</button>
+                                </td>
+                            </tr>
+                        }
+                        </tbody>
+                    </table>
+                </div>
+            }
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public List<AdGroupRoleMapping> Map { get; set; } = [];
+    [Parameter] public EventCallback<List<AdGroupRoleMapping>> MapChanged { get; set; }
+    [Parameter] public bool CanEdit { get; set; }
+    [Parameter] public string ActorLogin { get; set; } = "";
+    [Parameter] public UserRole ActorRole { get; set; } = UserRole.ReadOnly;
+    [Inject] private IAdAuthService AdAuth { get; set; } = default!;
+
+    private bool _pickerOpen;
+    private bool _busy;
+    private string _query = "";
+    private string? _searchMsg;
+    private bool _searchOk;
+    private List<AdGroupSearchItem> _results = [];
+
+    private void OpenPicker()
+    {
+        _pickerOpen = true;
+        _query = "";
+        _searchMsg = null;
+        _results = [];
+    }
+
+    private void ClosePicker()
+    {
+        _pickerOpen = false;
+        _busy = false;
+    }
+
+    private async Task SearchAsync()
+    {
+        _busy = true;
+        _searchMsg = null;
+        _results = [];
+        try
+        {
+            var r = await AdAuth.SearchGroupsAsync(ActorLogin, ActorRole, _query);
+            _searchOk = r.Succeeded;
+            _searchMsg = r.MessageRu;
+            _results = r.Items.ToList();
+        }
+        catch (PanelAccessException ex)
+        {
+            _searchOk = false;
+            _searchMsg = ex.Message;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task SelectGroup(AdGroupSearchItem g)
+    {
+        if (Map.Any(x => string.Equals(x.GroupSid, g.Sid, StringComparison.OrdinalIgnoreCase)))
+        {
+            _searchOk = false;
+            _searchMsg = "Эта группа уже добавлена.";
+            return;
+        }
+
+        Map.Add(new AdGroupRoleMapping
+        {
+            GroupSid = g.Sid,
+            GroupName = g.Name,
+            GroupPath = g.Path,
+            Role = UserRole.ReadOnly,
+        });
+        await MapChanged.InvokeAsync(Map);
+        ClosePicker();
+    }
+
+    private async Task RemoveAt(int idx)
+    {
+        Map.RemoveAt(idx);
+        await MapChanged.InvokeAsync(Map);
+    }
+
+    private void OnRoleChanged(int idx, ChangeEventArgs e)
+    {
+        if (Enum.TryParse<UserRole>(e.Value?.ToString(), out var role))
+        {
+            Map[idx].Role = role;
+        }
+    }
+}

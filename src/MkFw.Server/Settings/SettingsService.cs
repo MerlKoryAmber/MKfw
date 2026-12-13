@@ -199,12 +199,12 @@ public sealed class SettingsService(
                     _ = AdGroupRoleMap.Parse(value);
                 }
 
-                if (definition.Key == SettingRegistry.AdUserFilterKey)
+                if (definition.Key == SettingRegistry.AdServersKey)
                 {
-                    var filterErr = AdUserFilterValidator.Validate(value);
-                    if (filterErr is not null)
+                    if (AdLoginRules.ParseServerList(value).Count == 0 && !string.IsNullOrWhiteSpace(value))
                     {
-                        throw new ArgumentOutOfRangeException(null, filterErr);
+                        throw new ArgumentOutOfRangeException(null,
+                            "Укажите контроллеры домена по одному на строку (имя или IP).");
                     }
                 }
 

@@ -1,6 +1,6 @@
 # SKELETON — структурная карта MK FW
 
-Актуально: 13.12.2026 МСК · стадия: **этап 5b — вход через AD, роли, журнал** (влит в main, 0.8.2); этапы 3–5a — в main.
+Актуально: 13.12.2026 МСК · стадия: **этап 5b + вход AD по образцу admanager** (влит в main, 0.8.5); этапы 3–5a — в main.
 Читать перед задачей, обновлять перед push (§6, `push-docs.mdc`). Код прав — скелет чинить.
 
 ## Файлы и роли
@@ -14,13 +14,13 @@
 | `tools/publish.ps1` | Агенты → **MSI/RPM/DEB** (+ `.sha256`) → `server-linux-x64/agents/{rid,packages}/` |
 | `tools/.cache/` | Кэш nFPM (вне git) |
 | `global.json` | SDK 10.0.405, `rollForward: latestFeature` |
-| `Directory.Build.props` | `net10.0`, Nullable, анализаторы, **Version 0.8.2** |
+| `Directory.Build.props` | `net10.0`, Nullable, анализаторы, **Version 0.8.3** |
 | `dotnet-tools.json` | `dotnet-ef` 10.0.16, **`wix` 5.0.2** |
 | `MkFw.sln` | Решение: Contracts / Server / Agent / Tests |
 | `src/MkFw.Contracts` | DTO агента + **`Apply/`** (компилятор, CIDR/порты, **`NftRulesetBuilder`**) |
 | `src/MkFw.Server` | ASP.NET Core 10 + Blazor Server: панель :8443, канал агентов :8444, PKI, EF+SQLite |
 | `src/MkFw.Server/Auth` | Cookie-аутентификация, revalidation, `PanelPermissions`, force password change |
-| `src/MkFw.Server/Auth/Ad` | LDAP-клиент (`ILdapClient` / Protocols), `AdAuthService`, `LdapTlsSetup` (Windows колбэк+EKU / Linux всегда проверка + TrustedCertificatesDirectory), `AdUserFilterValidator`, секрет настроек (Data Protection) |
+| `src/MkFw.Server/Auth/Ad` | LDAP (`ILdapClient` / Protocols + WhoAmI), `AdAuthService` (вход как admanager: префикс/UPN/objectSid/WhoAmI `u:NETBIOS\sam` из crossRef/tokenGroups/перебор КД, стоп на LDAP 49; Base DN vs домен при входе), `AdLoginRules`/`SidCodec`/`LdapAttributeReader`, `AdGroupRoleMap` (SID→роль, Domain Admins = domainSid-512), `AdSettingsMigrator` (`ad.server`→`ad.servers`), `LdapTlsSetup`, секрет (Data Protection); UI поиска групп — `AdGroupRoleMapEditor` |
 | `src/MkFw.Server/Auth/LoginLockoutService` | Блокировка пара логин+IP и IP; глобально по логину — только delay ≤5 с; prune/лимит 10k |
 | `src/MkFw.Server/Auth/LoginRateLimitCache` | Кэш `panel.login_rate_per_minute` на минуту (без sync wait в RateLimiter); Dev-вход вне лимита |
 | `src/MkFw.Server/Auth/AdSessionRefreshGate` | Интервал перепроверки AD в cookie `OnValidatePrincipal`; при отказе — смена штампа в БД (все cookie) |
@@ -81,7 +81,7 @@ SQLite `DataDir/mkfw.db`, WAL. Миграции: … `AddHostRules`, `AddHostDes
 | Сущность | Поля | Назначение |
 |----------|------|------------|
 | `Setting` | `Key`, `Value`, … | Настройки из панели (ADR-0004) |
-| `User` | … + `AuthSource` (Local/AD), `AdUserDn`, `AdMappedGroup` | Учётки панели (локальные и AD) |
+| `User` | … + `AuthSource` (Local/AD), `AdUserDn`, `AdObjectSid`, `AdMappedGroup` | Учётки панели; связь с AD только по `AdObjectSid` |
 | `AuditEntry` | … | Только добавление |
 | `Host` | … + `InboundDefault`, `DesiredVersion`/`Hash`, `AppliedVersion`, `ApplyStatus` (+ PendingClear/Cleared), `ApplyError`; `Mode`: MonitorOnly / **Enforce** | Хост |
 | `HostRule` | HostId, Order, Direction, Action, Protocol, Ports, RemoteAddresses, Comment, Enabled, audit | Правила хоста для применения |
@@ -98,7 +98,7 @@ SQLite `DataDir/mkfw.db`, WAL. Миграции: … `AddHostRules`, `AddHostDes
 | Ключ | Дефолт |
 |------|--------|
 | `agent.*` / `panel.*` / `audit.*` / `netstats.*` | как раньше |
-| `ad.enabled` / `ad.server` / `ad.port` / `ad.*` | выкл; порт 636; SSL да; фильтр sAMAccountName; `ad.group_role_map` = `[]` |
+| `ad.enabled` / `ad.domain` / `ad.servers` / `ad.port` / `ad.*` | выкл; домен; КД списком; порт 636; SSL да; фильтр пользователя **вшит**; `ad.domain_admins_are_admins`=выкл; `ad.group_role_map` = `[{groupSid,groupName,groupPath,role}]` |
 | `ad.bind_password` | секрет (Data Protection), в UI «задан/не задан» |
 | `apply.management_addresses` | пусто |
 | `apply.management_ports` | `22,9090` |

@@ -21,10 +21,26 @@ public interface IAdAuthService
         string? sourceIp,
         CancellationToken cancellationToken = default);
 
-    Task<AdAuthenticateResult> AuthenticateAsync(string login, string password, CancellationToken cancellationToken = default);
+    Task<AdAuthenticateResult> AuthenticateAsync(
+        string login,
+        string password,
+        string? sourceIp = null,
+        CancellationToken cancellationToken = default);
 
     /// <summary>Пересчёт роли AD-учётки сервисным bind (без пароля пользователя).</summary>
     Task<AdRoleRefreshResult> RefreshRoleAsync(User user, CancellationToken cancellationToken = default);
+
+    /// <summary>Поиск групп AD для выбора в настройках (сервисная учётка).</summary>
+    Task<AdGroupSearchResult> SearchGroupsAsync(
+        string actorLogin,
+        UserRole actorRole,
+        string query,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Обновить имена/пути сопоставлений по SID из AD.</summary>
+    Task<IReadOnlyList<AdGroupRoleMapping>> RefreshMappingDisplayAsync(
+        IReadOnlyList<AdGroupRoleMapping> map,
+        CancellationToken cancellationToken = default);
 }
 
 public sealed class AdAuthService(
@@ -36,9 +52,9 @@ public sealed class AdAuthService(
     MkFw.Server.Audit.IAuditService audit,
     ILogger<AdAuthService> logger) : IAdAuthService
 {
-    public const string NestedMemberOfOid = "1.2.840.113556.1.4.1941";
     public const string UnusablePasswordHash = "!";
-    public const string AccountDisabledBitFilter = "(!(userAccountControl:1.2.840.113556.1.4.803:=2))";
+    public const string AccountDisabledBitFilter = AdLoginRules.AccountDisabledBitFilter;
+    public const int GroupSearchMax = 50;
 
     public async Task<bool> IsEnabledAsync(CancellationToken cancellationToken = default) =>
         await settings.GetBoolAsync(SettingRegistry.AdEnabledKey, cancellationToken).ConfigureAwait(false);
@@ -57,9 +73,15 @@ public sealed class AdAuthService(
             return FailConn(SettingSecretProtector.DamagedMessageRu);
         }
 
-        if (string.IsNullOrWhiteSpace(cfg.Server))
+        var baseDnErr = AdLoginRules.ValidateBaseDnForDomain(cfg.Domain, cfg.BaseDn);
+        if (baseDnErr is not null)
         {
-            return FailConn("Укажите хост сервера AD.");
+            return FailConn(baseDnErr);
+        }
+
+        if (cfg.Servers.Count == 0)
+        {
+            return FailConn("Укажите хотя бы один контроллер домена.");
         }
 
         if (string.IsNullOrWhiteSpace(cfg.BindUser) || string.IsNullOrWhiteSpace(cfg.BindPassword))
@@ -69,49 +91,37 @@ public sealed class AdAuthService(
 
         if (string.IsNullOrWhiteSpace(cfg.BaseDn))
         {
-            return FailConn("Укажите Base DN.");
+            return FailConn("Укажите Base DN (или домен — Base DN выведется автоматически).");
         }
 
-        var warnings = new List<string>();
-        var reqCertEnv = Environment.GetEnvironmentVariable(LdapTlsSetup.LinuxReqCertEnv);
-        if (!string.IsNullOrWhiteSpace(reqCertEnv))
+        var warnings = BuildTlsWarnings(cfg);
+        var bound = await BindServiceWithFailoverAsync(cfg, cancellationToken).ConfigureAwait(false);
+        if (!bound.Succeeded || bound.Host is null)
         {
-            warnings.Add(
-                $"В окружении задана {LdapTlsSetup.LinuxReqCertEnv}={reqCertEnv.Trim()} — это влияет на native libldap вне настроек панели.");
+            return FailConn(AppendWarnings(bound.ErrorMessageRu ?? "Не удалось подключиться.", warnings));
         }
 
-        if (!OperatingSystem.IsWindows() && !cfg.ValidateCertificate)
-        {
-            warnings.Add("На Linux проверка сертификата всегда включена; галка в настройках игнорируется.");
-        }
-
-        var conn = ToConnection(cfg, cfg.BindUser, cfg.BindPassword);
-        var bind = await ldap.BindAsync(conn, cancellationToken).ConfigureAwait(false);
-        if (!bind.Succeeded)
-        {
-            return FailConn(AppendWarnings(bind.ErrorMessageRu ?? "Не удалось подключиться.", warnings));
-        }
-
+        // Без SizeLimit 200: иначе SizeLimitExceeded маскировался под «недоступен».
         var search = await ldap.SearchAsync(new LdapSearchRequest
         {
-            Connection = conn,
+            Connection = ToConnection(cfg, bound.Host, cfg.BindUser, cfg.BindPassword),
             BaseDn = cfg.BaseDn,
-            Filter = "(objectClass=group)",
-            Attributes = ["cn"],
-            SizeLimit = 200,
+            Filter = "(objectClass=*)",
+            Attributes = ["objectClass", "objectSid"],
+            SizeLimit = 0,
+            Scope = LdapSearchScopeKind.Base,
         }, cancellationToken).ConfigureAwait(false);
 
         if (!search.Succeeded)
         {
-            return FailConn(AppendWarnings(search.ErrorMessageRu ?? "Поиск по Base DN не удался.", warnings));
+            return FailConn(AppendWarnings(search.ErrorMessageRu ?? "Проверка Base DN не удалась.", warnings));
         }
 
-        var msg = $"Подключено, найдено групп: {search.Entries.Count}";
         return new AdConnectionTestResult
         {
             Succeeded = true,
-            MessageRu = AppendWarnings(msg, warnings),
-            GroupCount = search.Entries.Count,
+            MessageRu = AppendWarnings($"Подключено к {bound.Host}, Base DN доступен.", warnings),
+            GroupCount = 0,
         };
     }
 
@@ -126,15 +136,28 @@ public sealed class AdAuthService(
         await ActorGuard.RequirePermissionAsync(db, actorLogin, actorRole, PanelPermissions.SettingsEdit, cancellationToken)
             .ConfigureAwait(false);
 
-        var normalized = AdLoginNormalizer.Normalize(login);
-        var lookupKey = string.IsNullOrWhiteSpace(normalized.LookupKey)
-            ? normalized.SamAccountName
-            : normalized.LookupKey;
+        var domain = (await settings.GetStringAsync(SettingRegistry.AdDomainKey, cancellationToken).ConfigureAwait(false))
+            .Trim();
+        var prepared = AdLoginRules.PrepareLogin(login, domain);
+        if (string.IsNullOrWhiteSpace(prepared))
+        {
+            return new AdLoginTestResult { Succeeded = false, MessageRu = "Укажите логин." };
+        }
 
-        var lockState = await lockout.CheckAsync(lookupKey, sourceIp, cancellationToken).ConfigureAwait(false);
+        if (!AdLoginRules.IsAsciiLogin(prepared))
+        {
+            return new AdLoginTestResult
+            {
+                Succeeded = false,
+                MessageRu = "Логин AD должен содержать только символы ASCII.",
+            };
+        }
+
+        var lockKey = AdLoginRules.LockoutKeyFromPrepared(prepared);
+        var lockState = await lockout.CheckAsync(lockKey, sourceIp, cancellationToken).ConfigureAwait(false);
         if (lockState.IsLocked)
         {
-            await audit.WriteAsync(actorLogin, MkFw.Server.Audit.AuditActions.AdTestLogin, lookupKey,
+            await audit.WriteAsync(actorLogin, MkFw.Server.Audit.AuditActions.AdTestLogin, lockKey,
                     after: "отказ: блокировка перебора", sourceIp: sourceIp, cancellationToken: cancellationToken)
                 .ConfigureAwait(false);
             return new AdLoginTestResult
@@ -144,17 +167,30 @@ public sealed class AdAuthService(
             };
         }
 
-        var auth = await AuthenticateCoreAsync(login, password, cancellationToken).ConfigureAwait(false);
+        var auth = await AuthenticateCoreAsync(login, password, sourceIp, cancellationToken).ConfigureAwait(false);
+        if (auth.IsLockedOut)
+        {
+            await audit.WriteAsync(actorLogin, MkFw.Server.Audit.AuditActions.AdTestLogin, lockKey,
+                    after: "отказ: блокировка перебора по SID", sourceIp: sourceIp, cancellationToken: cancellationToken)
+                .ConfigureAwait(false);
+            return new AdLoginTestResult
+            {
+                Succeeded = false,
+                MessageRu = "Учётная запись временно заблокирована. Попробуйте позже.",
+            };
+        }
+
         if (!auth.Succeeded)
         {
-            var afterFail = await lockout.RecordFailureAsync(lookupKey, sourceIp, cancellationToken).ConfigureAwait(false);
-            await audit.WriteAsync(actorLogin, MkFw.Server.Audit.AuditActions.AdTestLogin, lookupKey,
+            var afterFail = await RecordAdFailuresAsync(lockKey, auth.ObjectSid, sourceIp, cancellationToken)
+                .ConfigureAwait(false);
+            await audit.WriteAsync(actorLogin, MkFw.Server.Audit.AuditActions.AdTestLogin, lockKey,
                     after: $"отказ: {auth.ErrorMessageRu ?? "неудача"}",
                     sourceIp: sourceIp, cancellationToken: cancellationToken)
                 .ConfigureAwait(false);
             if (afterFail.IsLocked)
             {
-                await audit.WriteAsync(actorLogin, MkFw.Server.Audit.AuditActions.LoginLockout, lookupKey,
+                await audit.WriteAsync(actorLogin, MkFw.Server.Audit.AuditActions.LoginLockout, lockKey,
                         after: $"до {afterFail.LockedUntilUtc:u} (тест входа AD)",
                         sourceIp: sourceIp, cancellationToken: cancellationToken)
                     .ConfigureAwait(false);
@@ -167,8 +203,8 @@ public sealed class AdAuthService(
             };
         }
 
-        await lockout.RecordSuccessAsync(lookupKey, sourceIp, cancellationToken).ConfigureAwait(false);
-        await audit.WriteAsync(actorLogin, MkFw.Server.Audit.AuditActions.AdTestLogin, lookupKey,
+        await RecordAdSuccessAsync(lockKey, auth.ObjectSid, sourceIp, cancellationToken).ConfigureAwait(false);
+        await audit.WriteAsync(actorLogin, MkFw.Server.Audit.AuditActions.AdTestLogin, lockKey,
                 after: $"ок; роль {PanelPermissions.RoleDisplayRu(auth.Role!.Value)}; группа {auth.MatchedGroup}",
                 sourceIp: sourceIp, cancellationToken: cancellationToken)
             .ConfigureAwait(false);
@@ -187,8 +223,9 @@ public sealed class AdAuthService(
     public Task<AdAuthenticateResult> AuthenticateAsync(
         string login,
         string password,
+        string? sourceIp = null,
         CancellationToken cancellationToken = default) =>
-        AuthenticateCoreAsync(login, password, cancellationToken);
+        AuthenticateCoreAsync(login, password, sourceIp, cancellationToken);
 
     public async Task<AdRoleRefreshResult> RefreshRoleAsync(User user, CancellationToken cancellationToken = default)
     {
@@ -219,14 +256,35 @@ public sealed class AdAuthService(
             };
         }
 
-        if (string.IsNullOrWhiteSpace(cfg.BindPassword) || string.IsNullOrWhiteSpace(cfg.Server))
+        if (string.IsNullOrWhiteSpace(cfg.BindPassword) || cfg.Servers.Count == 0)
         {
             return new AdRoleRefreshResult { Succeeded = false, Unavailable = true, ErrorMessageRu = "AD не настроен." };
         }
 
-        var conn = ToConnection(cfg, cfg.BindUser, cfg.BindPassword);
-        var normalized = AdLoginNormalizer.Normalize(user.Login);
-        var found = await FindUserAsync(cfg, conn, normalized.SamAccountName, cancellationToken).ConfigureAwait(false);
+        var bound = await BindServiceWithFailoverAsync(cfg, cancellationToken).ConfigureAwait(false);
+        if (!bound.Succeeded || bound.Host is null)
+        {
+            return new AdRoleRefreshResult
+            {
+                Succeeded = false,
+                Unavailable = true,
+                ErrorMessageRu = bound.ErrorMessageRu ?? "AD недоступен.",
+            };
+        }
+
+        if (string.IsNullOrWhiteSpace(user.AdObjectSid))
+        {
+            return new AdRoleRefreshResult
+            {
+                Succeeded = false,
+                Unavailable = false,
+                ErrorMessageRu = "У записи панели нет objectSid AD — войдите снова.",
+            };
+        }
+
+        var serviceConn = ToConnection(cfg, bound.Host, cfg.BindUser, cfg.BindPassword);
+        var found = await FindUserByObjectSidAsync(cfg, serviceConn, user.AdObjectSid, cancellationToken)
+            .ConfigureAwait(false);
         if (!found.Succeeded)
         {
             return new AdRoleRefreshResult
@@ -239,7 +297,6 @@ public sealed class AdAuthService(
 
         if (found.Entry is null)
         {
-            // нет записи / отключена фильтром UAC — не «каталог недоступен»
             return new AdRoleRefreshResult
             {
                 Succeeded = true,
@@ -249,7 +306,19 @@ public sealed class AdAuthService(
             };
         }
 
-        var groups = await LoadGroupsAsync(cfg, conn, found.Entry, cancellationToken).ConfigureAwait(false);
+        var userSid = ReadAttr(found.Entry, "objectSid") ?? user.AdObjectSid;
+        var domainSid = await ReadDomainSidAsync(serviceConn, cfg.BaseDn, cancellationToken).ConfigureAwait(false);
+        if (domainSid is null || !AdLoginRules.SidInDomain(userSid, domainSid))
+        {
+            return new AdRoleRefreshResult
+            {
+                Succeeded = false,
+                Unavailable = false,
+                ErrorMessageRu = "SID учётки не принадлежит управляемому домену.",
+            };
+        }
+
+        var groups = await LoadTokenGroupSidsAsync(serviceConn, found.Entry.Dn, cancellationToken).ConfigureAwait(false);
         if (groups.Unavailable)
         {
             return new AdRoleRefreshResult { Succeeded = false, Unavailable = true, ErrorMessageRu = groups.ErrorMessageRu };
@@ -265,20 +334,178 @@ public sealed class AdAuthService(
             };
         }
 
-        var (role, matched) = AdGroupRoleMap.Resolve(groups.Groups, cfg.RoleMap);
+        var (role, matched) = AdGroupRoleMap.Resolve(groups.Sids, cfg.RoleMap, cfg.DomainAdminsAreAdmins, domainSid);
         return new AdRoleRefreshResult
         {
             Succeeded = true,
             Role = role,
             MatchedGroup = matched,
             UserDn = found.Entry.Dn,
-            DisplayName = ReadDisplayName(found.Entry, normalized.SamAccountName),
+            DisplayName = ReadDisplayName(found.Entry, user.Login),
+            ObjectSid = userSid,
         };
+    }
+
+    public async Task<AdGroupSearchResult> SearchGroupsAsync(
+        string actorLogin,
+        UserRole actorRole,
+        string query,
+        CancellationToken cancellationToken = default)
+    {
+        await ActorGuard.RequirePermissionAsync(db, actorLogin, actorRole, PanelPermissions.SettingsEdit, cancellationToken)
+            .ConfigureAwait(false);
+
+        var q = (query ?? string.Empty).Trim();
+        if (q.Length < 2)
+        {
+            return new AdGroupSearchResult
+            {
+                Succeeded = false,
+                MessageRu = "Введите не меньше 2 символов для поиска.",
+            };
+        }
+
+        var cfg = await LoadConfigAsync(cancellationToken).ConfigureAwait(false);
+        if (cfg.SecretDamaged)
+        {
+            return new AdGroupSearchResult { Succeeded = false, MessageRu = SettingSecretProtector.DamagedMessageRu };
+        }
+
+        if (cfg.Servers.Count == 0 || string.IsNullOrWhiteSpace(cfg.BindPassword) || string.IsNullOrWhiteSpace(cfg.BaseDn))
+        {
+            return new AdGroupSearchResult { Succeeded = false, MessageRu = "Сначала сохраните настройки AD (контроллеры, Base DN, сервисная учётка)." };
+        }
+
+        var bound = await BindServiceWithFailoverAsync(cfg, cancellationToken).ConfigureAwait(false);
+        if (!bound.Succeeded || bound.Host is null)
+        {
+            return new AdGroupSearchResult { Succeeded = false, MessageRu = bound.ErrorMessageRu ?? "AD недоступен." };
+        }
+
+        var esc = LdapFilterEscape.Escape(q);
+        var filter = $"(&(objectCategory=group)(|(cn=*{esc}*)(sAMAccountName=*{esc}*)))";
+        var search = await ldap.SearchAsync(new LdapSearchRequest
+        {
+            Connection = ToConnection(cfg, bound.Host, cfg.BindUser, cfg.BindPassword),
+            BaseDn = cfg.BaseDn,
+            Filter = filter,
+            Attributes = ["cn", "sAMAccountName", "description", "distinguishedName", "objectSid"],
+            SizeLimit = GroupSearchMax,
+        }, cancellationToken).ConfigureAwait(false);
+
+        if (!search.Succeeded)
+        {
+            return new AdGroupSearchResult { Succeeded = false, MessageRu = search.ErrorMessageRu ?? "Поиск групп не удался." };
+        }
+
+        var items = new List<AdGroupSearchItem>();
+        foreach (var e in search.Entries)
+        {
+            var sid = ReadAttr(e, "objectSid");
+            if (string.IsNullOrWhiteSpace(sid))
+            {
+                continue;
+            }
+
+            var name = ReadAttr(e, "cn");
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                name = ReadAttr(e, "sAMAccountName");
+            }
+
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                name = AdLoginRules.ObjectNameFromDn(e.Dn);
+            }
+
+            items.Add(new AdGroupSearchItem
+            {
+                Sid = sid,
+                Name = name,
+                Path = AdLoginRules.FriendlyDnPath(e.Dn),
+                Description = ReadAttr(e, "description") ?? "",
+                Dn = e.Dn,
+            });
+        }
+
+        return new AdGroupSearchResult
+        {
+            Succeeded = true,
+            MessageRu = items.Count == 0 ? "Ничего не найдено." : $"Найдено: {items.Count}",
+            Items = items,
+        };
+    }
+
+    public async Task<IReadOnlyList<AdGroupRoleMapping>> RefreshMappingDisplayAsync(
+        IReadOnlyList<AdGroupRoleMapping> map,
+        CancellationToken cancellationToken = default)
+    {
+        if (map.Count == 0)
+        {
+            return map;
+        }
+
+        var cfg = await LoadConfigAsync(cancellationToken).ConfigureAwait(false);
+        if (cfg.Servers.Count == 0 || string.IsNullOrWhiteSpace(cfg.BindPassword) || string.IsNullOrWhiteSpace(cfg.BaseDn))
+        {
+            return map;
+        }
+
+        var bound = await BindServiceWithFailoverAsync(cfg, cancellationToken).ConfigureAwait(false);
+        if (!bound.Succeeded || bound.Host is null)
+        {
+            return map;
+        }
+
+        var conn = ToConnection(cfg, bound.Host, cfg.BindUser, cfg.BindPassword);
+        var result = new List<AdGroupRoleMapping>();
+        foreach (var entry in map)
+        {
+            if (string.IsNullOrWhiteSpace(entry.GroupSid))
+            {
+                result.Add(entry);
+                continue;
+            }
+
+            var sidFilter = BuildObjectSidFilter(entry.GroupSid);
+            if (sidFilter is null)
+            {
+                result.Add(entry);
+                continue;
+            }
+
+            var search = await ldap.SearchAsync(new LdapSearchRequest
+            {
+                Connection = conn,
+                BaseDn = cfg.BaseDn,
+                Filter = $"(&(objectCategory=group){sidFilter})",
+                Attributes = ["cn", "distinguishedName", "objectSid"],
+                SizeLimit = 1,
+            }, cancellationToken).ConfigureAwait(false);
+
+            if (!search.Succeeded || search.Entries.Count == 0)
+            {
+                result.Add(entry);
+                continue;
+            }
+
+            var g = search.Entries[0];
+            result.Add(new AdGroupRoleMapping
+            {
+                GroupSid = entry.GroupSid,
+                GroupName = ReadAttr(g, "cn") ?? AdLoginRules.ObjectNameFromDn(g.Dn),
+                GroupPath = AdLoginRules.FriendlyDnPath(g.Dn),
+                Role = entry.Role,
+            });
+        }
+
+        return result;
     }
 
     private async Task<AdAuthenticateResult> AuthenticateCoreAsync(
         string login,
         string password,
+        string? sourceIp,
         CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(password))
@@ -298,48 +525,143 @@ public sealed class AdAuthService(
             return FailAuth(SettingSecretProtector.DamagedMessageRu);
         }
 
-        if (string.IsNullOrWhiteSpace(cfg.Server) || string.IsNullOrWhiteSpace(cfg.BaseDn)
+        var baseDnErr = AdLoginRules.ValidateBaseDnForDomain(cfg.Domain, cfg.BaseDn);
+        if (baseDnErr is not null)
+        {
+            return FailAuth(baseDnErr);
+        }
+
+        if (cfg.Servers.Count == 0 || string.IsNullOrWhiteSpace(cfg.BaseDn)
             || string.IsNullOrWhiteSpace(cfg.BindUser) || string.IsNullOrWhiteSpace(cfg.BindPassword))
         {
             return FailAuth("Вход через AD не настроен.");
         }
 
-        if (cfg.RoleMap.Count == 0)
+        if (cfg.RoleMap.Count == 0 && !cfg.DomainAdminsAreAdmins)
         {
             return FailAuth("Не задано сопоставление групп AD с ролями.");
         }
 
-        var normalized = AdLoginNormalizer.Normalize(login);
-        if (string.IsNullOrWhiteSpace(normalized.SamAccountName))
+        var prepared = AdLoginRules.PrepareLogin(login, cfg.Domain);
+        if (string.IsNullOrWhiteSpace(prepared))
         {
             return FailAuth("Укажите логин.");
         }
 
-        var serviceConn = ToConnection(cfg, cfg.BindUser, cfg.BindPassword);
-        var found = await FindUserAsync(cfg, serviceConn, normalized.SamAccountName, cancellationToken).ConfigureAwait(false);
+        if (!AdLoginRules.IsAsciiLogin(prepared))
+        {
+            return FailAuth("Логин AD должен содержать только символы ASCII.");
+        }
+
+        // Сначала сервисный bind + поиск (SID для lockout / WhoAmI), затем user-bind.
+        var serviceBound = await BindServiceWithFailoverAsync(cfg, cancellationToken).ConfigureAwait(false);
+        if (!serviceBound.Succeeded || serviceBound.Host is null)
+        {
+            return FailAuth(serviceBound.ErrorMessageRu ?? "Сервер каталога недоступен или не отвечает.");
+        }
+
+        var serviceConn = ToConnection(cfg, serviceBound.Host, cfg.BindUser, cfg.BindPassword);
+
+        // NetBIOS управляемого домена (crossRef) — для WhoAmI u:NETBIOS\sam и префикса DOMAIN\.
+        cfg.NetBiosHint = await ResolveNetBiosNameAsync(cfg, serviceConn, cancellationToken).ConfigureAwait(false);
+
+        var slash = prepared.IndexOf('\\');
+        if (slash >= 0)
+        {
+            var prefix = prepared[..slash];
+            if (!PrefixIsManagedDomain(cfg, prefix))
+            {
+                return FailAuth($"Префикс домена «{prefix}» не является управляемым доменом {cfg.Domain}.");
+            }
+        }
+
+        var found = await FindUserAsync(cfg, serviceConn, prepared, cancellationToken).ConfigureAwait(false);
         if (!found.Succeeded || found.Entry is null)
         {
-            return FailAuth(found.ErrorMessageRu ?? "Пользователь не найден в каталоге.");
+            return FailAuth(found.ErrorMessageRu ?? "Пользователь не найден в каталоге.", found.Unavailable);
         }
 
-        var userDn = found.Entry.Dn;
-        // Только DN найденной записи — без fallback UPN / DOMAIN\sam.
-        var userBind = await ldap.BindAsync(ToConnection(cfg, userDn, password), cancellationToken).ConfigureAwait(false);
-        if (!userBind.Succeeded)
+        var userSid = ReadAttr(found.Entry, "objectSid");
+        if (string.IsNullOrWhiteSpace(userSid))
         {
-            return FailAuth(userBind.ErrorMessageRu ?? "Неверный логин или пароль.");
+            return FailAuth("У учётки нет objectSid.");
         }
 
-        var groups = await LoadGroupsAsync(cfg, serviceConn, found.Entry, cancellationToken).ConfigureAwait(false);
+        var domainSid = await ReadDomainSidAsync(serviceConn, cfg.BaseDn, cancellationToken).ConfigureAwait(false);
+        if (domainSid is null || !AdLoginRules.SidInDomain(userSid, domainSid))
+        {
+            return FailAuth("SID учётки не принадлежит управляемому домену.", objectSid: userSid);
+        }
+
+        // Общий счётчик по SID — до bind пароля (все формы логина).
+        var sidLock = await lockout.CheckAsync(SidLockKey(userSid), sourceIp, cancellationToken).ConfigureAwait(false);
+        if (sidLock.IsLocked)
+        {
+            return new AdAuthenticateResult
+            {
+                Succeeded = false,
+                IsLockedOut = true,
+                ObjectSid = userSid,
+                ErrorMessageRu = "Учётная запись временно заблокирована. Попробуйте позже.",
+            };
+        }
+
+        // Перебор КД для пароля: на LDAP 49 — стоп, дальше только при недоступности (M2).
+        string? boundHost = null;
+        var sawCredentialReject = false;
+        foreach (var host in cfg.Servers)
+        {
+            var userBind = await ldap.BindAsync(ToConnection(cfg, host, prepared, password), cancellationToken)
+                .ConfigureAwait(false);
+            if (userBind.Succeeded)
+            {
+                boundHost = host;
+                break;
+            }
+
+            if (!userBind.Unavailable)
+            {
+                sawCredentialReject = true;
+                break;
+            }
+        }
+
+        if (boundHost is null)
+        {
+            if (sawCredentialReject)
+            {
+                return FailAuth("Неверный логин или пароль.", objectSid: userSid);
+            }
+
+            return FailAuth("Сервер каталога недоступен или не отвечает.", objectSid: userSid);
+        }
+
+        var who = await ldap.WhoAmIAsync(ToConnection(cfg, boundHost, prepared, password), cancellationToken)
+            .ConfigureAwait(false);
+        if (!who.Succeeded)
+        {
+            return FailAuth(who.ErrorMessageRu ?? "Не удалось подтвердить личность (Who Am I).", objectSid: userSid);
+        }
+
+        var sam = ReadAttr(found.Entry, "sAMAccountName")
+                  ?? AdLoginNormalizer.Normalize(prepared).SamAccountName;
+        if (!WhoAmIMatches(who.AuthzId, found.Entry.Dn, sam, prepared, cfg.Domain, cfg.NetBiosHint))
+        {
+            return FailAuth("Who Am I не совпал с найденной учёткой.", objectSid: userSid);
+        }
+
+        var groups = await LoadTokenGroupSidsAsync(serviceConn, found.Entry.Dn, cancellationToken).ConfigureAwait(false);
         if (!groups.Succeeded)
         {
-            return FailAuth(groups.ErrorMessageRu ?? "Не удалось получить группы пользователя.");
+            return FailAuth(groups.ErrorMessageRu ?? "Не удалось получить группы пользователя.", objectSid: userSid);
         }
 
-        var (role, matched) = AdGroupRoleMap.Resolve(groups.Groups, cfg.RoleMap);
+        var (role, matched) = AdGroupRoleMap.Resolve(groups.Sids, cfg.RoleMap, cfg.DomainAdminsAreAdmins, domainSid);
         if (role is null)
         {
-            return FailAuth("Нет сопоставленной группы AD — вход запрещён. Обратитесь к администратору.");
+            return FailAuth(
+                "Нет сопоставленной группы AD — вход запрещён. Обратитесь к администратору.",
+                objectSid: userSid);
         }
 
         return new AdAuthenticateResult
@@ -347,65 +669,67 @@ public sealed class AdAuthService(
             Succeeded = true,
             Role = role,
             MatchedGroup = matched,
-            UserDn = userDn,
-            DisplayName = ReadDisplayName(found.Entry, normalized.SamAccountName),
-            Login = normalized.SamAccountName,
-            LookupKey = normalized.LookupKey,
+            UserDn = found.Entry.Dn,
+            DisplayName = ReadDisplayName(found.Entry, sam),
+            Login = sam,
+            LookupKey = AdLoginRules.LockoutKeyFromPrepared(prepared),
+            ObjectSid = userSid,
         };
     }
 
     private async Task<FindUserResult> FindUserAsync(
         AdConfig cfg,
         LdapConnectionRequest serviceConn,
-        string samAccountName,
+        string preparedLogin,
         CancellationToken cancellationToken)
     {
-        var filterTemplate = string.IsNullOrWhiteSpace(cfg.UserFilter)
-            ? SettingRegistry.AdUserFilterDefault
-            : cfg.UserFilter;
-        var filterError = AdUserFilterValidator.Validate(filterTemplate);
-        if (filterError is not null)
+        var filter = AdLoginRules.BuildUserSearchFilter(preparedLogin);
+        return await SearchSingleUserAsync(cfg, serviceConn, filter, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<FindUserResult> FindUserByObjectSidAsync(
+        AdConfig cfg,
+        LdapConnectionRequest serviceConn,
+        string objectSid,
+        CancellationToken cancellationToken)
+    {
+        var sidFilter = BuildObjectSidFilter(objectSid);
+        if (sidFilter is null)
         {
-            return new FindUserResult { Succeeded = false, ErrorMessageRu = filterError };
+            return new FindUserResult { Succeeded = false, ErrorMessageRu = "Некорректный objectSid." };
         }
 
-        string filter;
-        try
-        {
-            filter = string.Format(
-                System.Globalization.CultureInfo.InvariantCulture,
-                AdUserFilterValidator.EnsureWrapped(filterTemplate),
-                LdapFilterEscape.Escape(samAccountName));
-        }
-        catch (FormatException)
-        {
-            return new FindUserResult
-            {
-                Succeeded = false,
-                ErrorMessageRu = "Некорректный LDAP-фильтр пользователя (ошибка подстановки логина).",
-            };
-        }
+        var filter = $"(&(objectCategory=person)(objectClass=user){sidFilter}{AccountDisabledBitFilter})";
+        return await SearchSingleUserAsync(cfg, serviceConn, filter, cancellationToken).ConfigureAwait(false);
+    }
 
-        // Всегда исключаем отключённые учётки (даже при своём фильтре админа).
-        filter = $"(&{filter}{AccountDisabledBitFilter})";
-
+    private async Task<FindUserResult> SearchSingleUserAsync(
+        AdConfig cfg,
+        LdapConnectionRequest serviceConn,
+        string filter,
+        CancellationToken cancellationToken)
+    {
         var search = await ldap.SearchAsync(new LdapSearchRequest
         {
             Connection = serviceConn,
             BaseDn = cfg.BaseDn,
             Filter = filter,
-            Attributes = ["distinguishedName", "displayName", "cn", "sAMAccountName", "memberOf"],
+            Attributes =
+            [
+                "distinguishedName", "displayName", "cn", "sAMAccountName", "userPrincipalName", "objectSid",
+            ],
             SizeLimit = 5,
         }, cancellationToken).ConfigureAwait(false);
 
         if (!search.Succeeded)
         {
-            var unavailable = search.ErrorMessageRu?.Contains("недоступен", StringComparison.OrdinalIgnoreCase) == true
-                || search.ErrorMessageRu?.Contains("ожидания", StringComparison.OrdinalIgnoreCase) == true;
+            var sizeHit = search.ErrorMessageRu?.Contains("уточните запрос", StringComparison.OrdinalIgnoreCase) == true;
             return new FindUserResult
             {
                 Succeeded = false,
-                Unavailable = unavailable,
+                Unavailable = !sizeHit && (search.Unavailable
+                    || search.ErrorMessageRu?.Contains("недоступен", StringComparison.OrdinalIgnoreCase) == true
+                    || search.ErrorMessageRu?.Contains("ожидания", StringComparison.OrdinalIgnoreCase) == true),
                 ErrorMessageRu = search.ErrorMessageRu,
             };
         }
@@ -420,60 +744,266 @@ public sealed class AdAuthService(
             return new FindUserResult
             {
                 Succeeded = false,
-                ErrorMessageRu = "Найдено несколько учёток с таким логином — уточните фильтр AD.",
+                ErrorMessageRu = "Найдено несколько учёток с таким логином.",
             };
         }
 
         return new FindUserResult { Succeeded = true, Entry = search.Entries[0] };
     }
 
-    private async Task<GroupsResult> LoadGroupsAsync(
-        AdConfig cfg,
-        LdapConnectionRequest serviceConn,
-        LdapEntry userEntry,
+    /// <summary>
+    /// Who Am I: <c>u:</c> → <c>NETBIOS\sAM</c> найденной учётки; <c>dn:</c> → DN.
+    /// Без NetBIOS ответ реального AD (<c>u:CORP\ivanov</c>) не совпадёт с FQDN из PrepareLogin.
+    /// </summary>
+    public static bool WhoAmIMatches(
+        string? authzId,
+        string userDn,
+        string sam,
+        string preparedLogin,
+        string domain,
+        string? netBios)
+    {
+        if (string.IsNullOrWhiteSpace(authzId))
+        {
+            return false;
+        }
+
+        var id = authzId.Trim();
+        if (id.StartsWith("dn:", StringComparison.OrdinalIgnoreCase))
+        {
+            return string.Equals(id[3..].Trim(), userDn, StringComparison.OrdinalIgnoreCase);
+        }
+
+        if (id.StartsWith("u:", StringComparison.OrdinalIgnoreCase))
+        {
+            var u = id[2..].Trim();
+
+            // Канон реального AD: NETBIOS\sAM (без учёта регистра).
+            if (!string.IsNullOrWhiteSpace(netBios)
+                && string.Equals(u, netBios + "\\" + sam, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            // Редко: FQDN\sam или форма PrepareLogin / голый sAM.
+            if (string.Equals(u, domain + "\\" + sam, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(u, preparedLogin, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(u, sam, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            return false;
+        }
+
+        return string.Equals(id, userDn, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private async Task<LoginLockoutState> RecordAdFailuresAsync(
+        string prepareKey,
+        string? objectSid,
+        string? sourceIp,
         CancellationToken cancellationToken)
     {
-        var groups = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (userEntry.Attributes.TryGetValue("memberOf", out var direct))
+        var after = await lockout.RecordFailureAsync(prepareKey, sourceIp, cancellationToken).ConfigureAwait(false);
+        if (!string.IsNullOrWhiteSpace(objectSid))
         {
-            foreach (var g in direct)
+            var sidAfter = await lockout.RecordFailureAsync(SidLockKey(objectSid), sourceIp, cancellationToken)
+                .ConfigureAwait(false);
+            if (sidAfter.IsLocked)
             {
-                groups.Add(g);
+                return sidAfter;
             }
         }
 
-        var nestedFilter = $"(member:{NestedMemberOfOid}:={LdapFilterEscape.Escape(userEntry.Dn)})";
-        var nested = await ldap.SearchAsync(new LdapSearchRequest
+        return after;
+    }
+
+    private Task RecordAdSuccessAsync(
+        string prepareKey,
+        string? objectSid,
+        string? sourceIp,
+        CancellationToken cancellationToken)
+    {
+        var tasks = new List<Task> { lockout.RecordSuccessAsync(prepareKey, sourceIp, cancellationToken) };
+        if (!string.IsNullOrWhiteSpace(objectSid))
+        {
+            tasks.Add(lockout.RecordSuccessAsync(SidLockKey(objectSid), sourceIp, cancellationToken));
+        }
+
+        return Task.WhenAll(tasks);
+    }
+
+    internal static string SidLockKey(string objectSid) => "SID:" + objectSid.Trim().ToUpperInvariant();
+
+    private async Task<GroupsResult> LoadTokenGroupSidsAsync(
+        LdapConnectionRequest serviceConn,
+        string userDn,
+        CancellationToken cancellationToken)
+    {
+        // tokenGroups — constructed; base-scope на DN пользователя (аналог RefreshCache в admanager).
+        var search = await ldap.SearchAsync(new LdapSearchRequest
         {
             Connection = serviceConn,
-            BaseDn = cfg.BaseDn,
-            Filter = $"(&(objectClass=group){nestedFilter})",
-            Attributes = ["distinguishedName", "cn"],
-            SizeLimit = 200,
+            BaseDn = userDn,
+            Filter = "(objectClass=*)",
+            Attributes = ["tokenGroups"],
+            SizeLimit = 1,
+            Scope = LdapSearchScopeKind.Base,
         }, cancellationToken).ConfigureAwait(false);
 
-        if (!nested.Succeeded)
+        if (!search.Succeeded)
         {
-            if (groups.Count == 0)
+            return new GroupsResult
             {
-                return new GroupsResult
+                Succeeded = false,
+                Unavailable = search.Unavailable,
+                ErrorMessageRu = search.ErrorMessageRu ?? "Не удалось получить tokenGroups.",
+            };
+        }
+
+        var sids = new List<string>();
+        if (search.Entries.Count > 0
+            && search.Entries[0].Attributes.TryGetValue("tokenGroups", out var values))
+        {
+            foreach (var v in values)
+            {
+                if (!string.IsNullOrWhiteSpace(v))
+                {
+                    sids.Add(v.Trim());
+                }
+            }
+        }
+
+        return new GroupsResult { Succeeded = true, Sids = sids };
+    }
+
+    private static bool PrefixIsManagedDomain(AdConfig cfg, string prefix) =>
+        string.Equals(prefix, cfg.Domain, StringComparison.OrdinalIgnoreCase)
+        || (!string.IsNullOrWhiteSpace(cfg.NetBiosHint)
+            && string.Equals(prefix, cfg.NetBiosHint, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// NetBIOS управляемого домена из crossRef (nCName = корень домена, не OU Base DN).
+    /// Кэш на время этой конфигурации/аутентификации — <see cref="AdConfig.NetBiosHint"/>.
+    /// </summary>
+    private async Task<string?> ResolveNetBiosNameAsync(
+        AdConfig cfg,
+        LdapConnectionRequest serviceConn,
+        CancellationToken cancellationToken)
+    {
+        if (!string.IsNullOrWhiteSpace(cfg.NetBiosHint))
+        {
+            return cfg.NetBiosHint;
+        }
+
+        if (string.IsNullOrWhiteSpace(cfg.Domain))
+        {
+            return null;
+        }
+
+        try
+        {
+            var domainRoot = AdLoginRules.BaseDnFromDomain(cfg.Domain);
+            var root = await ldap.SearchAsync(new LdapSearchRequest
+            {
+                Connection = serviceConn,
+                BaseDn = "",
+                Filter = "(objectClass=*)",
+                Attributes = ["configurationNamingContext"],
+                SizeLimit = 1,
+                Scope = LdapSearchScopeKind.Base,
+            }, cancellationToken).ConfigureAwait(false);
+
+            if (!root.Succeeded || root.Entries.Count == 0)
+            {
+                return null;
+            }
+
+            var config = ReadAttr(root.Entries[0], "configurationNamingContext");
+            if (string.IsNullOrWhiteSpace(config))
+            {
+                return null;
+            }
+
+            var partitions = await ldap.SearchAsync(new LdapSearchRequest
+            {
+                Connection = serviceConn,
+                BaseDn = "CN=Partitions," + config,
+                Filter = $"(&(objectClass=crossRef)(nCName={LdapFilterEscape.Escape(domainRoot)}))",
+                Attributes = ["nETBIOSName"],
+                SizeLimit = 1,
+                Scope = LdapSearchScopeKind.OneLevel,
+            }, cancellationToken).ConfigureAwait(false);
+
+            if (!partitions.Succeeded || partitions.Entries.Count == 0)
+            {
+                return null;
+            }
+
+            return ReadAttr(partitions.Entries[0], "nETBIOSName");
+        }
+        catch (Exception ex)
+        {
+            logger.LogDebug(ex, "ResolveNetBiosName: не удалось прочитать NetBIOS");
+            return null;
+        }
+    }
+
+    private async Task<string?> ReadDomainSidAsync(
+        LdapConnectionRequest serviceConn,
+        string baseDn,
+        CancellationToken cancellationToken)
+    {
+        var search = await ldap.SearchAsync(new LdapSearchRequest
+        {
+            Connection = serviceConn,
+            BaseDn = baseDn,
+            Filter = "(objectClass=*)",
+            Attributes = ["objectSid"],
+            SizeLimit = 1,
+            Scope = LdapSearchScopeKind.Base,
+        }, cancellationToken).ConfigureAwait(false);
+
+        if (!search.Succeeded || search.Entries.Count == 0)
+        {
+            return null;
+        }
+
+        return ReadAttr(search.Entries[0], "objectSid");
+    }
+
+    private async Task<BoundHostResult> BindServiceWithFailoverAsync(AdConfig cfg, CancellationToken cancellationToken)
+    {
+        var errors = new List<string>();
+        foreach (var host in cfg.Servers)
+        {
+            var bind = await ldap.BindAsync(ToConnection(cfg, host, cfg.BindUser, cfg.BindPassword), cancellationToken)
+                .ConfigureAwait(false);
+            if (bind.Succeeded)
+            {
+                return new BoundHostResult { Succeeded = true, Host = host };
+            }
+
+            errors.Add($"{host}: {bind.ErrorMessageRu}");
+            if (!bind.Unavailable)
+            {
+                // неверный пароль сервисной учётки — дальше бессмысленно
+                return new BoundHostResult
                 {
                     Succeeded = false,
-                    Unavailable = true,
-                    ErrorMessageRu = nested.ErrorMessageRu ?? "Не удалось получить группы.",
+                    ErrorMessageRu = bind.ErrorMessageRu ?? "Ошибка bind сервисной учётки.",
                 };
             }
         }
-        else
-        {
-            foreach (var e in nested.Entries)
-            {
-                // В набор — только DN (CN — только при MatchByCn в сопоставлении через ExtractCn).
-                groups.Add(e.Dn);
-            }
-        }
 
-        return new GroupsResult { Succeeded = true, Groups = groups.ToList() };
+        return new BoundHostResult
+        {
+            Succeeded = false,
+            ErrorMessageRu = errors.Count == 0
+                ? "Не указаны контроллеры домена."
+                : "Сервер каталога недоступен — " + string.Join("; ", errors),
+        };
     }
 
     private async Task<AdConfig> LoadConfigAsync(CancellationToken cancellationToken)
@@ -482,6 +1012,16 @@ public sealed class AdAuthService(
             .ConfigureAwait(false);
         var mapRaw = await settings.GetStringAsync(SettingRegistry.AdGroupRoleMapKey, cancellationToken)
             .ConfigureAwait(false);
+        var domain = (await settings.GetStringAsync(SettingRegistry.AdDomainKey, cancellationToken).ConfigureAwait(false))
+            .Trim();
+        var serversRaw = await settings.GetStringAsync(SettingRegistry.AdServersKey, cancellationToken)
+            .ConfigureAwait(false);
+        var baseDn = (await settings.GetStringAsync(SettingRegistry.AdBaseDnKey, cancellationToken).ConfigureAwait(false))
+            .Trim();
+        if (string.IsNullOrWhiteSpace(baseDn) && !string.IsNullOrWhiteSpace(domain))
+        {
+            baseDn = AdLoginRules.BaseDnFromDomain(domain);
+        }
 
         var secretDamaged = secrets.IsDamaged(protectedPassword);
         var bindPassword = secretDamaged ? string.Empty : secrets.Unprotect(protectedPassword) ?? string.Empty;
@@ -493,30 +1033,33 @@ public sealed class AdAuthService(
 
         return new AdConfig
         {
-            Server = (await settings.GetStringAsync(SettingRegistry.AdServerKey, cancellationToken).ConfigureAwait(false)).Trim(),
+            Domain = domain,
+            Servers = AdLoginRules.ParseServerList(serversRaw),
             Port = await settings.GetIntAsync(SettingRegistry.AdPortKey, cancellationToken).ConfigureAwait(false),
             UseSsl = await settings.GetBoolAsync(SettingRegistry.AdUseSslKey, cancellationToken).ConfigureAwait(false),
             ValidateCertificate = await settings.GetBoolAsync(SettingRegistry.AdValidateCertificateKey, cancellationToken)
                 .ConfigureAwait(false),
             CaCertificatesDir = (await settings.GetStringAsync(SettingRegistry.AdCaCertificatesDirKey, cancellationToken)
                 .ConfigureAwait(false)).Trim(),
-            BaseDn = (await settings.GetStringAsync(SettingRegistry.AdBaseDnKey, cancellationToken).ConfigureAwait(false)).Trim(),
-            BindUser = (await settings.GetStringAsync(SettingRegistry.AdBindUserKey, cancellationToken).ConfigureAwait(false)).Trim(),
+            BaseDn = baseDn,
+            BindUser = (await settings.GetStringAsync(SettingRegistry.AdBindUserKey, cancellationToken).ConfigureAwait(false))
+                .Trim(),
             BindPassword = bindPassword,
             SecretDamaged = secretDamaged,
-            UserFilter = await settings.GetStringAsync(SettingRegistry.AdUserFilterKey, cancellationToken).ConfigureAwait(false),
             TimeoutSeconds = await settings.GetIntAsync(SettingRegistry.AdTimeoutSecondsKey, cancellationToken)
                 .ConfigureAwait(false),
+            DomainAdminsAreAdmins = await settings.GetBoolAsync(SettingRegistry.AdDomainAdminsAreAdminsKey, cancellationToken)
+                .ConfigureAwait(false),
             RoleMap = AdGroupRoleMap.Parse(mapRaw),
+            NetBiosHint = null, // заполняется ResolveNetBiosNameAsync после service-bind
         };
     }
 
-    private LdapConnectionRequest ToConnection(AdConfig cfg, string identity, string password)
+    private LdapConnectionRequest ToConnection(AdConfig cfg, string host, string identity, string password)
     {
         var validate = cfg.ValidateCertificate;
         if (!OperatingSystem.IsWindows())
         {
-            // На Linux проверка всегда включена; env LDAPTLS_REQCERT не трогаем.
             if (!validate)
             {
                 logger.LogWarning(
@@ -528,7 +1071,7 @@ public sealed class AdAuthService(
 
         return new LdapConnectionRequest
         {
-            Host = cfg.Server,
+            Host = host,
             Port = cfg.Port,
             UseSsl = cfg.UseSsl,
             ValidateCertificate = validate,
@@ -541,6 +1084,30 @@ public sealed class AdAuthService(
         };
     }
 
+    private List<string> BuildTlsWarnings(AdConfig cfg)
+    {
+        var warnings = new List<string>();
+        var reqCertEnv = Environment.GetEnvironmentVariable(LdapTlsSetup.LinuxReqCertEnv);
+        if (!string.IsNullOrWhiteSpace(reqCertEnv))
+        {
+            warnings.Add(
+                $"В окружении задана {LdapTlsSetup.LinuxReqCertEnv}={reqCertEnv.Trim()} — это влияет на native libldap вне настроек панели.");
+        }
+
+        if (!OperatingSystem.IsWindows() && !cfg.ValidateCertificate)
+        {
+            warnings.Add("На Linux проверка сертификата всегда включена; галка в настройках игнорируется.");
+        }
+
+        return warnings;
+    }
+
+    private static string? BuildObjectSidFilter(string sidText)
+    {
+        var hex = SidCodec.ToLdapFilterHex(sidText);
+        return hex is null ? null : $"(objectSid={hex})";
+    }
+
     private static string AppendWarnings(string message, List<string> warnings)
     {
         if (warnings.Count == 0)
@@ -551,19 +1118,21 @@ public sealed class AdAuthService(
         return message + " Внимание: " + string.Join(" ", warnings);
     }
 
+    private static string? ReadAttr(LdapEntry entry, string name) =>
+        entry.Attributes.TryGetValue(name, out var vals) && vals.Count > 0 && !string.IsNullOrWhiteSpace(vals[0])
+            ? vals[0].Trim()
+            : null;
+
     private static string ReadDisplayName(LdapEntry entry, string fallback)
     {
-        if (entry.Attributes.TryGetValue("displayName", out var dn) && dn.Count > 0 && !string.IsNullOrWhiteSpace(dn[0]))
+        var display = ReadAttr(entry, "displayName");
+        if (!string.IsNullOrWhiteSpace(display))
         {
-            return dn[0].Trim();
+            return display;
         }
 
-        if (entry.Attributes.TryGetValue("cn", out var cn) && cn.Count > 0 && !string.IsNullOrWhiteSpace(cn[0]))
-        {
-            return cn[0].Trim();
-        }
-
-        return fallback;
+        var cn = ReadAttr(entry, "cn");
+        return !string.IsNullOrWhiteSpace(cn) ? cn : fallback;
     }
 
     private static AdConnectionTestResult FailConn(string message) => new()
@@ -572,15 +1141,21 @@ public sealed class AdAuthService(
         MessageRu = message,
     };
 
-    private static AdAuthenticateResult FailAuth(string message) => new()
+    private static AdAuthenticateResult FailAuth(
+        string message,
+        bool unavailable = false,
+        string? objectSid = null) => new()
     {
         Succeeded = false,
+        Unavailable = unavailable,
         ErrorMessageRu = message,
+        ObjectSid = objectSid,
     };
 
     private sealed class AdConfig
     {
-        public required string Server { get; init; }
+        public required string Domain { get; init; }
+        public required IReadOnlyList<string> Servers { get; init; }
         public required int Port { get; init; }
         public required bool UseSsl { get; init; }
         public required bool ValidateCertificate { get; init; }
@@ -589,9 +1164,11 @@ public sealed class AdAuthService(
         public required string BindUser { get; init; }
         public required string BindPassword { get; init; }
         public required bool SecretDamaged { get; init; }
-        public required string UserFilter { get; init; }
         public required int TimeoutSeconds { get; init; }
+        public required bool DomainAdminsAreAdmins { get; init; }
         public required IReadOnlyList<AdGroupRoleMapping> RoleMap { get; init; }
+        /// <summary>NetBIOS из crossRef; кэш на время этой загрузки/входа.</summary>
+        public string? NetBiosHint { get; set; }
     }
 
     private sealed class FindUserResult
@@ -606,7 +1183,14 @@ public sealed class AdAuthService(
     {
         public bool Succeeded { get; init; }
         public bool Unavailable { get; init; }
-        public IReadOnlyList<string> Groups { get; init; } = [];
+        public IReadOnlyList<string> Sids { get; init; } = [];
+        public string? ErrorMessageRu { get; init; }
+    }
+
+    private sealed class BoundHostResult
+    {
+        public bool Succeeded { get; init; }
+        public string? Host { get; init; }
         public string? ErrorMessageRu { get; init; }
     }
 }
@@ -631,6 +1215,8 @@ public sealed class AdLoginTestResult
 public sealed class AdAuthenticateResult
 {
     public bool Succeeded { get; init; }
+    public bool Unavailable { get; init; }
+    public bool IsLockedOut { get; init; }
     public string? ErrorMessageRu { get; init; }
     public UserRole? Role { get; init; }
     public string? MatchedGroup { get; init; }
@@ -638,6 +1224,7 @@ public sealed class AdAuthenticateResult
     public string? DisplayName { get; init; }
     public string? Login { get; init; }
     public string? LookupKey { get; init; }
+    public string? ObjectSid { get; init; }
 }
 
 public sealed class AdRoleRefreshResult
@@ -648,5 +1235,22 @@ public sealed class AdRoleRefreshResult
     public string? MatchedGroup { get; init; }
     public string? UserDn { get; init; }
     public string? DisplayName { get; init; }
+    public string? ObjectSid { get; init; }
     public string? ErrorMessageRu { get; init; }
+}
+
+public sealed class AdGroupSearchResult
+{
+    public bool Succeeded { get; init; }
+    public string MessageRu { get; init; } = string.Empty;
+    public IReadOnlyList<AdGroupSearchItem> Items { get; init; } = [];
+}
+
+public sealed class AdGroupSearchItem
+{
+    public required string Sid { get; init; }
+    public required string Name { get; init; }
+    public required string Path { get; init; }
+    public string Description { get; init; } = "";
+    public string Dn { get; init; } = "";
 }
