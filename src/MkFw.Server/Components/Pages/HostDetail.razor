@@ -26,17 +26,28 @@
         <p class="form-error" style="margin-top:8px;">
             @if (Host.HasPendingReenroll)
             {
-                <text>Повторная регистрация существующего хоста «@Host.Hostname». Пока не подтвердите — действующий агент не отключается.</text>
+                <text>Повторная регистрация существующего хоста «@(string.IsNullOrEmpty(Host.Hostname) ? "—" : Host.Hostname)». Пока не подтвердите — действующий агент не отключается.</text>
             }
             else
             {
                 <text>Хост ожидает подтверждения. Политики и правила не выдаются, пока администратор не нажмёт «Принять».</text>
             }
         </p>
+        @foreach (var app in Host.PendingApplications ?? [])
+        {
+            <div class="field" style="margin-top:8px;">
+                <p><strong>Заявка</strong> @FormatMsk(app.RequestedAtUtc) · токен @(app.TokenName ?? "—") · отпечаток <code>@app.Thumbprint</code></p>
+                <p class="field-hint">Было: @(string.IsNullOrEmpty(Host.Hostname) ? "—" : Host.Hostname), @(string.Join(", ", Host.IpAddresses)), @OsLabel(Host)</p>
+                <p class="field-hint">В заявке: @(string.IsNullOrEmpty(app.RequestedHostname) ? "—" : app.RequestedHostname), @(app.RequestedIpAddresses.Length == 0 ? "—" : string.Join(", ", app.RequestedIpAddresses)), @app.RequestedOsName @app.RequestedOsVersion</p>
+                @if (IsAdmin)
+                {
+                    <button type="button" class="btn btn-sm btn-primary" @onclick="() => OnApproveThumb.InvokeAsync(app.Thumbprint)">Принять эту заявку</button>
+                }
+            </div>
+        }
         @if (IsAdmin)
         {
             <div class="form-actions" style="margin-bottom:8px;">
-                <button type="button" class="btn btn-primary btn-sm" @onclick="OnApprove">Принять</button>
                 <button type="button" class="btn btn-secondary btn-sm" @onclick="OnReject">Отклонить</button>
             </div>
         }
@@ -73,7 +84,7 @@
                         <button type="button" class="btn btn-sm btn-secondary" @onclick="() => CopyTextAsync(Host.Id.ToString())">Копировать</button>
                     </span>
                 </div>
-                @if (IsAdmin)
+                @if (ShowMachineId)
                 {
                     <div class="stat-item">
                         <span class="label">ID машины</span>
@@ -319,7 +330,9 @@
     [Parameter] public EventCallback OnDelete { get; set; }
     [Parameter] public EventCallback OnChanged { get; set; }
     [Parameter] public EventCallback OnApprove { get; set; }
+    [Parameter] public EventCallback<string> OnApproveThumb { get; set; }
     [Parameter] public EventCallback OnReject { get; set; }
+    [Parameter] public bool ShowMachineId { get; set; }
 
     private static readonly (string Key, string Label)[] Tabs =
     [

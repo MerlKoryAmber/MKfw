@@ -27,7 +27,11 @@
         <p class="field-hint">Токен можно вшить в пакет установки. Новые хосты всё равно ждут подтверждения в панели.</p>
         @if (_addressMissing)
         {
-            <p class="form-error">Задайте адрес для агентов в «Настройки → Агенты». Иначе пакеты собрать нельзя.</p>
+            <p class="form-error">
+                Задайте адрес для агентов в
+                <a href="/settings?tab=agents">Настройки → Агенты</a>
+                до создания токена. Иначе пакеты собрать нельзя.
+            </p>
         }
 
         <div class="field">
@@ -83,8 +87,15 @@ else
             <div class="field">
                 <label>@row.Label</label>
                 <div class="form-actions">
-                    <a class="btn btn-secondary btn-sm" href="@EnrollUrl(row.Artifact, false)">Скачать</a>
-                    <a class="btn btn-secondary btn-sm" href="@EnrollUrl(row.Artifact, true)">SHA-256</a>
+                    @if (_canDownload)
+                    {
+                        <a class="btn btn-secondary btn-sm" href="@EnrollUrl(row.Artifact, false)">Скачать</a>
+                        <a class="btn btn-secondary btn-sm" href="@EnrollUrl(row.Artifact, true)">SHA-256</a>
+                    }
+                    else
+                    {
+                        <p class="field-hint">Скачать пакет с токеном может только администратор.</p>
+                    }
                 </div>
                 @if (!string.IsNullOrEmpty(row.ShaHint))
                 {
@@ -126,6 +137,7 @@ else
     private int _maxUses;
     private int _days;
     private bool _isAdmin;
+    private bool _canDownload;
     private string? _error;
     private string? _createdRaw;
     private Guid? _createdTokenId;
@@ -150,6 +162,7 @@ else
         var state = await AuthState.GetAuthenticationStateAsync();
         var role = PanelClaims.GetRole(state.User) ?? UserRole.ReadOnly;
         _isAdmin = PanelPermissions.Has(role, PanelPermissions.TokensManage);
+        _canDownload = role == UserRole.Admin;
         _msiTemplate = AgentInstallScripts.MsiFileName();
         var addr = (await Settings.GetStringAsync(MkFw.Server.Settings.SettingRegistry.AgentPublicAddressKey)).Trim();
         _addressMissing = string.IsNullOrWhiteSpace(addr);
@@ -169,6 +182,14 @@ else
             var role = PanelClaims.GetRole(state.User) ?? UserRole.ReadOnly;
             int? uses = _maxUses < 1 ? null : _maxUses;
             int? days = _days < 1 ? null : _days;
+            var addr = (await Settings.GetStringAsync(MkFw.Server.Settings.SettingRegistry.AgentPublicAddressKey)).Trim();
+            if (string.IsNullOrWhiteSpace(addr))
+            {
+                _addressMissing = true;
+                _error = "Задайте адрес для агентов в «Настройки → Агенты» до создания токена.";
+                return;
+            }
+
             var (entity, raw) = await TokenService.CreateAsync(actor, role, _name, uses, days);
 
             var fp = HostAdmin.GetCaFingerprint();

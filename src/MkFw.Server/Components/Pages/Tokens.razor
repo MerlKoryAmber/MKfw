@@ -52,16 +52,20 @@
                 <tr>
                     <td>@t.Name</td>
                     <td>@(t.MaxUses == 0 ? $"{t.UsedCount} / без лимита" : $"{t.UsedCount} / {t.MaxUses}")</td>
-                    <td>@FormatMsk(t.ExpiresAtUtc)</td>
+                    <td>@EnrollTokenRules.FormatExpiresRu(t.ExpiresAtUtc, FormatMsk)</td>
                     <td>@t.CreatedBy</td>
                     <td class="table-actions">
                         @if (_isAdmin)
                         {
-                            @if (!string.IsNullOrEmpty(t.TokenProtected))
+                            @if (_canDownload && !string.IsNullOrEmpty(t.TokenProtected))
                             {
                                 <a class="btn btn-secondary btn-sm" href="@($"/downloads/agent/enroll/{t.Id:D}/msi")">MSI</a>
                                 <a class="btn btn-secondary btn-sm" href="@($"/downloads/agent/enroll/{t.Id:D}/rpm")">RPM</a>
                                 <a class="btn btn-secondary btn-sm" href="@($"/downloads/agent/enroll/{t.Id:D}/deb")">DEB</a>
+                            }
+                            else if (!_canDownload && !string.IsNullOrEmpty(t.TokenProtected))
+                            {
+                                <span class="muted">пакет — только администратор</span>
                             }
                             else
                             {
@@ -82,6 +86,7 @@
 @code {
     private List<EnrollToken> _items = [];
     private bool _isAdmin;
+    private bool _canDownload;
     private UserRole _actorRole = UserRole.ReadOnly;
     private string _actor = "";
     private string? _error;
@@ -94,6 +99,7 @@
         _actor = state.User.Identity?.Name ?? "";
         _actorRole = PanelClaims.GetRole(state.User) ?? UserRole.ReadOnly;
         _isAdmin = PanelPermissions.Has(_actorRole, PanelPermissions.TokensManage);
+        _canDownload = _actorRole == UserRole.Admin;
         await ReloadAsync();
     }
 

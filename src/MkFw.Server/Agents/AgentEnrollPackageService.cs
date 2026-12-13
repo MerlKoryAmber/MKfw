@@ -44,8 +44,7 @@ public sealed class AgentEnrollPackageService(
         bool auditDownload,
         CancellationToken cancellationToken = default)
     {
-        await ActorGuard.RequirePermissionAsync(
-                db, actorLogin, actorRole, PanelPermissions.TokensManage, cancellationToken)
+        await ActorGuard.RequireAdminAsync(db, actorLogin, actorRole, cancellationToken)
             .ConfigureAwait(false);
 
         var token = await db.EnrollTokens.AsNoTracking()
@@ -115,10 +114,11 @@ public sealed class AgentEnrollPackageService(
         int ttlMinutes,
         CancellationToken cancellationToken)
     {
-        var cacheDir = Path.Combine(options.Value.DataDir, "enroll-packages");
+        var cacheDir = EnrollPackageCache.DirectoryPath(options.Value.DataDir);
         UnixFilePerms.Dir700(cacheDir);
-        var key = $"{tokenId:N}-{format}-{version}";
-        var cacheFile = Path.Combine(cacheDir, key + ".bin");
+        var key = EnrollPackageCache.FileKey(tokenId, format, version, address, fp);
+        EnrollPackageCache.Prune(cacheDir, tokenId, format, key, ttlMinutes);
+        var cacheFile = EnrollPackageCache.CacheFile(cacheDir, key);
         if (File.Exists(cacheFile)
             && DateTime.UtcNow - File.GetLastWriteTimeUtc(cacheFile) < TimeSpan.FromMinutes(Math.Max(1, ttlMinutes)))
         {
@@ -148,13 +148,13 @@ public sealed class AgentEnrollPackageService(
             throw;
         }
 
-        var tmp = cacheFile + ".tmp";
-        await File.WriteAllBytesAsync(tmp, bytes, cancellationToken).ConfigureAwait(false);
-        UnixFilePerms.File600(tmp);
-        File.Move(tmp, cacheFile, overwrite: true);
-        UnixFilePerms.File600(cacheFile);
+        var tmp = EnrollPackageCache.UniqueTempPath(cacheDir, key);
+        await EnrollPackageCache.WriteAtomicallyAsync(cacheFile, tmp, bytes, cancellationToken).ConfigureAwait(false);
         return bytes;
     }
+
+    public void PurgeTokenFiles(Guid tokenId) =>
+        EnrollPackageCache.PurgeToken(options.Value.DataDir, tokenId);
 
     private byte[] BuildMsi(string address, string fp, string token)
     {
@@ -164,6 +164,8 @@ public sealed class AgentEnrollPackageService(
             throw new InvalidOperationException("Шаблон MSI не найден на сервере. Выполните publish.");
         }
 
+        var tmpDir = Path.Combine(options.Value.DataDir, "tmp");
+        UnixFilePerms.Dir700(tmpDir);
         using var input = File.OpenRead(templatePath);
         using var output = new MemoryStream();
         MsiPropertyPatcher.Patch(
@@ -174,7 +176,8 @@ public sealed class AgentEnrollPackageService(
                 ["SERVER"] = address,
                 ["CA_FINGERPRINT"] = fp,
                 ["TOKEN"] = token,
-            });
+            },
+            tmpDir);
         return output.ToArray();
     }
 

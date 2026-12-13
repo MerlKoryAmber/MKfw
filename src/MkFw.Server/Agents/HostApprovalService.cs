@@ -34,56 +34,154 @@ public sealed class HostApprovalService(
             return;
         }
 
-        var now = DateTimeOffset.UtcNow;
+        var thumbs = new List<string>();
         var hosts = await db.Hosts
             .Include(h => h.Certificates)
             .Where(h => hostIds.Contains(h.Id))
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
-
-        var revokedThumbs = new List<string>();
         foreach (var host in hosts)
         {
-            var pendingCerts = host.Certificates.Where(c => c.RevokedAtUtc is null && c.IsPendingReplacement).ToList();
-            if (host.ApprovalState != ApprovalState.Pending && pendingCerts.Count == 0)
+            var chosen = NewestPending(host);
+            if (chosen is not null)
+            {
+                thumbs.Add(chosen.Thumbprint);
+            }
+        }
+
+        await ApproveByThumbprintsCoreAsync(thumbs, actorLogin, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task ApproveByThumbprintsAsync(
+        IReadOnlyCollection<string> thumbprints,
+        string actorLogin,
+        UserRole actorRole,
+        CancellationToken cancellationToken = default)
+    {
+        await ActorGuard.RequirePermissionAsync(db, actorLogin, actorRole, PanelPermissions.HostsEdit, cancellationToken)
+            .ConfigureAwait(false);
+        await ApproveByThumbprintsCoreAsync(thumbprints, actorLogin, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task ApproveByThumbprintsCoreAsync(
+        IReadOnlyCollection<string> thumbprints,
+        string actorLogin,
+        CancellationToken cancellationToken)
+    {
+        if (thumbprints.Count == 0)
+        {
+            return;
+        }
+
+        var want = thumbprints
+            .Select(NormalizeThumb)
+            .Where(t => t.Length > 0)
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        var now = DateTimeOffset.UtcNow;
+        var certs = await db.AgentCertificates
+            .Include(c => c.Host)
+            .ThenInclude(h => h.Certificates)
+            .Where(c => want.Contains(c.Thumbprint))
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        var revokedThumbs = new List<string>();
+        var activateThumbs = new List<(string Thumb, Guid HostId)>();
+        await using var tx = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        foreach (var chosen in certs)
+        {
+            var host = chosen.Host;
+            if (chosen.RevokedAtUtc is not null)
             {
                 continue;
             }
 
-            if (pendingCerts.Count > 0)
+            var isApp = chosen.IsPendingReplacement
+                        || host.ApprovalState == ApprovalState.Pending;
+            if (!isApp)
             {
-                foreach (var old in host.Certificates.Where(c => c.RevokedAtUtc is null && !c.IsPendingReplacement))
-                {
-                    old.RevokedAtUtc = now;
-                    revokedThumbs.Add(old.Thumbprint);
-                }
-
-                foreach (var c in pendingCerts)
-                {
-                    c.IsPendingReplacement = false;
-                    certCache.Upsert(c.Thumbprint, host.Id, pendingReplacement: false);
-                }
+                continue;
             }
 
+            foreach (var other in host.Certificates.Where(c =>
+                         c.RevokedAtUtc is null
+                         && !string.Equals(c.Thumbprint, chosen.Thumbprint, StringComparison.OrdinalIgnoreCase)))
+            {
+                other.RevokedAtUtc = now;
+                revokedThumbs.Add(other.Thumbprint);
+            }
+
+            chosen.IsPendingReplacement = false;
+            ApplyRequestedIdentity(host, chosen);
             host.ApprovalState = ApprovalState.Approved;
             host.IsRevoked = false;
             host.RevokedAtUtc = null;
             host.RevokedBy = null;
+            host.ApprovalRevision++;
+            activateThumbs.Add((chosen.Thumbprint, host.Id));
             await audit.WriteAsync(
                     actorLogin,
                     AuditActions.HostApprove,
                     host.Id.ToString("D"),
-                    after: host.Hostname,
+                    after: $"{host.Hostname}; cert={chosen.Thumbprint}",
                     cancellationToken: cancellationToken)
                 .ConfigureAwait(false);
         }
 
-        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            throw new InvalidOperationException("Заявку изменили параллельно. Обновите список и повторите.");
+        }
+
+        await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
         foreach (var t in revokedThumbs)
         {
             certCache.Remove(t);
         }
+
+        foreach (var (thumb, hostId) in activateThumbs)
+        {
+            certCache.Upsert(thumb, hostId, pendingReplacement: false);
+        }
     }
+
+    private static AgentCertificate? NewestPending(Data.Entities.Host host) =>
+        host.Certificates
+            .Where(c => c.RevokedAtUtc is null
+                        && (c.IsPendingReplacement || host.ApprovalState == ApprovalState.Pending))
+            .OrderByDescending(c => c.IssuedAtUtc)
+            .ThenByDescending(c => c.RequestedAtUtc)
+            .FirstOrDefault();
+
+    private static void ApplyRequestedIdentity(Data.Entities.Host host, AgentCertificate cert)
+    {
+        if (string.IsNullOrWhiteSpace(cert.RequestedHostname))
+        {
+            return;
+        }
+
+        host.Hostname = cert.RequestedHostname.Trim();
+        if (Enum.TryParse<OsFamily>(cert.RequestedOsFamily, ignoreCase: true, out var family))
+        {
+            host.OsFamily = family;
+        }
+
+        host.OsName = (cert.RequestedOsName ?? string.Empty).Trim();
+        host.OsVersion = (cert.RequestedOsVersion ?? string.Empty).Trim();
+        host.AgentVersion = (cert.RequestedAgentVersion ?? string.Empty).Trim();
+        host.IpAddresses = string.IsNullOrWhiteSpace(cert.RequestedIpAddresses)
+            ? host.IpAddresses
+            : cert.RequestedIpAddresses;
+        host.EnrollTokenId = cert.EnrollTokenId;
+    }
+
+    private static string NormalizeThumb(string thumbprint) =>
+        thumbprint.Replace(":", "", StringComparison.Ordinal).Trim().ToUpperInvariant();
 
     public async Task RejectAsync(
         IReadOnlyCollection<Guid> hostIds,

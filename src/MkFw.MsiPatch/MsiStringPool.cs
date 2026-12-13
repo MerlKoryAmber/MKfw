@@ -193,7 +193,7 @@ public static class MsiStringPool
         return slice;
     }
 
-    internal static Encoding EncodingFor(int codepage)
+    public static Encoding EncodingFor(int codepage)
     {
         if (codepage is 0 or 1 or 65001)
         {
@@ -205,6 +205,10 @@ public static class MsiStringPool
             return Encoding.GetEncoding(codepage);
         }
         catch (ArgumentException)
+        {
+            return Encoding.UTF8;
+        }
+        catch (NotSupportedException)
         {
             return Encoding.UTF8;
         }

@@ -1,6 +1,6 @@
 # SKELETON — структурная карта MK FW
 
-Актуально: 13.12.2026 МСК · стадия: **0.12.2 — этап 1c раунд 3** (ветка `feature/stage1c-enroll`, без push); карта связей 0.11.13 в main.
+Актуально: 13.12.2026 МСК · стадия: **0.12.3 — этап 1c раунд 4** (ветка `feature/stage1c-enroll`, без push); карта связей 0.11.13 в main.
 Читать перед задачей, обновлять перед push (§6, `push-docs.mdc`). Код прав — скелет чинить.
 
 ## Файлы и роли
@@ -15,7 +15,7 @@
 | `tools/publish.ps1` | Агенты → **MSI/RPM/DEB** (+ `.sha256` без BOM) → `server-linux-x64/agents/{rid,packages}/` + `installer/linux/` + `tools/nfpm` |
 | `tools/.cache/` | Кэш nFPM (вне git) |
 | `global.json` | SDK 10.0.405, `rollForward: latestFeature` |
-| `Directory.Build.props` | `net10.0`, Nullable, анализаторы, **Version 0.12.2** |
+| `Directory.Build.props` | `net10.0`, Nullable, анализаторы, **Version 0.12.3** |
 | `dotnet-tools.json` | `dotnet-ef` 10.0.16, **`wix` 5.0.2** |
 | `MkFw.sln` | Решение: Contracts / Server / Agent / Tests |
 | `src/MkFw.Contracts` | DTO агента + **`Apply/`** (компилятор, CIDR/порты, **`NftRulesetBuilder`**) |
@@ -79,17 +79,17 @@
 
 ## Модель данных
 
-SQLite `DataDir/mkfw.db`, WAL. Миграции: … `AddHostApprovalStage1c`, **`AddCertPendingReplacement`**.
+SQLite `DataDir/mkfw.db`, WAL. Миграции: … `AddHostApprovalStage1c`, `AddCertPendingReplacement`, **`AddEnrollmentApplicationStage1c`** (снимок заявки на сертификате, `Host.ApprovalRevision`, FK `hosts.EnrollTokenId`).
 
 | Сущность | Поля | Назначение |
 |----------|------|------------|
 | `Setting` | `Key`, `Value`, … | Настройки из панели (ADR-0004) |
 | `User` | … + `AuthSource` (Local/AD), `AdUserDn`, `AdObjectSid`, `AdMappedGroup` | Учётки панели; связь с AD только по `AdObjectSid` |
 | `AuditEntry` | … | Только добавление |
-| `Host` | … + `ApprovalState` (Pending/Approved/Rejected), `EnrollTokenId`; `InboundDefault`, `DesiredVersion`/`Hash`, `AppliedVersion`, `ApplyStatus`; `Mode`: MonitorOnly / **Enforce** | Хост; новый enroll — Pending |
+| `Host` | … + `ApprovalState`, `EnrollTokenId`, **`ApprovalRevision`**; `InboundDefault`, `DesiredVersion`/`Hash`, `AppliedVersion`, `ApplyStatus`; `Mode`: MonitorOnly / **Enforce** | Хост; личность с заявки — только после «Принять» |
 | `HostRule` | HostId, Order, Direction, Action, Protocol, Ports, RemoteAddresses, Comment, Enabled, audit | Правила хоста для применения |
 | `HostDesiredState` | HostId, Version, Hash, RulesJson, ConfirmWindowSeconds | Замороженный набор на момент «Применить» |
-| `AgentCertificate` | … + `IsPendingReplacement` | История сертификатов; заявка на замену без доказательства владения |
+| `AgentCertificate` | … + `IsPendingReplacement` + **снимок заявки** (имя/ОС/IP/время/токен) | Заявка отдельно от хоста; poll pending не пишет LastSeen |
 | `EnrollToken` | … | Токены регистрации |
 | `HostState` | … + **`InterfacesJson`**, **`ContainerPortsJson`** | Последний снимок |
 | `NetConnection` | … | Агрегированные связи |

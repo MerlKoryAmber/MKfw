@@ -52,6 +52,9 @@ public sealed class Host
 
     public EnrollToken? EnrollToken { get; set; }
 
+    /// <summary>Маркер конкурентности принятия заявки (не last-writer-wins).</summary>
+    public int ApprovalRevision { get; set; }
+
     public DateTimeOffset? LastSeenAtUtc { get; set; }
 
     public bool IsRevoked { get; set; }

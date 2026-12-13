@@ -277,6 +277,11 @@ public sealed class Worker(
                 _lastApprovalLogUtc = now;
             }
 
+            if (poll.RenewCertificate)
+            {
+                await RenewAsync(opts, dataDir, ct).ConfigureAwait(false);
+            }
+
             return;
         }
 

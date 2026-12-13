@@ -28,6 +28,7 @@ public sealed class HostAdminService(
 
         var hosts = await db.Hosts.AsNoTracking()
             .Include(h => h.Certificates)
+            .ThenInclude(c => c.EnrollToken)
             .Include(h => h.Tags)
             .Include(h => h.EnrollToken)
             .OrderBy(h => h.Hostname)
@@ -54,6 +55,7 @@ public sealed class HostAdminService(
 
         var host = await db.Hosts.AsNoTracking()
             .Include(h => h.Certificates)
+            .ThenInclude(c => c.EnrollToken)
             .Include(h => h.Tags)
             .Include(h => h.EnrollToken)
             .FirstOrDefaultAsync(h => h.Id == hostId, cancellationToken)
@@ -229,6 +231,22 @@ public sealed class HostAdminService(
             .FirstOrDefault();
 
         var hasPendingReenroll = host.Certificates.Any(c => c.RevokedAtUtc is null && c.IsPendingReplacement);
+        var pendingApps = host.Certificates
+            .Where(c => c.RevokedAtUtc is null
+                        && (c.IsPendingReplacement || host.ApprovalState == ApprovalState.Pending))
+            .OrderByDescending(c => c.RequestedAtUtc ?? c.IssuedAtUtc)
+            .Select(c => new HostPendingApplication(
+                Thumbprint: c.Thumbprint,
+                RequestedHostname: c.RequestedHostname ?? "",
+                RequestedOsName: c.RequestedOsName ?? "",
+                RequestedOsVersion: c.RequestedOsVersion ?? "",
+                RequestedAgentVersion: c.RequestedAgentVersion ?? "",
+                RequestedIpAddresses: IpAddressesJson.Deserialize(c.RequestedIpAddresses ?? "[]"),
+                RequestedAtUtc: c.RequestedAtUtc ?? c.IssuedAtUtc,
+                TokenName: c.EnrollToken?.Name ?? host.EnrollToken?.Name,
+                IsReplacement: c.IsPendingReplacement,
+                CertThumbprint: c.Thumbprint))
+            .ToList();
         return new HostListItem(
             Id: host.Id,
             Hostname: host.Hostname,
@@ -267,7 +285,8 @@ public sealed class HostAdminService(
             HostRulesEnabled: true,
             HostRulesEnabledSourceRu: null,
             GroupDetails: [],
-            HasPendingReenroll: hasPendingReenroll);
+            HasPendingReenroll: hasPendingReenroll,
+            PendingApplications: pendingApps);
     }
 }
 
@@ -316,6 +335,19 @@ public sealed record HostListItem(
     bool HostRulesEnabled = true,
     string? HostRulesEnabledSourceRu = null,
     IReadOnlyList<Apply.HostGroupMembershipInfo>? GroupDetails = null,
-    bool HasPendingReenroll = false);
+    bool HasPendingReenroll = false,
+    IReadOnlyList<HostPendingApplication>? PendingApplications = null);
+
+public sealed record HostPendingApplication(
+    string Thumbprint,
+    string RequestedHostname,
+    string RequestedOsName,
+    string RequestedOsVersion,
+    string RequestedAgentVersion,
+    string[] RequestedIpAddresses,
+    DateTimeOffset RequestedAtUtc,
+    string? TokenName,
+    bool IsReplacement,
+    string CertThumbprint);
 
 public sealed record HostDashboardStats(int Online, int Offline, int Revoked, int PendingApproval);

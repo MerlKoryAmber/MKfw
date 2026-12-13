@@ -116,6 +116,7 @@ public sealed class MkFwDbContext(DbContextOptions<MkFwDbContext> options) : DbC
         host.Property(x => x.NetStatsStatus).HasConversion<string>().HasMaxLength(32);
         host.Property(x => x.NetStatsStatusReason).HasMaxLength(512);
         host.Property(x => x.ApprovalState).HasConversion<string>().HasMaxLength(32);
+        host.Property(x => x.ApprovalRevision).IsConcurrencyToken();
         host.HasOne(x => x.EnrollToken)
             .WithMany()
             .HasForeignKey(x => x.EnrollTokenId)
@@ -233,6 +234,19 @@ public sealed class MkFwDbContext(DbContextOptions<MkFwDbContext> options) : DbC
             .HasConversion(
                 v => v.HasValue ? v.Value.UtcTicks : (long?)null,
                 v => v.HasValue ? new DateTimeOffset(v.Value, TimeSpan.Zero) : null);
+        cert.Property(x => x.RequestedHostname).HasMaxLength(256);
+        cert.Property(x => x.RequestedOsFamily).HasMaxLength(32);
+        cert.Property(x => x.RequestedOsName).HasMaxLength(128);
+        cert.Property(x => x.RequestedOsVersion).HasMaxLength(128);
+        cert.Property(x => x.RequestedAgentVersion).HasMaxLength(64);
+        cert.Property(x => x.RequestedAtUtc)
+            .HasConversion(
+                v => v.HasValue ? v.Value.UtcTicks : (long?)null,
+                v => v.HasValue ? new DateTimeOffset(v.Value, TimeSpan.Zero) : null);
+        cert.HasOne(x => x.EnrollToken)
+            .WithMany()
+            .HasForeignKey(x => x.EnrollTokenId)
+            .OnDelete(DeleteBehavior.SetNull);
 
         var token = modelBuilder.Entity<EnrollToken>();
         token.ToTable("enroll_tokens");

@@ -87,9 +87,10 @@
                     <th>Имя</th>
                     @if (_listMode == "pending")
                     {
+                        <th>Было / в заявке</th>
                         <th>Токен</th>
-                        <th>Адреса</th>
-                        <th>Регистрация</th>
+                        <th>Адреса (было / в заявке)</th>
+                        <th>Время заявки</th>
                         <th></th>
                     }
                     <th>ОС</th>
@@ -112,25 +113,53 @@
                     @if (_isAdmin)
                     {
                         <td @onclick:stopPropagation="true">
-                            <input type="checkbox" checked="@_checked.Contains(h.Id)" @onchange="e => ToggleSel(h.Id, (bool)(e.Value ?? false))" />
+                            @if (_listMode == "pending")
+                            {
+                                var app = (h.PendingApplications ?? []).FirstOrDefault();
+                                if (app is not null)
+                                {
+                                    <input type="checkbox" checked="@_checkedThumbs.Contains(app.Thumbprint)" @onchange="e => ToggleThumb(app.Thumbprint, (bool)(e.Value ?? false))" />
+                                }
+                            }
+                            else
+                            {
+                                <input type="checkbox" checked="@_checked.Contains(h.Id)" @onchange="e => ToggleSel(h.Id, (bool)(e.Value ?? false))" />
+                            }
                         </td>
                     }
                     <td>
-                        @h.Hostname
+                        @if (string.IsNullOrEmpty(h.Hostname)) { <span class="muted">—</span> } else { @h.Hostname }
                         @if (h.HasPendingReenroll)
                         {
-                            <div class="muted">повторная регистрация существующего хоста @h.Hostname</div>
+                            <div class="muted">повторная регистрация существующего хоста @(string.IsNullOrEmpty(h.Hostname) ? "—" : h.Hostname)</div>
                         }
                     </td>
                     @if (_listMode == "pending")
                     {
-                        <td>@(h.EnrollTokenName ?? "—")</td>
-                        <td>@(h.IpAddresses.Length == 0 ? "—" : string.Join(", ", h.IpAddresses))</td>
-                        <td>@FormatMsk(h.EnrolledAtUtc)</td>
+                        var apps = (h.PendingApplications ?? []).ToList();
+                        <td>
+                            @foreach (var app in apps)
+                            {
+                                <div>было: @(string.IsNullOrEmpty(h.Hostname) ? "—" : h.Hostname)</div>
+                                <div>в заявке: @(string.IsNullOrEmpty(app.RequestedHostname) ? "—" : app.RequestedHostname)</div>
+                            }
+                        </td>
+                        <td>@(apps.FirstOrDefault()?.TokenName ?? h.EnrollTokenName ?? "—")</td>
+                        <td>
+                            @foreach (var app in apps)
+                            {
+                                <div>было: @(h.IpAddresses.Length == 0 ? "—" : string.Join(", ", h.IpAddresses))</div>
+                                <div>в заявке: @(app.RequestedIpAddresses.Length == 0 ? "—" : string.Join(", ", app.RequestedIpAddresses))</div>
+                            }
+                        </td>
+                        <td>@(apps.Count == 0 ? "—" : FormatMsk(apps[0].RequestedAtUtc))</td>
                         <td @onclick:stopPropagation="true">
                             @if (_isAdmin)
                             {
-                                <button type="button" class="btn btn-sm btn-primary" @onclick="() => ApproveOneAsync(h.Id)">Принять</button>
+                                @foreach (var app in apps)
+                                {
+                                    <button type="button" class="btn btn-sm btn-primary" @onclick="() => ApproveThumbAsync(app.Thumbprint)">Принять</button>
+                                }
                                 <button type="button" class="btn btn-sm btn-secondary" @onclick="() => RejectOneAsync(h.Id)">Отклонить</button>
                             }
                         </td>
@@ -157,7 +186,9 @@
                 OnRevoke="ConfirmRevoke"
                 OnDelete="ConfirmDelete"
                 OnChanged="ReloadAsync"
+                ShowMachineId="@_showMachineId"
                 OnApprove="() => ApproveOneAsync(_selected.Id)"
+                OnApproveThumb="ApproveThumbAsync"
                 OnReject="() => RejectOneAsync(_selected.Id)" />
 }
 
@@ -178,6 +209,8 @@
     private string _filterTag = "";
     private string _bulkTag = "";
     private HashSet<Guid> _checked = [];
+    private HashSet<string> _checkedThumbs = [];
+    private bool _showMachineId;
     private List<string> _groupNames = [];
     private List<string> _tagNames = [];
     private string _listMode = "all";
@@ -195,6 +228,7 @@
         _actor = state.User.Identity?.Name ?? "";
         _actorRole = PanelClaims.GetRole(state.User) ?? UserRole.ReadOnly;
         _isAdmin = PanelPermissions.Has(_actorRole, PanelPermissions.HostsEdit);
+        _showMachineId = _actorRole == UserRole.Admin;
         var uri = Nav.ToAbsoluteUri(Nav.Uri);
         if (Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(uri.Query).ContainsKey("pending"))
         {
@@ -215,7 +249,11 @@
     private async Task ReloadAsync()
     {
         _items = (await HostAdmin.ListAsync()).ToList();
-        _pendingCount = _items.Count(h => h.ApprovalState == ApprovalState.Pending || h.HasPendingReenroll);
+        _pendingCount = _items.Sum(h => (h.PendingApplications ?? []).Count);
+        if (_pendingCount == 0)
+        {
+            _pendingCount = _items.Count(h => h.ApprovalState == ApprovalState.Pending || h.HasPendingReenroll);
+        }
         _groupNames = _items.SelectMany(h => h.Groups ?? []).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => x).ToList();
         _tagNames = _items.SelectMany(h => h.Tags ?? []).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => x).ToList();
         if (HostId is Guid id)
@@ -227,6 +265,11 @@
     private void ToggleSel(Guid id, bool on)
     {
         if (on) _checked.Add(id); else _checked.Remove(id);
+    }
+
+    private void ToggleThumb(string thumb, bool on)
+    {
+        if (on) _checkedThumbs.Add(thumb); else _checkedThumbs.Remove(thumb);
     }
 
     private async Task AddBulkTagAsync()
@@ -255,18 +298,27 @@
 
     private async Task ApproveSelectedAsync()
     {
-        if (_checked.Count == 0)
+        if (_checkedThumbs.Count == 0 && _checked.Count == 0)
         {
-            _error = "Выделите хосты.";
+            _error = "Выделите заявки.";
             return;
         }
 
         try
         {
-            await Approval.ApproveAsync(_checked.ToList(), _actor, _actorRole);
-            _ok = "Выбранные хосты приняты.";
+            if (_checkedThumbs.Count > 0)
+            {
+                await Approval.ApproveByThumbprintsAsync(_checkedThumbs.ToList(), _actor, _actorRole);
+            }
+            else
+            {
+                await Approval.ApproveAsync(_checked.ToList(), _actor, _actorRole);
+            }
+
+            _ok = "Выбранные заявки приняты.";
             _error = null;
             _checked.Clear();
+            _checkedThumbs.Clear();
             await ReloadAsync();
         }
         catch (Exception ex)
@@ -312,6 +364,21 @@
         {
             await Approval.ApproveAsync([id], _actor, _actorRole);
             _ok = "Хост принят.";
+            _error = null;
+            await ReloadAsync();
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+    }
+
+    private async Task ApproveThumbAsync(string thumb)
+    {
+        try
+        {
+            await Approval.ApproveByThumbprintsAsync([thumb], _actor, _actorRole);
+            _ok = "Заявка принята.";
             _error = null;
             await ReloadAsync();
         }

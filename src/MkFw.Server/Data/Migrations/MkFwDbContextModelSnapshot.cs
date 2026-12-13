@@ -23,6 +23,9 @@ namespace MkFw.Server.Data.Migrations
                         .HasMaxLength(64)
                         .HasColumnType("TEXT");
 
+                    b.Property<Guid?>("EnrollTokenId")
+                        .HasColumnType("TEXT");
+
                     b.Property<Guid>("HostId")
                         .HasColumnType("TEXT");
 
@@ -38,6 +41,32 @@ namespace MkFw.Server.Data.Migrations
                     b.Property<long>("NotBeforeUtc")
                         .HasColumnType("INTEGER");
 
+                    b.Property<string>("RequestedAgentVersion")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<long?>("RequestedAtUtc")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("RequestedHostname")
+                        .HasMaxLength(256)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("RequestedIpAddresses")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("RequestedOsFamily")
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("RequestedOsName")
+                        .HasMaxLength(128)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("RequestedOsVersion")
+                        .HasMaxLength(128)
+                        .HasColumnType("TEXT");
+
                     b.Property<long?>("RevokedAtUtc")
                         .HasColumnType("INTEGER");
 
@@ -47,6 +76,8 @@ namespace MkFw.Server.Data.Migrations
                         .HasColumnType("TEXT");
 
                     b.HasKey("Thumbprint");
+
+                    b.HasIndex("EnrollTokenId");
 
                     b.HasIndex("HostId");
 
@@ -175,6 +206,10 @@ namespace MkFw.Server.Data.Migrations
                         .IsRequired()
                         .HasMaxLength(32)
                         .HasColumnType("TEXT");
+
+                    b.Property<int>("ApprovalRevision")
+                        .IsConcurrencyToken()
+                        .HasColumnType("INTEGER");
 
                     b.Property<string>("ApprovalState")
                         .IsRequired()
@@ -987,11 +1022,18 @@ namespace MkFw.Server.Data.Migrations
 
             modelBuilder.Entity("MkFw.Server.Data.Entities.AgentCertificate", b =>
                 {
+                    b.HasOne("MkFw.Server.Data.Entities.EnrollToken", "EnrollToken")
+                        .WithMany()
+                        .HasForeignKey("EnrollTokenId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
                     b.HasOne("MkFw.Server.Data.Entities.Host", "Host")
                         .WithMany("Certificates")
                         .HasForeignKey("HostId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+
+                    b.Navigation("EnrollToken");
 
                     b.Navigation("Host");
                 });

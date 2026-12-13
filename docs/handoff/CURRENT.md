@@ -1,5 +1,17 @@
 # Handoff — MK FW
 
+## 13.12.2026 ~22:10 МСК — этап 1c раунд 4: РЕАЛИЗОВАНО НО НЕ ПРИНЯТО — ветка `feature/stage1c-enroll`, без push
+
+**Срез:** версия **0.12.3**, `dist/0.12.3/` (оставлен ещё `0.12.2`). Cursor-строитель. ТЗ `docs/cursor/TASK-cursor-stage1c-round4.md`, отчёт `docs/agent_reports/stage1c/REPORT.md` (раздел «Раунд 4»).
+
+**Сделано:** renew в ветке awaiting; снимок заявки на сертификате (poll/enroll без доказательства не трогают хост); принятие по отпечатку + ревизия; кэш пакетов (хэш/tmp/purge); пакет и MachineId — Admin; AddHost адрес до токена; миграция FK; PackageCode; EncodingFor; WiX Skippable; nFPM перераспаковка; «бессрочно».
+
+**Проверки:** build 0/0; test Failed 0, Passed 354, Skipped 1; publish 0.12.3 (MSI 29892.0 КБ, RPM 35200.8 КБ, DEB 34206.3 КБ); dist 0.12.2+0.12.3.
+
+**Не делалось:** push, merge в main, лаба, msiexec на рабочей машине.
+
+**Следующее:** верификация Claude (§26); приёмка владельцем.
+
 ## 13.12.2026 ~21:30 МСК — этап 1c раунд 3: РЕАЛИЗОВАНО НО НЕ ПРИНЯТО — ветка `feature/stage1c-enroll`, без push
 
 **Срез:** версия **0.12.2**, `dist/0.12.2/` (оставлен ещё `0.12.1`). Cursor-строитель. ТЗ `docs/cursor/TASK-cursor-stage1c-round3.md`, отчёт `docs/agent_reports/stage1c/REPORT.md` (раздел «Раунд 3»).

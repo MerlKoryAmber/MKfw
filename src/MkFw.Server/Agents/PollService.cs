@@ -48,8 +48,15 @@ public sealed class PollService(
         var thumb = NormalizeThumb(certThumbprint);
         var currentCert = host.Certificates.FirstOrDefault(c =>
             string.Equals(NormalizeThumb(c.Thumbprint), thumb, StringComparison.Ordinal));
-        var pendingReplacement = currentCert?.IsPendingReplacement == true;
+        if (currentCert is null || currentCert.RevokedAtUtc is not null)
+        {
+            throw new AgentProtocolException("Хост отозван или не найден.")
+            {
+                StatusCode = StatusCodes.Status403Forbidden,
+            };
+        }
 
+        var pendingReplacement = currentCert.IsPendingReplacement;
         if (host.IsRevoked && !pendingReplacement)
         {
             throw new AgentProtocolException("Хост отозван или не найден.")
@@ -59,69 +66,80 @@ public sealed class PollService(
         }
 
         var now = DateTimeOffset.UtcNow;
-        lastSeen.Touch(hostId, now);
-
         var awaiting = host.ApprovalState != ApprovalState.Approved || pendingReplacement;
-
-        // После renew: опрос с новым сертификатом → отзываем остальные активные.
-        // Заявка без доказательства владения чужие сертификаты не трогает.
         var superseded = new List<string>();
-        if (!pendingReplacement)
+
+        if (!awaiting)
         {
+            lastSeen.Touch(hostId, now);
+
+            // Renew: новый сертификат отзывает прочие активные. Заявки (pending) poll не трогает.
             foreach (var other in host.Certificates.Where(c =>
                          c.RevokedAtUtc is null
+                         && !c.IsPendingReplacement
                          && !string.Equals(NormalizeThumb(c.Thumbprint), thumb, StringComparison.Ordinal)))
             {
                 other.RevokedAtUtc = now;
                 superseded.Add(other.Thumbprint);
             }
-        }
 
-        var before = JsonSerializer.Serialize(new
-        {
-            host.Hostname,
-            host.OsVersion,
-            host.IpAddresses,
-            host.AgentVersion,
-        });
-
-        var hostname = (request.Hostname ?? string.Empty).Trim();
-        var osVersion = (request.OsVersion ?? string.Empty).Trim();
-        var osName = string.IsNullOrWhiteSpace(request.OsName) ? host.OsName : request.OsName.Trim();
-        var agentVersion = (request.AgentVersion ?? string.Empty).Trim();
-        var ips = IpAddressesJson.Serialize(request.IpAddresses);
-
-        var changed = !string.Equals(host.Hostname, hostname, StringComparison.Ordinal)
-                      || !string.Equals(host.OsName, osName, StringComparison.Ordinal)
-                      || !string.Equals(host.OsVersion, osVersion, StringComparison.Ordinal)
-                      || !string.Equals(host.AgentVersion, agentVersion, StringComparison.Ordinal)
-                      || !IpAddressesJson.EqualsJson(host.IpAddresses, ips);
-
-        if (changed)
-        {
-            host.Hostname = hostname;
-            host.OsName = osName;
-            host.OsVersion = osVersion;
-            host.AgentVersion = agentVersion;
-            host.IpAddresses = ips;
-            var after = JsonSerializer.Serialize(new
+            var before = JsonSerializer.Serialize(new
             {
                 host.Hostname,
                 host.OsVersion,
                 host.IpAddresses,
                 host.AgentVersion,
             });
-            await audit.WriteAsync(
-                    "agent",
-                    AuditActions.HostIdentityChange,
-                    host.Id.ToString("D"),
-                    before: before,
-                    after: after,
-                    cancellationToken: cancellationToken)
-                .ConfigureAwait(false);
+
+            var hostname = (request.Hostname ?? string.Empty).Trim();
+            var osVersion = (request.OsVersion ?? string.Empty).Trim();
+            var osName = string.IsNullOrWhiteSpace(request.OsName) ? host.OsName : request.OsName.Trim();
+            var agentVersion = (request.AgentVersion ?? string.Empty).Trim();
+            var ips = IpAddressesJson.Serialize(request.IpAddresses);
+
+            var changed = !string.Equals(host.Hostname, hostname, StringComparison.Ordinal)
+                          || !string.Equals(host.OsName, osName, StringComparison.Ordinal)
+                          || !string.Equals(host.OsVersion, osVersion, StringComparison.Ordinal)
+                          || !string.Equals(host.AgentVersion, agentVersion, StringComparison.Ordinal)
+                          || !IpAddressesJson.EqualsJson(host.IpAddresses, ips);
+
+            if (changed)
+            {
+                host.Hostname = hostname;
+                host.OsName = osName;
+                host.OsVersion = osVersion;
+                host.AgentVersion = agentVersion;
+                host.IpAddresses = ips;
+                var after = JsonSerializer.Serialize(new
+                {
+                    host.Hostname,
+                    host.OsVersion,
+                    host.IpAddresses,
+                    host.AgentVersion,
+                });
+                await audit.WriteAsync(
+                        "agent",
+                        AuditActions.HostIdentityChange,
+                        host.Id.ToString("D"),
+                        before: before,
+                        after: after,
+                        cancellationToken: cancellationToken)
+                    .ConfigureAwait(false);
+            }
         }
 
-        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            throw new AgentProtocolException("Хост отозван или не найден.")
+            {
+                StatusCode = StatusCodes.Status403Forbidden,
+            };
+        }
+
         foreach (var s in superseded)
         {
             certCache.Remove(s); // только после записи в БД
@@ -258,6 +276,14 @@ public sealed class PollService(
             IssuedAtUtc = now,
             RevokedAtUtc = null,
             IsPendingReplacement = pendingReplacement,
+            RequestedHostname = current.RequestedHostname,
+            RequestedOsFamily = current.RequestedOsFamily,
+            RequestedOsName = current.RequestedOsName,
+            RequestedOsVersion = current.RequestedOsVersion,
+            RequestedAgentVersion = current.RequestedAgentVersion,
+            RequestedIpAddresses = current.RequestedIpAddresses,
+            RequestedAtUtc = current.RequestedAtUtc,
+            EnrollTokenId = current.EnrollTokenId,
         });
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         certCache.Upsert(issued.Thumbprint, host.Id, pendingReplacement);

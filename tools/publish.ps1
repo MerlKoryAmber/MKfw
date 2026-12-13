@@ -88,18 +88,16 @@ function Publish-Agent {
 function Ensure-Nfpm {
     $cacheDir = Join-Path $repoRoot "tools\.cache\nfpm\$NfpmVersion"
     $exe = Join-Path $cacheDir "nfpm.exe"
-    if (Test-Path $exe) {
-        return $exe
-    }
-
     New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null
     $zipPath = Join-Path $cacheDir $NfpmZipName
-    Write-Host "Скачивание nFPM $NfpmVersion…"
-    try {
-        Invoke-WebRequest -Uri $NfpmUrl -OutFile $zipPath -UseBasicParsing
-    }
-    catch {
-        throw "Не удалось скачать nFPM ($NfpmUrl). Нужна сеть или положите $NfpmZipName в $cacheDir. $_"
+    if (-not (Test-Path $zipPath)) {
+        Write-Host "Скачивание nFPM $NfpmVersion…"
+        try {
+            Invoke-WebRequest -Uri $NfpmUrl -OutFile $zipPath -UseBasicParsing
+        }
+        catch {
+            throw "Не удалось скачать nFPM ($NfpmUrl). Нужна сеть или положите $NfpmZipName в $cacheDir. $_"
+        }
     }
 
     $actual = Get-FileSha256Hex $zipPath
@@ -108,6 +106,7 @@ function Ensure-Nfpm {
         throw "SHA-256 nFPM не совпал (ожидалось $NfpmSha256, получено $actual)."
     }
 
+    Write-Host "Распаковка nFPM (кэш архива совпал)…"
     Expand-Archive -LiteralPath $zipPath -DestinationPath $cacheDir -Force
     if (-not (Test-Path $exe)) {
         throw "После распаковки не найден $exe"
@@ -273,9 +272,8 @@ if ($actualTar -ne $NfpmLinuxSha256) {
     Remove-Item -LiteralPath $tarPath -Force -ErrorAction SilentlyContinue
     throw "SHA-256 nFPM linux не совпал (ожидалось $NfpmLinuxSha256, получено $actualTar)."
 }
-if (-not (Test-Path $nfpmLinuxBin)) {
-    tar -xzf $tarPath -C $nfpmLinuxCache nfpm
-}
+Write-Host "Распаковка nFPM linux (кэш архива совпал)…"
+tar -xzf $tarPath -C $nfpmLinuxCache nfpm
 if (-not (Test-Path $nfpmLinuxBin)) {
     throw "После распаковки не найден nFPM linux: $nfpmLinuxBin"
 }

@@ -22,4 +22,23 @@ public sealed class AgentCertificate
     /// Заявка на замену без доказательства владения: старый сертификат жив, этот — только poll до «Принять».
     /// </summary>
     public bool IsPendingReplacement { get; set; }
+
+    /// <summary>Снимок заявки: не пишется в поля хоста до «Принять».</summary>
+    public string? RequestedHostname { get; set; }
+
+    public string? RequestedOsFamily { get; set; }
+
+    public string? RequestedOsName { get; set; }
+
+    public string? RequestedOsVersion { get; set; }
+
+    public string? RequestedAgentVersion { get; set; }
+
+    public string? RequestedIpAddresses { get; set; }
+
+    public DateTimeOffset? RequestedAtUtc { get; set; }
+
+    public Guid? EnrollTokenId { get; set; }
+
+    public EnrollToken? EnrollToken { get; set; }
 }

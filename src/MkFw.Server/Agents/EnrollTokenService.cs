@@ -10,7 +10,8 @@ namespace MkFw.Server.Agents;
 public sealed class EnrollTokenService(
     MkFwDbContext db,
     IAuditService audit,
-    IEnrollTokenProtector protector)
+    IEnrollTokenProtector protector,
+    AgentEnrollPackageService packages)
 {
     public async Task<(EnrollToken Entity, string RawToken)> CreateAsync(
         string actorLogin,
@@ -87,6 +88,7 @@ public sealed class EnrollTokenService(
 
         token.RevokedAtUtc = DateTimeOffset.UtcNow;
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        packages.PurgeTokenFiles(token.Id);
         await audit.WriteAsync(
                 actorLogin,
                 AuditActions.EnrollTokenRevoke,

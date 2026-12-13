@@ -133,3 +133,52 @@
 ### Хвосты раунда 3
 
 - Нет. Живая msiexec — вне этого раунда (запрет ТЗ).
+
+## Раунд 4 (13.12.2026 ~22:10 МСК)
+
+ТЗ: `docs/cursor/TASK-cursor-stage1c-round4.md`. Ветка `feature/stage1c-enroll`. Версия **0.12.3**.
+
+### Первые прогоны тестов (до доводки NewestPending)
+
+`dotnet test` Release после реализации п.1–12: **Failed: 1**, **Passed: 353**, **Skipped: 1**, **Total: 355**. Упал `Pending_дольше_срока_сертификата_renew_затем_принять`: poll после «Принять» → **403 Forbidden** вместо **200 OK** (renew копировал `RequestedAtUtc`, `NewestPending` брал старый сертификат). Откат не делался — правка `OrderByDescending(IssuedAtUtc)` + `ApproveByThumbprintsAsync` по новому отпечатку. Повтор этого теста: Passed 1.
+
+### Что сделано (п.1–12)
+
+1. **HIGH:** `Worker` в `AwaitingApproval` вызывает `RenewAsync` при `RenewCertificate`. Renew копирует снимок заявки. Тесты: срок истёк в Pending; pending_replacement.
+2. **Заявка отдельно:** поля `Requested*` на `AgentCertificate`. Enroll без доказательства и poll pending не пишут Hostname/LastSeen/EnrollTokenId хоста. UI «Ожидают»: было / в заявке, время заявки.
+3. **Принять** по отпечатку; остальные pending и старый активный отзываются; `ApprovalRevision`; `certCache` после `SaveChanges`. Тесты: две заявки; гонка poll+принять → один активный.
+4. **Кэш пакетов:** ключ +16 hex SHA256(адрес+CA), `{key}.{guid}.tmp`, prune/purge при отзыве.
+5. **Скачивание пакета** — `ActorGuard.RequireAdminAsync` (роль из БД). MachineId в карточке — `ShowMachineId` только Admin. Operator → 403.
+6. AddHost: адрес до `CreateAsync`, ссылка `/settings?tab=agents`.
+7. Миграция `AddEnrollmentApplicationStage1c` + `FK_hosts_enroll_tokens_EnrollTokenId`. Тест PRAGMA на чистой БД.
+8. `MsiSummaryInfo.RotatePackageCode`; temp MSI в `DataDir/tmp`.
+9. `EncodingFor` ловит `NotSupportedException`.
+10. WiX-фикстура — `SkippableFact` с причиной.
+11. `publish.ps1`: при совпадении sha архива nFPM всё равно `Expand-Archive` / `tar`.
+12. Токены: `EnrollTokenRules.FormatExpiresRu` → «бессрочно».
+
+### Проверки (сырые числа)
+
+| Проверка | Результат |
+|----------|-----------|
+| `dotnet build` Release | **0** ошибок, **0** предупреждений |
+| `dotnet test` Release (после правки NewestPending) | **Failed: 0**, **Passed: 354**, **Skipped: 1** (Etw smoke), **Total: 355**, Duration **1 m 13 s** |
+| Первый полный прогон | **Failed: 1**, **Passed: 353**, **Skipped: 1** |
+| `tools/publish.ps1` | Версия **0.12.3**; MSI **29 892.0 КБ**; RPM **35 200.8 КБ**; DEB **34 206.3 КБ**; server **378.6 МБ** |
+| `dist/` | Оставлены **0.12.2**, **0.12.3** (удалён **0.12.1**) |
+
+### ✅ Проверено автоматически
+
+- Сборка 0/0; полный тест 354+1 skip.
+- `Stage1cRound4Tests`: renew в Pending; заявка не трогает хост; две заявки; гонка; кэш; Operator 403; FK; «бессрочно».
+- MSI: PackageCode разный на два патча; WiX Skippable.
+
+### 👀 Требует ручной проверки
+
+- Живая установка/обновление MSI на win102 (msiexec на рабочей машине Cursor не вызывал).
+- UI «Ожидают»: было / в заявке; принять конкретную из двух.
+- Скачивание пакета под Оператором — 403.
+
+### Хвосты раунда 4
+
+- Нет. Лаба и msiexec — вне ТЗ.

@@ -8,7 +8,11 @@ namespace MkFw.MsiPatch;
 /// </summary>
 public static class MsiPropertyPatcher
 {
-    public static void Patch(Stream templateMsi, Stream outputMsi, IReadOnlyDictionary<string, string> properties)
+    public static void Patch(
+        Stream templateMsi,
+        Stream outputMsi,
+        IReadOnlyDictionary<string, string> properties,
+        string? workDirectory = null)
     {
         ArgumentNullException.ThrowIfNull(templateMsi);
         ArgumentNullException.ThrowIfNull(outputMsi);
@@ -18,7 +22,9 @@ public static class MsiPropertyPatcher
         var fp = Require(properties, "CA_FINGERPRINT");
         var token = Require(properties, "TOKEN");
 
-        var work = Path.Combine(Path.GetTempPath(), "mkfw-msi-" + Guid.NewGuid().ToString("N") + ".msi");
+        var dir = string.IsNullOrWhiteSpace(workDirectory) ? Path.GetTempPath() : workDirectory;
+        Directory.CreateDirectory(dir);
+        var work = Path.Combine(dir, "mkfw-msi-" + Guid.NewGuid().ToString("N") + ".msi");
         try
         {
             templateMsi.Position = 0;
@@ -32,6 +38,7 @@ public static class MsiPropertyPatcher
                 var map = MsiStringPool.PlaceholderMap(server, fp, token);
                 return MsiStringPool.ReplaceExact(pool, data, map, out _);
             });
+            MsiSummaryInfo.RotatePackageCode(work);
 
             using var patched = File.OpenRead(work);
             patched.CopyTo(outputMsi);

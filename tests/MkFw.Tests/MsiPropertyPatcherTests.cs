@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text;
 using MkFw.Contracts.Agent;
 using MkFw.MsiPatch;
 
@@ -16,10 +17,11 @@ public sealed class MsiPropertyPatcherTests
         Assert.Equal("_StringData", MsiStreamName.DecodeLogical(MsiStreamName.Encode("_StringData", asTable: true)));
     }
 
-    [Fact]
+    [SkippableFact]
     public void Patch_WiX_фикстура_читает_обратно_прочие_потоки_не_тронуты()
     {
-        var fixture = EnsureWixFixture();
+        var fixture = TryWixFixture(out var skip);
+        Skip.If(fixture is null, skip ?? "WiX недоступен");
         using var input = File.OpenRead(fixture);
         var before = MsiPropertyPatcher.ReadAllStrings(input);
         input.Position = 0;
@@ -60,7 +62,7 @@ public sealed class MsiPropertyPatcherTests
         Assert.NotEmpty(afterStreams);
         foreach (var (name, bytes) in beforeStreams)
         {
-            if (MsiStreamName.IsStringPoolStream(name))
+            if (MsiStreamName.IsStringPoolStream(name) || IsSummaryStream(name))
             {
                 continue;
             }
@@ -68,6 +70,15 @@ public sealed class MsiPropertyPatcherTests
             Assert.True(afterStreams.ContainsKey(name), "пропал поток " + name);
             Assert.Equal(bytes, afterStreams[name]);
         }
+
+        var code1 = MsiSummaryInfo.TryReadPackageCode(CopyToTemp(output));
+        using var output2 = new MemoryStream();
+        input.Position = 0;
+        MsiPropertyPatcher.Patch(input, output2, props);
+        var code2 = MsiSummaryInfo.TryReadPackageCode(CopyToTemp(output2));
+        Assert.NotNull(code1);
+        Assert.NotNull(code2);
+        Assert.NotEqual(code1, code2);
     }
 
     [SkippableFact]
@@ -107,7 +118,7 @@ public sealed class MsiPropertyPatcherTests
         var diff = 0;
         foreach (var (name, bytes) in streams)
         {
-            if (MsiStreamName.IsStringPoolStream(name))
+            if (MsiStreamName.IsStringPoolStream(name) || IsSummaryStream(name))
             {
                 continue;
             }
@@ -136,6 +147,27 @@ public sealed class MsiPropertyPatcherTests
         Assert.DoesNotContain(MsiEnrollPlaceholders.Server, after);
         Assert.DoesNotContain(MsiEnrollPlaceholders.Token, after);
         Assert.Equal(0, diff);
+    }
+
+    [Fact]
+    public void EncodingFor_ловит_NotSupportedException()
+    {
+        var utf = MsiStringPool.EncodingFor(65001);
+        Assert.Equal(Encoding.UTF8.WebName, utf.WebName);
+        Assert.Equal(Encoding.UTF8.WebName, MsiStringPool.EncodingFor(0).WebName);
+        Encoding enc1251;
+        try
+        {
+            enc1251 = Encoding.GetEncoding(1251);
+        }
+        catch (NotSupportedException)
+        {
+            enc1251 = MsiStringPool.EncodingFor(1251);
+            Assert.Equal(Encoding.UTF8.WebName, enc1251.WebName);
+            return;
+        }
+
+        Assert.Equal(enc1251.WebName, MsiStringPool.EncodingFor(1251).WebName);
     }
 
     [Fact]
@@ -181,15 +213,21 @@ public sealed class MsiPropertyPatcherTests
         Assert.True(Directory.Exists(Path.Combine(server, "installer", "linux", "scripts")));
     }
 
-    private static string EnsureWixFixture()
+    private static string? TryWixFixture(out string? skipReason)
     {
+        skipReason = null;
         var repo = FindRepoRoot();
         var dir = Path.Combine(repo, "tests", "fixtures", "msi");
         Directory.CreateDirectory(dir);
         var wxs = Path.Combine(dir, "enroll-fixture.wxs");
         var empty = Path.Combine(dir, "empty.txt");
         var msi = Path.Combine(dir, "enroll-fixture.msi");
-        Assert.True(File.Exists(wxs), wxs);
+        if (!File.Exists(wxs))
+        {
+            skipReason = "нет tests/fixtures/msi/enroll-fixture.wxs";
+            return null;
+        }
+
         if (!File.Exists(empty))
         {
             File.WriteAllText(empty, ".");
@@ -202,16 +240,43 @@ public sealed class MsiPropertyPatcherTests
             return msi;
         }
 
-        var dotnet = FindDotnet();
-        Run(dotnet, "tool restore", repo);
-        Run(
-            dotnet,
-            "wix build \"" + wxs + "\" -arch x64 -d FixtureFile=" + empty
-            + " -d ProductVersion=0.0.1 -o \"" + msi + "\" -pdbtype none",
-            repo);
-        Assert.True(File.Exists(msi), "WiX не собрал " + msi);
+        try
+        {
+            var dotnet = FindDotnet();
+            Run(dotnet, "tool restore", repo);
+            Run(
+                dotnet,
+                "wix build \"" + wxs + "\" -arch x64 -d FixtureFile=" + empty
+                + " -d ProductVersion=0.0.1 -o \"" + msi + "\" -pdbtype none",
+                repo);
+        }
+        catch (Exception ex)
+        {
+            skipReason = "WiX недоступен: " + Truncate(ex.Message);
+            return null;
+        }
+
+        if (!File.Exists(msi) || new FileInfo(msi).Length <= 10_000)
+        {
+            skipReason = "WiX не собрал enroll-fixture.msi";
+            return null;
+        }
+
         return msi;
     }
+
+    private static bool IsSummaryStream(string name) =>
+        name.Contains("SummaryInformation", StringComparison.OrdinalIgnoreCase);
+
+    private static string CopyToTemp(MemoryStream ms)
+    {
+        var path = Path.Combine(Path.GetTempPath(), "mkfw-msi-sum-" + Guid.NewGuid().ToString("N") + ".msi");
+        File.WriteAllBytes(path, ms.ToArray());
+        return path;
+    }
+
+    private static string Truncate(string s) =>
+        s.Length <= 180 ? s : s[..180];
 
     private static string? FindDistAgentMsi()
     {

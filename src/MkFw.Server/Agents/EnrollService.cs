@@ -127,16 +127,12 @@ public sealed class EnrollService(
                     Mode = HostMode.MonitorOnly,
                     EnrolledAtUtc = now,
                     ApprovalState = ApprovalState.Pending,
-                    EnrollTokenId = token.Id,
                 };
                 db.Hosts.Add(host);
-                ApplyIdentity(host, request, osFamily);
             }
             else
             {
                 host = existing;
-                host.EnrollTokenId = token.Id;
-                host.LastSeenAtUtc = now;
 
                 if (rotateNow)
                 {
@@ -147,7 +143,7 @@ public sealed class EnrollService(
                         revokedThumbs.Add(old.Thumbprint);
                     }
 
-                    ApplyIdentity(host, request, osFamily);
+                    ApplyIdentity(host, request, osFamily, token.Id, now);
                     host.DuplicateSuspected = false;
                 }
                 else
@@ -170,6 +166,14 @@ public sealed class EnrollService(
                 IssuedAtUtc = now,
                 RevokedAtUtc = null,
                 IsPendingReplacement = pendingReplacement,
+                RequestedHostname = request.Hostname.Trim(),
+                RequestedOsFamily = osFamily.ToString(),
+                RequestedOsName = (request.OsName ?? string.Empty).Trim(),
+                RequestedOsVersion = (request.OsVersion ?? string.Empty).Trim(),
+                RequestedAgentVersion = (request.AgentVersion ?? string.Empty).Trim(),
+                RequestedIpAddresses = IpAddressesJson.Serialize(request.IpAddresses),
+                RequestedAtUtc = now,
+                EnrollTokenId = token.Id,
             });
 
             var kind = existing is null ? AuditActions.HostEnroll : AuditActions.HostReenroll;
@@ -192,7 +196,11 @@ public sealed class EnrollService(
         }
 
         certCache.Upsert(issued.Thumbprint, hostId, pendingReplacement);
-        lastSeen.Touch(hostId, now);
+        if (rotateNow)
+        {
+            lastSeen.Touch(hostId, now);
+        }
+
         return new EnrollResponse
         {
             HostId = hostId,
@@ -203,7 +211,12 @@ public sealed class EnrollService(
         };
     }
 
-    private static void ApplyIdentity(Data.Entities.Host host, EnrollRequest request, OsFamily osFamily)
+    private static void ApplyIdentity(
+        Data.Entities.Host host,
+        EnrollRequest request,
+        OsFamily osFamily,
+        Guid tokenId,
+        DateTimeOffset now)
     {
         host.Hostname = request.Hostname.Trim();
         host.OsFamily = osFamily;
@@ -211,7 +224,8 @@ public sealed class EnrollService(
         host.OsVersion = (request.OsVersion ?? string.Empty).Trim();
         host.IpAddresses = IpAddressesJson.Serialize(request.IpAddresses);
         host.AgentVersion = (request.AgentVersion ?? string.Empty).Trim();
-        host.LastSeenAtUtc = DateTimeOffset.UtcNow;
+        host.EnrollTokenId = tokenId;
+        host.LastSeenAtUtc = now;
     }
 
     private static bool TryParseOsFamily(string? raw, out OsFamily family)
