@@ -184,7 +184,7 @@
 
 | Агент | Задача | Ветка | Файлы |
 |-------|--------|-------|-------|
-| Cursor | Этап 3 раунд 3 — **готово**, ждёт ревью | `feature/stage3-apply-linux` | — |
+| Cursor | Этап 5c — выкатка политики (ТЗ `docs/cursor/TASK-cursor-stage5c-rollout.md`) | `feature/stage5c-rollout` | Agents/Apply, Pages политик/выкаток, миграция |
 | Claude | Ревью раунда 3, выкладка 0.5.1, lab188 (docker-порты + снятие) | `feature/stage3-apply-linux` | не автор |
 
 **Старт следующего агента:** `tools\rehydrate.ps1` → этот файл → `docs/agent_reports/stage3/REPORT.md` (§ Раунд 3) → ревью/lab188 (не автор кода). Коммит — по команде владельца.
