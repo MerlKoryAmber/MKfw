@@ -199,6 +199,7 @@ using (var scope = app.Services.CreateScope())
     var db = scope.ServiceProvider.GetRequiredService<MkFwDbContext>();
     db.Database.Migrate();
     db.Database.ExecuteSqlRaw("PRAGMA journal_mode=WAL;");
+    await MkFw.Server.Auth.Ad.AdSettingsMigrator.MigrateAsync(db);
 
     var users = scope.ServiceProvider.GetRequiredService<IUserService>();
     await users.EnsureBuiltInAdminAsync();

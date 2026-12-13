@@ -113,6 +113,13 @@
                         По умолчанию: @FormatDefault(def).
                     </p>
                 }
+                @if (key == SettingRegistry.AdBaseDnKey
+                     && AdLoginRules.IsOuBaseDn(
+                         _values.GetValueOrDefault(SettingRegistry.AdDomainKey) ?? "",
+                         raw ?? ""))
+                {
+                    <p class="field-hint">Нужен корень домена для проверки SID (сейчас указан OU).</p>
+                }
                 @if (!string.IsNullOrEmpty(fieldError))
                 {
                     <p class="form-error">@fieldError</p>
@@ -127,67 +134,27 @@
         @if (groupKey == "ad")
         {
             <div class="field">
-                <label>Сопоставление групп AD и ролей</label>
-                <p class="field-hint">По умолчанию — только DN группы. Совпадение по имени (CN) — явная галка (небезопасно: любая группа с таким именем). При нескольких совпадениях берётся самая сильная роль.</p>
-                <div class="table-wrap">
-                    <table class="data-table">
-                        <thead>
-                            <tr>
-                                <th>Группа AD (DN)</th>
-                                <th>Роль</th>
-                                <th>По имени</th>
-                                <th></th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                        @for (var i = 0; i < _roleMap.Count; i++)
-                        {
-                            var idx = i;
-                            <tr>
-                                <td>
-                                    <input class="input" value="@_roleMap[idx].Group" disabled="@(!_canEdit)"
-                                           @onchange="e => _roleMap[idx].Group = e.Value?.ToString() ?? string.Empty" />
-                                </td>
-                                <td>
-                                    <select class="input" value="@_roleMap[idx].Role" disabled="@(!_canEdit)"
-                                            @onchange="e => OnMapRoleChanged(idx, e)">
-                                        <option value="@UserRole.Admin">Администратор</option>
-                                        <option value="@UserRole.Operator">Оператор</option>
-                                        <option value="@UserRole.ReadOnly">Наблюдатель</option>
-                                        <option value="@UserRole.Auditor">Аудитор</option>
-                                    </select>
-                                </td>
-                                <td>
-                                    <div class="field-check">
-                                        <label>
-                                            <input type="checkbox"
-                                                   checked="@_roleMap[idx].MatchByCn"
-                                                   disabled="@(!_canEdit)"
-                                                   @onchange="e => OnMapMatchByCnChanged(idx, e)" />
-                                            совпадение по имени (небезопасно: любая группа с таким именем)
-                                        </label>
-                                    </div>
-                                </td>
-                                <td>
-                                    @if (_canEdit)
-                                    {
-                                        <button type="button" class="btn btn-danger btn-sm" @onclick="() => _roleMap.RemoveAt(idx)">Удалить</button>
-                                    }
-                                </td>
-                            </tr>
-                        }
-                        </tbody>
-                    </table>
-                </div>
-                @if (_canEdit)
-                {
-                    <button type="button" class="btn btn-secondary btn-sm" @onclick="AddMapRow">Добавить строку</button>
-                }
+                <label for="@SettingRegistry.AdServersKey">@SettingRegistry.AdServers.DisplayNameRu</label>
+                <textarea id="@SettingRegistry.AdServersKey"
+                          class="input"
+                          rows="3"
+                          disabled="@(!_canEdit)"
+                          value="@_values.GetValueOrDefault(SettingRegistry.AdServersKey)"
+                          @onchange="e => OnTextChanged(SettingRegistry.AdServersKey, e)"></textarea>
+                <p class="field-hint">
+                    @SettingRegistry.AdServers.DescriptionRu
+                    По умолчанию: не задано.
+                </p>
             </div>
+
+            <AdGroupRoleMapEditor Map="@_roleMap"
+                                  CanEdit="@_canEdit"
+                                  ActorLogin="@_actorLogin"
+                                  ActorRole="@_actorRole" />
 
             <div class="field">
                 <label>Проверка</label>
-                <p class="field-hint">Сначала сохраните настройки группы, затем проверяйте.</p>
+                <p class="field-hint">Сначала сохраните настройки, затем проверяйте.</p>
                 <div class="form-actions">
                     <button type="button" class="btn btn-secondary" disabled="@(!_canEdit || _busy)" @onclick="TestConnectionAsync">Проверить подключение</button>
                 </div>
@@ -294,9 +261,13 @@
         }
 
         _roleMap = AdGroupRoleMap.Parse(_values.GetValueOrDefault(SettingRegistry.AdGroupRoleMapKey)).ToList();
-        if (_roleMap.Count == 0)
+        try
         {
-            _roleMap.Add(new AdGroupRoleMapping());
+            _roleMap = (await AdAuth.RefreshMappingDisplayAsync(_roleMap)).ToList();
+        }
+        catch
+        {
+            // AD может быть ещё не настроен — оставляем как есть
         }
     }
 
@@ -325,22 +296,6 @@
         _secretDraft[key] = string.Empty;
     }
 
-    private void AddMapRow() => _roleMap.Add(new AdGroupRoleMapping());
-
-    private void OnMapRoleChanged(int idx, ChangeEventArgs e)
-    {
-        if (Enum.TryParse<UserRole>(e.Value?.ToString(), out var role))
-        {
-            _roleMap[idx].Role = role;
-        }
-    }
-
-    private void OnMapMatchByCnChanged(int idx, ChangeEventArgs e)
-    {
-        var on = e.Value is bool b && b || string.Equals(e.Value?.ToString(), "true", StringComparison.OrdinalIgnoreCase);
-        _roleMap[idx].MatchByCn = on;
-    }
-
     private async Task SaveGroupAsync(string groupKey)
     {
         if (!_canEdit)
@@ -358,6 +313,14 @@
                 if (OperatingSystem.IsLinux())
                 {
                     _values[SettingRegistry.AdValidateCertificateKey] = "true";
+                }
+
+                // Base DN из домена, если пуст
+                var domain = (_values.GetValueOrDefault(SettingRegistry.AdDomainKey) ?? "").Trim();
+                var baseDn = (_values.GetValueOrDefault(SettingRegistry.AdBaseDnKey) ?? "").Trim();
+                if (string.IsNullOrWhiteSpace(baseDn) && !string.IsNullOrWhiteSpace(domain))
+                {
+                    _values[SettingRegistry.AdBaseDnKey] = AdLoginRules.BaseDnFromDomain(domain);
                 }
             }
 
@@ -389,6 +352,18 @@
                 catch (ArgumentOutOfRangeException ex)
                 {
                     _errors[def.Key] = ex.Message;
+                    hasError = true;
+                }
+            }
+
+            if (groupKey == "ad")
+            {
+                var domain = (_values.GetValueOrDefault(SettingRegistry.AdDomainKey) ?? "").Trim();
+                var baseDn = (_values.GetValueOrDefault(SettingRegistry.AdBaseDnKey) ?? "").Trim();
+                var baseDnErr = AdLoginRules.ValidateBaseDnForDomain(domain, baseDn);
+                if (baseDnErr is not null)
+                {
+                    _errors[SettingRegistry.AdBaseDnKey] = baseDnErr;
                     hasError = true;
                 }
             }
@@ -426,9 +401,13 @@
             if (groupKey == "ad")
             {
                 _roleMap = AdGroupRoleMap.Parse(_values.GetValueOrDefault(SettingRegistry.AdGroupRoleMapKey)).ToList();
-                if (_roleMap.Count == 0)
+                try
                 {
-                    _roleMap.Add(new AdGroupRoleMapping());
+                    _roleMap = (await AdAuth.RefreshMappingDisplayAsync(_roleMap)).ToList();
+                }
+                catch
+                {
+                    // ignore
                 }
             }
 

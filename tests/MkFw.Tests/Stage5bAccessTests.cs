@@ -84,23 +84,11 @@ public sealed class Stage5bAccessTests
     {
         await using var fx = new Stage5bFactory();
         var ldap = fx.Ldap;
-        ldap.Users.Add(new FakeLdapUser
-        {
-            SamAccountName = "adops",
-            Dn = "CN=adops,OU=Users,DC=example,DC=local",
-            Password = "AdPass1!",
-            DisplayName = "AD Operator",
-            MemberOf = ["CN=MKFW-Operators,OU=Groups,DC=example,DC=local"],
-        });
-        ldap.Groups.Add(new FakeLdapGroup
-        {
-            Cn = "MKFW-Operators",
-            Dn = "CN=MKFW-Operators,OU=Groups,DC=example,DC=local",
-            MemberDns = ["CN=adops,OU=Users,DC=example,DC=local"],
-        });
+        ldap.Users.Add(AdTestHelpers.User("adops", "AdPass1!", [AdTestHelpers.OpsGroupSid]));
+        ldap.Groups.Add(AdTestHelpers.OpsGroup());
 
         await using var scope = fx.Services.CreateAsyncScope();
-        await ConfigureAdAsync(scope, mapJson: """[{"group":"CN=MKFW-Operators,OU=Groups,DC=example,DC=local","role":"Operator"}]""");
+        await AdTestHelpers.ConfigureAdAsync(scope);
 
         var users = scope.ServiceProvider.GetRequiredService<IUserService>();
         var result = await users.TryLoginAsync("EXAMPLE\\adops", "AdPass1!", "127.0.0.1");
@@ -119,17 +107,10 @@ public sealed class Stage5bAccessTests
     public async Task Ad_empty_password_rejected_and_no_group_denied()
     {
         await using var fx = new Stage5bFactory();
-        fx.Ldap.Users.Add(new FakeLdapUser
-        {
-            SamAccountName = "nogroup",
-            Dn = "CN=nogroup,OU=Users,DC=example,DC=local",
-            Password = "x",
-            DisplayName = "No Group",
-            MemberOf = ["CN=Other,OU=Groups,DC=example,DC=local"],
-        });
+        fx.Ldap.Users.Add(AdTestHelpers.User("nogroup", "x", tokenGroupSids: [AdTestHelpers.DomainSid + "-9999"]));
 
         await using var scope = fx.Services.CreateAsyncScope();
-        await ConfigureAdAsync(scope, mapJson: """[{"group":"CN=MKFW-Operators,OU=Groups,DC=example,DC=local","role":"Operator"}]""");
+        await AdTestHelpers.ConfigureAdAsync(scope);
         var users = scope.ServiceProvider.GetRequiredService<IUserService>();
 
         var empty = await users.TryLoginAsync("nogroup", "", "127.0.0.1");
@@ -146,7 +127,7 @@ public sealed class Stage5bAccessTests
         await using var fx = new Stage5bFactory();
         fx.Ldap.ThrowUnavailable = true;
         await using var scope = fx.Services.CreateAsyncScope();
-        await ConfigureAdAsync(scope, mapJson: "[]");
+        await AdTestHelpers.ConfigureAdAsync(scope, mapJson: "[]");
         var users = scope.ServiceProvider.GetRequiredService<IUserService>();
         var local = await users.TryLoginAsync("admin", "admin", "127.0.0.1");
         Assert.True(local.Succeeded, local.ErrorMessage);
@@ -182,22 +163,12 @@ public sealed class Stage5bAccessTests
     {
         await using var fx = new Stage5bFactory();
         var ldap = fx.Ldap;
-        ldap.Users.Add(new FakeLdapUser
-        {
-            SamAccountName = "adem",
-            Dn = "CN=adem,OU=Users,DC=example,DC=local",
-            Password = "AdPass1!",
-            DisplayName = "AD Admin",
-            MemberOf = ["CN=MKFW-Admins,OU=Groups,DC=example,DC=local"],
-        });
-        ldap.Groups.Add(new FakeLdapGroup
-        {
-            Cn = "MKFW-Admins",
-            Dn = "CN=MKFW-Admins,OU=Groups,DC=example,DC=local",
-        });
+        ldap.Users.Add(AdTestHelpers.User("adem", "AdPass1!", [AdTestHelpers.AdminsGroupSid]));
+        ldap.Groups.Add(AdTestHelpers.AdminsGroup());
+        ldap.Groups.Add(AdTestHelpers.OpsGroup());
 
         await using var scope = fx.Services.CreateAsyncScope();
-        await ConfigureAdAsync(scope, """[{"group":"CN=MKFW-Admins,OU=Groups,DC=example,DC=local","role":"Admin"},{"group":"CN=MKFW-Operators,OU=Groups,DC=example,DC=local","role":"Operator"}]""");
+        await AdTestHelpers.ConfigureAdAsync(scope, AdTestHelpers.AdminsAndOpsMapJson());
         var users = scope.ServiceProvider.GetRequiredService<IUserService>();
         var login = await users.TryLoginAsync("adem", "AdPass1!", null);
         Assert.True(login.Succeeded);
@@ -205,13 +176,8 @@ public sealed class Stage5bAccessTests
         var stampBefore = PanelClaims.BuildStamp(login.User);
 
         // сняли из админов, оставили в операторах
-        ldap.Users[0].MemberOf.Clear();
-        ldap.Users[0].MemberOf.Add("CN=MKFW-Operators,OU=Groups,DC=example,DC=local");
-        ldap.Groups.Add(new FakeLdapGroup
-        {
-            Cn = "MKFW-Operators",
-            Dn = "CN=MKFW-Operators,OU=Groups,DC=example,DC=local",
-        });
+        ldap.Users[0].TokenGroupSids.Clear();
+        ldap.Users[0].TokenGroupSids.Add(AdTestHelpers.OpsGroupSid);
 
         var dbUser = await users.GetByIdAsync(login.User.Id);
         Assert.NotNull(dbUser);
@@ -226,16 +192,9 @@ public sealed class Stage5bAccessTests
     public async Task Local_login_wins_over_same_ad_sam()
     {
         await using var fx = new Stage5bFactory();
-        fx.Ldap.Users.Add(new FakeLdapUser
-        {
-            SamAccountName = "clash",
-            Dn = "CN=clash,OU=Users,DC=example,DC=local",
-            Password = "AdOnly!",
-            DisplayName = "AD Clash",
-            MemberOf = ["CN=MKFW-Operators,OU=Groups,DC=example,DC=local"],
-        });
+        fx.Ldap.Users.Add(AdTestHelpers.User("clash", "AdOnly!", [AdTestHelpers.OpsGroupSid]));
         await using var scope = fx.Services.CreateAsyncScope();
-        await ConfigureAdAsync(scope, """[{"group":"CN=MKFW-Operators,OU=Groups,DC=example,DC=local","role":"Operator"}]""");
+        await AdTestHelpers.ConfigureAdAsync(scope);
         var users = scope.ServiceProvider.GetRequiredService<IUserService>();
         await users.CreateAsync("admin", UserRole.Admin, "clash", "Local", UserRole.ReadOnly, "Local1!");
 
@@ -246,20 +205,6 @@ public sealed class Stage5bAccessTests
 
         var viaAdPass = await users.TryLoginAsync("clash", "AdOnly!", null);
         Assert.False(viaAdPass.Succeeded);
-    }
-
-    private static async Task ConfigureAdAsync(AsyncServiceScope scope, string mapJson)
-    {
-        var settings = scope.ServiceProvider.GetRequiredService<ISettingsService>();
-        await settings.SetAsync(SettingRegistry.AdEnabledKey, "true", "admin", UserRole.Admin);
-        await settings.SetAsync(SettingRegistry.AdServerKey, "dc.example.local", "admin", UserRole.Admin);
-        await settings.SetAsync(SettingRegistry.AdPortKey, "636", "admin", UserRole.Admin);
-        await settings.SetAsync(SettingRegistry.AdUseSslKey, "true", "admin", UserRole.Admin);
-        await settings.SetAsync(SettingRegistry.AdValidateCertificateKey, "false", "admin", UserRole.Admin);
-        await settings.SetAsync(SettingRegistry.AdBaseDnKey, "DC=example,DC=local", "admin", UserRole.Admin);
-        await settings.SetAsync(SettingRegistry.AdBindUserKey, "CN=svc,DC=example,DC=local", "admin", UserRole.Admin);
-        await settings.SetAsync(SettingRegistry.AdBindPasswordKey, "svc-secret", "admin", UserRole.Admin);
-        await settings.SetAsync(SettingRegistry.AdGroupRoleMapKey, mapJson, "admin", UserRole.Admin);
     }
 
     private sealed class Stage5bFactory : MkFwWebApplicationFactory

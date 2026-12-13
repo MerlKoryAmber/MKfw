@@ -23,16 +23,16 @@
 
 ### Вход через AD
 
-- LDAP(S) через `System.DirectoryServices.Protocols` (Linux-сервер).
-- Поиск под сервисной учёткой → bind под пользователем → группы (`memberOf` + `LDAP_MATCHING_RULE_IN_CHAIN`) → роль по таблице «группа AD → роль» (самая сильная).
-- Нет сопоставленной группы — вход запрещён с понятным текстом.
-- Учётки AD создаются в `Users` при первом входе (`AuthSource=ActiveDirectory`, пароль не хранится); роль обновляется при входе и при перепроверке сессии (lookup групп сервисной учёткой).
-- Локальные учётки остаются. Нормализация логина: `user`, `DOMAIN\user`, `user@domain`.
-- Режим «вход без пароля» (`DevPasswordlessLogin`) **не трогать**.
+- LDAP(S) через `System.DirectoryServices.Protocols` (Linux-сервер); логика — как `DomainAuthenticator` в admanager.
+- Поиск сервисной учёткой → SID ∈ SID домена → user-bind (перебор КД; на LDAP 49 — стоп) → **WhoAmI** → **tokenGroups** → роль по **SID группы**. Связь записи панели с AD — только `User.AdObjectSid`. Опционально Domain Admins = `domainSid-512` (не любой …-512).
+- Фильтр пользователя вшит (`objectCategory=person` + UAC bit 2); настраиваемого LDAP-фильтра нет.
+- Нет сопоставленной группы — вход запрещён. Строки карты без SID не учитываются (fail-closed).
+- Учётки AD создаются в `Users` при первом входе (`AuthSource=ActiveDirectory`, `AdObjectSid`, пароль не хранится); роль обновляется при входе и при перепроверке сессии **по objectSid**.
+- Локальные учётки остаются. Режим «вход без пароля» (`DevPasswordlessLogin`) **не трогать**.
 
 ### Настройки AD
 
-Группа «Вход через AD» в реестре настроек; `ad.bind_password` — секрет (ASP.NET Data Protection), в UI «задан / не задан», в аудит/логи не попадает. Кнопки «Проверить подключение» / «Проверить вход».
+Группа «Вход через AD»: `ad.domain`, `ad.servers` (порядок КД), Base DN, порт/SSL/CA, сервисная учётка, `ad.domain_admins_are_admins`, карта групп (поиск в AD → SID). `ad.bind_password` — секрет (Data Protection). Кнопки «Проверить подключение» / «Проверить вход».
 
 ### Журнал
 

@@ -18,6 +18,9 @@ public sealed class User
     /// <summary>DN пользователя в AD (если источник ActiveDirectory).</summary>
     public string? AdUserDn { get; set; }
 
+    /// <summary>objectSid учётки AD — единственная связь «запись панели ↔ AD».</summary>
+    public string? AdObjectSid { get; set; }
+
     /// <summary>Группа AD, давшая текущую роль (для аудита/подсказки).</summary>
     public string? AdMappedGroup { get; set; }
 

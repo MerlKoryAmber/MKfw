@@ -1,4 +1,3 @@
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using MkFw.Server.Auth;
@@ -6,15 +5,23 @@ using MkFw.Server.Data.Entities;
 
 namespace MkFw.Server.Auth.Ad;
 
+/// <summary>Сопоставление группы AD (по SID) с ролью панели — как назначения по SID в admanager.</summary>
 public sealed class AdGroupRoleMapping
 {
-    public string Group { get; set; } = string.Empty;
+    /// <summary>SID группы (источник истины). Пусто — устаревшая строка, нужна перевыбор.</summary>
+    public string GroupSid { get; set; } = string.Empty;
+
+    /// <summary>Имя для показа (обновляется из AD при открытии настроек).</summary>
+    public string GroupName { get; set; } = string.Empty;
+
+    /// <summary>Путь «домен / OU / …» для показа.</summary>
+    public string GroupPath { get; set; } = string.Empty;
 
     [JsonConverter(typeof(JsonStringEnumConverter))]
     public UserRole Role { get; set; } = UserRole.ReadOnly;
 
-    /// <summary>Сопоставлять по CN/имени. Небезопасно: любая группа с таким именем.</summary>
-    public bool MatchByCn { get; set; }
+    [JsonIgnore]
+    public bool NeedsReselect => string.IsNullOrWhiteSpace(GroupSid);
 }
 
 public static class AdGroupRoleMap
@@ -24,6 +31,7 @@ public static class AdGroupRoleMap
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         WriteIndented = false,
         Converters = { new JsonStringEnumConverter() },
+        PropertyNameCaseInsensitive = true,
     };
 
     public static IReadOnlyList<AdGroupRoleMapping> Parse(string? raw)
@@ -35,17 +43,55 @@ public static class AdGroupRoleMap
 
         try
         {
-            var list = JsonSerializer.Deserialize<List<AdGroupRoleMapping>>(raw, JsonOptions);
-            return list?
-                .Where(x => !string.IsNullOrWhiteSpace(x.Group))
-                .Select(x => new AdGroupRoleMapping
+            using var doc = JsonDocument.Parse(raw);
+            if (doc.RootElement.ValueKind != JsonValueKind.Array)
+            {
+                return [];
+            }
+
+            var list = new List<AdGroupRoleMapping>();
+            foreach (var el in doc.RootElement.EnumerateArray())
+            {
+                var sid = ReadString(el, "groupSid") ?? ReadString(el, "GroupSid") ?? "";
+                var name = ReadString(el, "groupName") ?? ReadString(el, "GroupName") ?? "";
+                var path = ReadString(el, "groupPath") ?? ReadString(el, "GroupPath") ?? "";
+                // Устаревший формат 5b: { "group": "DN или CN", "matchByCn": … }
+                var legacyGroup = ReadString(el, "group") ?? ReadString(el, "Group");
+                if (string.IsNullOrWhiteSpace(sid) && !string.IsNullOrWhiteSpace(legacyGroup))
                 {
-                    Group = x.Group.Trim(),
-                    Role = x.Role,
-                    MatchByCn = x.MatchByCn,
-                })
-                .ToList()
-                ?? [];
+                    name = string.IsNullOrWhiteSpace(name) ? legacyGroup.Trim() : name;
+                }
+
+                if (string.IsNullOrWhiteSpace(sid) && string.IsNullOrWhiteSpace(name) && string.IsNullOrWhiteSpace(legacyGroup))
+                {
+                    continue;
+                }
+
+                var role = UserRole.ReadOnly;
+                if (el.TryGetProperty("role", out var roleEl) || el.TryGetProperty("Role", out roleEl))
+                {
+                    if (roleEl.ValueKind == JsonValueKind.String
+                        && Enum.TryParse<UserRole>(roleEl.GetString(), ignoreCase: true, out var parsed))
+                    {
+                        role = parsed;
+                    }
+                    else if (roleEl.ValueKind == JsonValueKind.Number
+                             && Enum.IsDefined(typeof(UserRole), roleEl.GetInt32()))
+                    {
+                        role = (UserRole)roleEl.GetInt32();
+                    }
+                }
+
+                list.Add(new AdGroupRoleMapping
+                {
+                    GroupSid = sid.Trim(),
+                    GroupName = name.Trim(),
+                    GroupPath = path.Trim(),
+                    Role = role,
+                });
+            }
+
+            return list;
         }
         catch (JsonException)
         {
@@ -55,32 +101,52 @@ public static class AdGroupRoleMap
 
     public static string Serialize(IEnumerable<AdGroupRoleMapping> items) =>
         JsonSerializer.Serialize(
-            items.Where(x => !string.IsNullOrWhiteSpace(x.Group))
+            items
+                .Where(x => !string.IsNullOrWhiteSpace(x.GroupSid) || !string.IsNullOrWhiteSpace(x.GroupName))
                 .Select(x => new AdGroupRoleMapping
                 {
-                    Group = x.Group.Trim(),
+                    GroupSid = x.GroupSid.Trim(),
+                    GroupName = x.GroupName.Trim(),
+                    GroupPath = x.GroupPath.Trim(),
                     Role = x.Role,
-                    MatchByCn = x.MatchByCn,
                 })
                 .ToList(),
             JsonOptions);
 
-    /// <summary>Самая сильная роль. По умолчанию — только DN; CN — если MatchByCn.</summary>
+    /// <summary>
+    /// Самая сильная роль по пересечению tokenGroups и SID в карте.
+    /// Строки без SID не учитываются (fail-closed). Domain Admins = domainSid-512 — опционально Admin.
+    /// </summary>
     public static (UserRole? Role, string? MatchedGroup) Resolve(
-        IEnumerable<string> memberOf,
-        IReadOnlyList<AdGroupRoleMapping> map)
+        IEnumerable<string> tokenGroupSids,
+        IReadOnlyList<AdGroupRoleMapping> map,
+        bool domainAdminsAreAdmins = false,
+        string? domainSid = null)
     {
-        UserRole? best = null;
-        string? matched = null;
-        var groups = memberOf
+        var sids = tokenGroupSids
             .Where(x => !string.IsNullOrWhiteSpace(x))
             .Select(x => x.Trim())
-            .ToList();
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        UserRole? best = null;
+        string? matched = null;
+
+        if (domainAdminsAreAdmins
+            && !string.IsNullOrWhiteSpace(domainSid)
+            && sids.Any(s => AdLoginRules.IsDomainAdminsSid(s, domainSid)))
+        {
+            best = UserRole.Admin;
+            matched = "Domain Admins";
+        }
 
         foreach (var entry in map)
         {
-            var hit = groups.FirstOrDefault(g => Matches(g, entry));
-            if (hit is null)
+            if (string.IsNullOrWhiteSpace(entry.GroupSid))
+            {
+                continue;
+            }
+
+            if (!sids.Contains(entry.GroupSid.Trim()))
             {
                 continue;
             }
@@ -88,118 +154,13 @@ public static class AdGroupRoleMap
             if (best is null || PanelPermissions.Strength(entry.Role) > PanelPermissions.Strength(best.Value))
             {
                 best = entry.Role;
-                matched = hit;
+                matched = string.IsNullOrWhiteSpace(entry.GroupName) ? entry.GroupSid : entry.GroupName;
             }
         }
 
         return (best, matched);
     }
 
-    private static bool Matches(string groupDnOrName, AdGroupRoleMapping entry)
-    {
-        if (string.Equals(groupDnOrName, entry.Group, StringComparison.OrdinalIgnoreCase))
-        {
-            // точное совпадение: DN с DN, или имя с именем
-            return true;
-        }
-
-        if (!entry.MatchByCn)
-        {
-            return false;
-        }
-
-        var cn = ExtractCn(groupDnOrName);
-        return !string.IsNullOrEmpty(cn)
-            && string.Equals(cn, entry.Group, StringComparison.OrdinalIgnoreCase);
-    }
-
-    /// <summary>CN из DN с учётом экранированных запятых (RFC 4514).</summary>
-    public static string? ExtractCn(string dn)
-    {
-        if (string.IsNullOrWhiteSpace(dn))
-        {
-            return null;
-        }
-
-        if (!dn.Contains('=', StringComparison.Ordinal))
-        {
-            return dn.Trim();
-        }
-
-        foreach (var rdn in SplitRdn(dn))
-        {
-            if (rdn.StartsWith("CN=", StringComparison.OrdinalIgnoreCase))
-            {
-                return UnescapeLdapValue(rdn[3..]);
-            }
-        }
-
-        return null;
-    }
-
-    /// <summary>Разбивка DN по незаэкранированным запятым.</summary>
-    public static IReadOnlyList<string> SplitRdn(string dn)
-    {
-        var parts = new List<string>();
-        var sb = new StringBuilder();
-        for (var i = 0; i < dn.Length; i++)
-        {
-            var c = dn[i];
-            if (c == '\\' && i + 1 < dn.Length)
-            {
-                sb.Append(c).Append(dn[i + 1]);
-                i++;
-                continue;
-            }
-
-            if (c == ',')
-            {
-                var part = sb.ToString().Trim();
-                if (part.Length > 0)
-                {
-                    parts.Add(part);
-                }
-
-                sb.Clear();
-                continue;
-            }
-
-            sb.Append(c);
-        }
-
-        var last = sb.ToString().Trim();
-        if (last.Length > 0)
-        {
-            parts.Add(last);
-        }
-
-        return parts;
-    }
-
-    private static string UnescapeLdapValue(string value)
-    {
-        var sb = new StringBuilder(value.Length);
-        for (var i = 0; i < value.Length; i++)
-        {
-            if (value[i] == '\\' && i + 1 < value.Length)
-            {
-                var next = value[i + 1];
-                if (Uri.IsHexDigit(next) && i + 2 < value.Length && Uri.IsHexDigit(value[i + 2]))
-                {
-                    var hex = value.Substring(i + 1, 2);
-                    sb.Append((char)Convert.ToInt32(hex, 16));
-                    i += 2;
-                    continue;
-                }
-
-                sb.Append(next);
-                i++;
-                continue;
-            }
-
-            sb.Append(value[i]);
-        }
-
-        return sb.ToString();
-    }
+    private static string? ReadString(JsonElement el, string name) =>
+        el.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() : null;
 }

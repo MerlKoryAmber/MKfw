@@ -793,6 +793,10 @@ namespace MkFw.Server.Data.Migrations
                         .HasMaxLength(512)
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("AdObjectSid")
+                        .HasMaxLength(184)
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("AdUserDn")
                         .HasMaxLength(512)
                         .HasColumnType("TEXT");
@@ -844,6 +848,8 @@ namespace MkFw.Server.Data.Migrations
                         .HasColumnType("TEXT");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("AdObjectSid");
 
                     b.HasIndex("Login")
                         .IsUnique();

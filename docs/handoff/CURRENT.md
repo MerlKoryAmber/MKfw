@@ -1,5 +1,40 @@
 # Handoff — MK FW
 
+## 13.12.2026 ~04:40 МСК — вход AD по образцу admanager + пользовательское тестирование: РЕАЛИЗОВАНО НО НЕ ПРИНЯТО — влито в main
+
+**Срез:** 0.8.5 на стенде и агентах. Отчёты: `docs/agent_reports/ad-group-picker/REPORT.md` (3 раунда), `docs/agent_reports/user-testing/REPORT.md` (13 сценариев: 12 ✅, 1 ❌ — GUID в карточке, исправлен). Живой вход AD не проверен (нет тестовой учётки) — владелец.
+
+**Хвосты (LOW, отказ, не доступ):** пустой `ad.domain` при включённом AD → отказ всем (требовать домен при включении / выводить из Base DN); лишние запасные сравнения в `WhoAmIMatches` (`u == preparedLogin`, `u == sam`); тест чтения SID (M3) не ловит откат `ReadValues` — `ReadSidValuesFromRaw` вызывать из рабочего пути, `DecodeAsIndexerStrings` убрать из src; Base DN = OU → вход невозможен (есть предупреждение); размеры §23 (`AdAuthService`, `UserService`, `SettingRegistry`).
+## 13.12.2026 ~04:25 МСК — AD group picker раунд 3 (WhoAmI NetBIOS): РЕАЛИЗОВАНО НО НЕ ПРИНЯТО — ветка, без коммита
+
+**Срез:** Cursor-строитель, ветка `feature/ad-group-picker`, версия **0.8.5**, `dist/0.8.5/`. ТЗ `docs/cursor/TASK-cursor-ad-group-picker-round3.md`, отчёт `docs/agent_reports/ad-group-picker/REPORT.md` (раздел «Раунд 3»). Стенд/AD/коммит/push — не трогали.
+
+**Сделано (N1/N2/L1/legacy):** WhoAmI ↔ `NETBIOS\sAM` (crossRef + кэш `NetBiosHint`); FakeLdap по умолчанию `u:NETBIOS\sam`; SID из байт + вектор Domain Admins `-512`; `ValidateBaseDnForDomain` на входе и «Проверить подключение»; legacy `UserService` без мёртвого Equals.
+
+**Хвосты:** `AdAuthService` / `SettingRegistry` / `UserService` > §23; живой AD — владелец; верификация — Claude Code (§26).
+
+**Не делать:** коммит/push без команды; dc-01; деплой без команды.
+
+## 13.12.2026 ~04:20 МСК — AD group picker раунд 2 (аудит входа): РЕАЛИЗОВАНО НО НЕ ПРИНЯТО — ветка, без коммита
+
+**Срез:** Cursor-строитель, ветка `feature/ad-group-picker`, версия **0.8.4**, `dist/0.8.4/`. ТЗ `docs/cursor/TASK-cursor-ad-group-picker-round2.md`, отчёт `docs/agent_reports/ad-group-picker/REPORT.md` (раздел «Раунд 2»). Стенд/AD/коммит/push — не трогали.
+
+**Сделано (C1/M1–M4/L*):** `User.AdObjectSid` + связь только по SID; WhoAmI; lockout = PrepareLogin + SID; стоп failover на LDAP 49; binary SID через `GetValues(byte[])`; Domain Admins = `domainSid-512`; Base DN валидация/предупреждение OU; SizeLimitExceeded текстом; SidCodec-векторы.
+
+**Хвосты:** `AdAuthService` / `SettingRegistry` / `UserService` > §23; живой AD — владелец; верификация — Claude Code (§26).
+
+**Не делать:** коммит/push без команды; dc-01; деплой без команды.
+
+## 13.12.2026 ~04:10 МСК — AD group picker (образец admanager): РЕАЛИЗОВАНО НО НЕ ПРИНЯТО — ветка, без коммита
+
+**Срез:** Cursor-строитель, ветка `feature/ad-group-picker`, версия **0.8.3**, `dist/0.8.3/`. ТЗ `docs/cursor/TASK-cursor-ad-group-picker.md`, отчёт `docs/agent_reports/ad-group-picker/REPORT.md`. Стенд/AD/коммит/push — не трогали.
+
+**Сделано:** убран `ad.user_filter`; `ad.domain` + `ad.servers` (миграция `ad.server`); роли по SID + поиск групп; tokenGroups; Domain Admins RID 512 (галка, выкл); UI 3a (техсведения хоста, подписи кнопок).
+
+**Хвосты:** `AdAuthService` / `SettingRegistry` > §23; живой вход AD — владелец; верификация — Claude Code (§26).
+
+**Не делать:** коммит/push без команды; dc-01; деплой без команды.
+
 ## 13.12.2026 ~04:10 МСК — этап 5b (AD, роли, журнал): РЕАЛИЗОВАНО НО НЕ ПРИНЯТО — влит в main
 
 **Срез:** 5b влит в `main` и запушен (поручение владельца «как закончишь — мерж, пуш и дальше»; 5b — без наводящих вопросов). **0.8.2** на стенде и агентах. Отчёт `docs/agent_reports/stage5b/REPORT.md` (3 раунда), ADR-0006. Дальше — пользовательское тестирование Cursor (`docs/cursor/TASK-cursor-user-testing.md`, отчёт `docs/agent_reports/user-testing/REPORT.md`).

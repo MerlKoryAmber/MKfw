@@ -35,7 +35,8 @@ public static class SettingRegistry
     public const string PolicyHostRulesEnabledKey = "policy.host_rules_enabled";
 
     public const string AdEnabledKey = "ad.enabled";
-    public const string AdServerKey = "ad.server";
+    public const string AdDomainKey = "ad.domain";
+    public const string AdServersKey = "ad.servers";
     public const string AdPortKey = "ad.port";
     public const string AdUseSslKey = "ad.use_ssl";
     public const string AdValidateCertificateKey = "ad.validate_certificate";
@@ -43,8 +44,8 @@ public static class SettingRegistry
     public const string AdBaseDnKey = "ad.base_dn";
     public const string AdBindUserKey = "ad.bind_user";
     public const string AdBindPasswordKey = "ad.bind_password";
-    public const string AdUserFilterKey = "ad.user_filter";
     public const string AdTimeoutSecondsKey = "ad.timeout_seconds";
+    public const string AdDomainAdminsAreAdminsKey = "ad.domain_admins_are_admins";
     public const string AdGroupRoleMapKey = "ad.group_role_map";
 
     public const int AgentPollIntervalSecondsDefault = 300;
@@ -79,7 +80,8 @@ public static class SettingRegistry
     public const bool PolicyHostRulesEnabledDefault = true;
 
     public const bool AdEnabledDefault = false;
-    public const string AdServerDefault = "";
+    public const string AdDomainDefault = "";
+    public const string AdServersDefault = "";
     public const int AdPortDefault = 636;
     public const bool AdUseSslDefault = true;
     public const bool AdValidateCertificateDefault = true;
@@ -87,8 +89,8 @@ public static class SettingRegistry
     public const string AdBaseDnDefault = "";
     public const string AdBindUserDefault = "";
     public const string AdBindPasswordDefault = "";
-    public const string AdUserFilterDefault = "(&(objectClass=user)(sAMAccountName={0}))";
     public const int AdTimeoutSecondsDefault = 10;
+    public const bool AdDomainAdminsAreAdminsDefault = false;
     public const string AdGroupRoleMapDefault = "[]";
 
     public static readonly SettingDefinition AgentPollIntervalSeconds = new()
@@ -515,17 +517,31 @@ public static class SettingRegistry
         DefaultValue = "false",
     };
 
-    public static readonly SettingDefinition AdServer = new()
+    public static readonly SettingDefinition AdDomain = new()
     {
-        Key = AdServerKey,
+        Key = AdDomainKey,
+        GroupKey = "ad",
+        GroupNameRu = "Вход через AD",
+        GroupOrder = 15,
+        Order = 15,
+        DisplayNameRu = "Домен",
+        DescriptionRu = "DNS-имя управляемого домена, например corp.example.local. Префикс DOMAIN\\user обязан совпадать с ним (или NetBIOS).",
+        ValueType = SettingValueType.String,
+        DefaultValue = AdDomainDefault,
+    };
+
+    public static readonly SettingDefinition AdServers = new()
+    {
+        Key = AdServersKey,
         GroupKey = "ad",
         GroupNameRu = "Вход через AD",
         GroupOrder = 15,
         Order = 20,
-        DisplayNameRu = "Хост контроллера домена",
-        DescriptionRu = "Имя или IP контроллера домена (без схемы). Пример: dc.example.local.",
+        DisplayNameRu = "Контроллеры домена",
+        DescriptionRu = "По одному хосту или IP на строку, без схемы. Перебор по порядку: недоступный КД ≠ неверный пароль.",
         ValueType = SettingValueType.String,
-        DefaultValue = AdServerDefault,
+        DefaultValue = AdServersDefault,
+        CustomUi = true,
     };
 
     public static readonly SettingDefinition AdPort = new()
@@ -590,7 +606,7 @@ public static class SettingRegistry
         GroupOrder = 15,
         Order = 60,
         DisplayNameRu = "Base DN",
-        DescriptionRu = "Корень поиска в каталоге, например DC=example,DC=local.",
+        DescriptionRu = "Корень поиска в каталоге. Обычно не менять — выводится из домена (corp.example.local → DC=corp,DC=example,DC=local).",
         ValueType = SettingValueType.String,
         DefaultValue = AdBaseDnDefault,
     };
@@ -621,26 +637,13 @@ public static class SettingRegistry
         DefaultValue = AdBindPasswordDefault,
     };
 
-    public static readonly SettingDefinition AdUserFilter = new()
-    {
-        Key = AdUserFilterKey,
-        GroupKey = "ad",
-        GroupNameRu = "Вход через AD",
-        GroupOrder = 15,
-        Order = 90,
-        DisplayNameRu = "LDAP-фильтр пользователя",
-        DescriptionRu = "Ровно одна подстановка логина {0}, без других фигурных скобок, со сбалансированными круглыми. Ввод экранируется по RFC 4515. Отключённые учётки исключаются всегда.",
-        ValueType = SettingValueType.String,
-        DefaultValue = AdUserFilterDefault,
-    };
-
     public static readonly SettingDefinition AdTimeoutSeconds = new()
     {
         Key = AdTimeoutSecondsKey,
         GroupKey = "ad",
         GroupNameRu = "Вход через AD",
         GroupOrder = 15,
-        Order = 100,
+        Order = 90,
         DisplayNameRu = "Таймаут LDAP",
         DescriptionRu = "Сколько ждать ответ контроллера домена при входе и проверке.",
         ValueType = SettingValueType.Integer,
@@ -648,6 +651,19 @@ public static class SettingRegistry
         Min = 1,
         Max = 120,
         DefaultValue = AdTimeoutSecondsDefault.ToString(),
+    };
+
+    public static readonly SettingDefinition AdDomainAdminsAreAdmins = new()
+    {
+        Key = AdDomainAdminsAreAdminsKey,
+        GroupKey = "ad",
+        GroupNameRu = "Вход через AD",
+        GroupOrder = 15,
+        Order = 100,
+        DisplayNameRu = "Члены Domain Admins — Администраторы панели",
+        DescriptionRu = "Если включено, членство в Domain Admins домена (RID 512, транзитивно через tokenGroups) даёт роль Администратор. По умолчанию выкл.",
+        ValueType = SettingValueType.Boolean,
+        DefaultValue = "false",
     };
 
     public static readonly SettingDefinition AdGroupRoleMap = new()
@@ -658,7 +674,7 @@ public static class SettingRegistry
         GroupOrder = 15,
         Order = 110,
         DisplayNameRu = "Сопоставление групп AD и ролей",
-        DescriptionRu = "DN или имя группы и роль панели. При нескольких группах выбирается самая сильная роль.",
+        DescriptionRu = "Группы выбираются поиском в AD; роль привязана к SID группы (переименование не ломает сопоставление). При нескольких — самая сильная роль.",
         ValueType = SettingValueType.String,
         DefaultValue = AdGroupRoleMapDefault,
         CustomUi = true,
@@ -695,7 +711,8 @@ public static class SettingRegistry
             [ApplyConfirmWindowSeconds.Key] = ApplyConfirmWindowSeconds,
             [PolicyHostRulesEnabled.Key] = PolicyHostRulesEnabled,
             [AdEnabled.Key] = AdEnabled,
-            [AdServer.Key] = AdServer,
+            [AdDomain.Key] = AdDomain,
+            [AdServers.Key] = AdServers,
             [AdPort.Key] = AdPort,
             [AdUseSsl.Key] = AdUseSsl,
             [AdValidateCertificate.Key] = AdValidateCertificate,
@@ -703,8 +720,8 @@ public static class SettingRegistry
             [AdBaseDn.Key] = AdBaseDn,
             [AdBindUser.Key] = AdBindUser,
             [AdBindPassword.Key] = AdBindPassword,
-            [AdUserFilter.Key] = AdUserFilter,
             [AdTimeoutSeconds.Key] = AdTimeoutSeconds,
+            [AdDomainAdminsAreAdmins.Key] = AdDomainAdminsAreAdmins,
             [AdGroupRoleMap.Key] = AdGroupRoleMap,
         };
 

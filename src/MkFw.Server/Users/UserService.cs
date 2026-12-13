@@ -74,34 +74,19 @@ public sealed class UserService(
         }
 
         var normalized = AdLoginNormalizer.Normalize(login);
-        var user = await FindByLoginAsync(normalized.SamAccountName, cancellationToken).ConfigureAwait(false)
+        var byLogin = await FindByLoginAsync(normalized.SamAccountName, cancellationToken).ConfigureAwait(false)
             ?? await FindByLoginAsync(login, cancellationToken).ConfigureAwait(false);
 
         // Локальная учётка с тем же логином — только локальный вход (ADR-0006).
-        if (user is not null && user.AuthSource == UserAuthSource.Local)
+        if (byLogin is not null && byLogin.AuthSource == UserAuthSource.Local)
         {
-            return await TryLocalLoginAsync(user, password, sourceIp, cancellationToken).ConfigureAwait(false);
+            return await TryLocalLoginAsync(byLogin, password, sourceIp, cancellationToken).ConfigureAwait(false);
         }
 
-        if (user is not null && user.AuthSource == UserAuthSource.ActiveDirectory)
-        {
-            if (user.IsDisabled)
-            {
-                await audit.WriteAsync(user.Login, AuditActions.LoginFailure, user.Login,
-                        after: "учётная запись отключена (AD)", sourceIp: sourceIp, cancellationToken: cancellationToken)
-                    .ConfigureAwait(false);
-                return new LoginAttemptResult { Succeeded = false, ErrorMessage = GenericLoginError };
-            }
-
-            return await TryAdLoginAsync(user, login, password, sourceIp, provision: false, cancellationToken)
-                .ConfigureAwait(false);
-        }
-
-        // Нет локальной учётки — пробуем AD (автосоздание).
+        // AD: запись панели ищем только по objectSid после аутентификации (C1) — не по введённому логину.
         if (await adAuth.IsEnabledAsync(cancellationToken).ConfigureAwait(false))
         {
-            return await TryAdLoginAsync(existing: null, login, password, sourceIp, provision: true, cancellationToken)
-                .ConfigureAwait(false);
+            return await TryAdLoginAsync(login, password, sourceIp, cancellationToken).ConfigureAwait(false);
         }
 
         await audit.WriteAsync("система", AuditActions.LoginFailure, login, after: "пользователь не найден", sourceIp: sourceIp, cancellationToken: cancellationToken)
@@ -187,22 +172,36 @@ public sealed class UserService(
     }
 
     private async Task<LoginAttemptResult> TryAdLoginAsync(
-        User? existing,
         string login,
         string password,
         string? sourceIp,
-        bool provision,
         CancellationToken cancellationToken)
     {
-        var normalized = AdLoginNormalizer.Normalize(login);
-        var lookupKey = string.IsNullOrWhiteSpace(normalized.LookupKey)
-            ? normalized.SamAccountName
-            : normalized.LookupKey;
+        var domain = (await settings.GetStringAsync(SettingRegistry.AdDomainKey, cancellationToken).ConfigureAwait(false))
+            .Trim();
+        var prepared = AdLoginRules.PrepareLogin(login, domain);
+        if (string.IsNullOrWhiteSpace(prepared))
+        {
+            return new LoginAttemptResult { Succeeded = false, ErrorMessage = GenericLoginError };
+        }
 
-        var throttle = await lockout.CheckAsync(lookupKey, sourceIp, cancellationToken).ConfigureAwait(false);
+        if (!AdLoginRules.IsAsciiLogin(prepared))
+        {
+            await audit.WriteAsync("система", AuditActions.LoginFailure, login,
+                    after: "AD: логин с не-ASCII символами", sourceIp: sourceIp, cancellationToken: cancellationToken)
+                .ConfigureAwait(false);
+            return new LoginAttemptResult
+            {
+                Succeeded = false,
+                ErrorMessage = "Логин AD должен содержать только символы ASCII.",
+            };
+        }
+
+        var lockKey = AdLoginRules.LockoutKeyFromPrepared(prepared);
+        var throttle = await lockout.CheckAsync(lockKey, sourceIp, cancellationToken).ConfigureAwait(false);
         if (throttle.IsLocked)
         {
-            await audit.WriteAsync(existing?.Login ?? "система", AuditActions.LoginFailure, lookupKey,
+            await audit.WriteAsync("система", AuditActions.LoginFailure, lockKey,
                     after: $"AD: блокировка перебора ({throttle.LockedBy})", sourceIp: sourceIp, cancellationToken: cancellationToken)
                 .ConfigureAwait(false);
             return new LoginAttemptResult
@@ -218,30 +217,40 @@ public sealed class UserService(
             await Task.Delay(throttle.DelayMilliseconds, cancellationToken).ConfigureAwait(false);
         }
 
-        var auth = await adAuth.AuthenticateAsync(login, password, cancellationToken).ConfigureAwait(false);
-        if (!auth.Succeeded || auth.Role is null || string.IsNullOrWhiteSpace(auth.Login))
+        var auth = await adAuth.AuthenticateAsync(login, password, sourceIp, cancellationToken).ConfigureAwait(false);
+        if (auth.IsLockedOut)
         {
-            var afterFail = await lockout.RecordFailureAsync(lookupKey, sourceIp, cancellationToken).ConfigureAwait(false);
-            if (existing is not null)
+            await audit.WriteAsync("система", AuditActions.LoginFailure, lockKey,
+                    after: "AD: блокировка перебора по SID", sourceIp: sourceIp, cancellationToken: cancellationToken)
+                .ConfigureAwait(false);
+            return new LoginAttemptResult
             {
-                existing.FailedAttempts += 1;
-                await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-            }
+                Succeeded = false,
+                IsLockedOut = true,
+                ErrorMessage = "Учётная запись временно заблокирована. Попробуйте позже.",
+            };
+        }
 
-            var target = existing?.Login ?? login;
-            await audit.WriteAsync(existing?.Login ?? "система", AuditActions.LoginFailure, target,
+        if (!auth.Succeeded || auth.Role is null || string.IsNullOrWhiteSpace(auth.Login)
+            || string.IsNullOrWhiteSpace(auth.ObjectSid))
+        {
+            var afterFail = await RecordAdLockoutFailuresAsync(lockKey, auth.ObjectSid, sourceIp, cancellationToken)
+                .ConfigureAwait(false);
+
+            await audit.WriteAsync("система", AuditActions.LoginFailure, auth.Login ?? login,
                     after: $"AD: {auth.ErrorMessageRu ?? "отказ"}", sourceIp: sourceIp, cancellationToken: cancellationToken)
                 .ConfigureAwait(false);
             if (afterFail.IsLocked)
             {
-                await audit.WriteAsync(existing?.Login ?? "система", AuditActions.LoginLockout, target,
+                await audit.WriteAsync("система", AuditActions.LoginLockout, auth.Login ?? login,
                         after: $"до {afterFail.LockedUntilUtc:u} ({afterFail.LockedBy})",
                         sourceIp: sourceIp, cancellationToken: cancellationToken)
                     .ConfigureAwait(false);
             }
 
             var msg = auth.ErrorMessageRu is not null
-                && auth.ErrorMessageRu.Contains("сопоставленной группы", StringComparison.Ordinal)
+                && (auth.ErrorMessageRu.Contains("сопоставленной группы", StringComparison.Ordinal)
+                    || auth.ErrorMessageRu.Contains("ASCII", StringComparison.Ordinal))
                     ? auth.ErrorMessageRu
                     : GenericLoginError;
             return new LoginAttemptResult
@@ -254,75 +263,30 @@ public sealed class UserService(
             };
         }
 
-        User user;
-        if (existing is null)
+        var linked = await ResolveAdPanelUserAsync(auth, sourceIp, cancellationToken).ConfigureAwait(false);
+        if (!linked.Succeeded || linked.User is null)
         {
-            if (!provision)
+            return new LoginAttemptResult
             {
-                return new LoginAttemptResult { Succeeded = false, ErrorMessage = GenericLoginError };
-            }
-
-            // конфликт: локальная с тем же ключом могла появиться параллельно
-            var clash = await FindByLoginAsync(auth.Login, cancellationToken).ConfigureAwait(false);
-            if (clash is not null && clash.AuthSource == UserAuthSource.Local)
-            {
-                await audit.WriteAsync("система", AuditActions.LoginFailure, auth.Login,
-                        after: "AD: логин занят локальной учёткой", sourceIp: sourceIp, cancellationToken: cancellationToken)
-                    .ConfigureAwait(false);
-                return new LoginAttemptResult
-                {
-                    Succeeded = false,
-                    ErrorMessage = "Логин занят локальной учёткой. Войдите локальным паролем или обратитесь к администратору.",
-                };
-            }
-
-            if (clash is not null)
-            {
-                if (clash.IsDisabled)
-                {
-                    await audit.WriteAsync(clash.Login, AuditActions.LoginFailure, clash.Login,
-                            after: "учётная запись отключена (AD, гонка автосоздания)",
-                            sourceIp: sourceIp, cancellationToken: cancellationToken)
-                        .ConfigureAwait(false);
-                    return new LoginAttemptResult { Succeeded = false, ErrorMessage = GenericLoginError };
-                }
-
-                user = clash;
-            }
-            else
-            {
-                user = new User
-                {
-                    Id = Guid.NewGuid(),
-                    Login = auth.Login,
-                    DisplayName = auth.DisplayName ?? auth.Login,
-                    PasswordHash = AdAuthService.UnusablePasswordHash,
-                    Role = auth.Role.Value,
-                    AuthSource = UserAuthSource.ActiveDirectory,
-                    AdUserDn = auth.UserDn,
-                    AdMappedGroup = auth.MatchedGroup,
-                    IsBuiltIn = false,
-                    MustChangePassword = false,
-                    IsDisabled = false,
-                    CreatedAtUtc = DateTimeOffset.UtcNow,
-                    FailedAttempts = 0,
-                };
-                db.Users.Add(user);
-                await audit.WriteAsync("система", AuditActions.UserCreate, user.Login,
-                        after: $"AD; {RoleDisplay(user.Role)}; группа {auth.MatchedGroup}",
-                        cancellationToken: cancellationToken)
-                    .ConfigureAwait(false);
-            }
+                Succeeded = false,
+                ErrorMessage = linked.ErrorMessage ?? GenericLoginError,
+            };
         }
-        else
+
+        var user = linked.User;
+        if (user.IsDisabled)
         {
-            user = existing;
+            await audit.WriteAsync(user.Login, AuditActions.LoginFailure, user.Login,
+                    after: "учётная запись отключена (AD)", sourceIp: sourceIp, cancellationToken: cancellationToken)
+                .ConfigureAwait(false);
+            return new LoginAttemptResult { Succeeded = false, ErrorMessage = GenericLoginError };
         }
 
         var beforeRole = user.Role;
         user.Role = auth.Role.Value;
         user.DisplayName = auth.DisplayName ?? user.DisplayName;
         user.AdUserDn = auth.UserDn;
+        user.AdObjectSid = auth.ObjectSid;
         user.AdMappedGroup = auth.MatchedGroup;
         user.AuthSource = UserAuthSource.ActiveDirectory;
         user.PasswordHash = AdAuthService.UnusablePasswordHash;
@@ -331,7 +295,7 @@ public sealed class UserService(
         user.LockedUntilUtc = null;
         user.LastLoginAtUtc = DateTimeOffset.UtcNow;
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-        await lockout.RecordSuccessAsync(lookupKey, sourceIp, cancellationToken).ConfigureAwait(false);
+        await RecordAdLockoutSuccessAsync(lockKey, auth.ObjectSid, sourceIp, cancellationToken).ConfigureAwait(false);
 
         if (beforeRole != user.Role)
         {
@@ -346,6 +310,109 @@ public sealed class UserService(
             .ConfigureAwait(false);
 
         return new LoginAttemptResult { Succeeded = true, User = user };
+    }
+
+    /// <summary>Связь панели с AD только по objectSid; Login = sAM из каталога.</summary>
+    private async Task<(bool Succeeded, User? User, string? ErrorMessage)> ResolveAdPanelUserAsync(
+        AdAuthenticateResult auth,
+        string? sourceIp,
+        CancellationToken cancellationToken)
+    {
+        var bySid = await db.Users.FirstOrDefaultAsync(
+                x => x.AdObjectSid == auth.ObjectSid,
+                cancellationToken)
+            .ConfigureAwait(false);
+        if (bySid is not null)
+        {
+            return (true, bySid, null);
+        }
+
+        var clash = await FindByLoginAsync(auth.Login!, cancellationToken).ConfigureAwait(false);
+        if (clash is null)
+        {
+            var created = new User
+            {
+                Id = Guid.NewGuid(),
+                Login = auth.Login!,
+                DisplayName = auth.DisplayName ?? auth.Login!,
+                PasswordHash = AdAuthService.UnusablePasswordHash,
+                Role = auth.Role!.Value,
+                AuthSource = UserAuthSource.ActiveDirectory,
+                AdUserDn = auth.UserDn,
+                AdObjectSid = auth.ObjectSid,
+                AdMappedGroup = auth.MatchedGroup,
+                IsBuiltIn = false,
+                MustChangePassword = false,
+                IsDisabled = false,
+                CreatedAtUtc = DateTimeOffset.UtcNow,
+                FailedAttempts = 0,
+            };
+            db.Users.Add(created);
+            await audit.WriteAsync("система", AuditActions.UserCreate, created.Login,
+                    after: $"AD; {RoleDisplay(created.Role)}; группа {auth.MatchedGroup}; SID {auth.ObjectSid}",
+                    cancellationToken: cancellationToken)
+                .ConfigureAwait(false);
+            return (true, created, null);
+        }
+
+        if (clash.AuthSource == UserAuthSource.Local)
+        {
+            await audit.WriteAsync("система", AuditActions.LoginFailure, auth.Login,
+                    after: "AD: логин занят локальной учёткой", sourceIp: sourceIp, cancellationToken: cancellationToken)
+                .ConfigureAwait(false);
+            return (false, null,
+                "Логин занят локальной учёткой. Войдите локальным паролем или обратитесь к администратору.");
+        }
+
+        // Legacy AD без SID: FindByLoginAsync уже нашёл эту запись по auth.Login — Equals всегда true.
+        if (string.IsNullOrWhiteSpace(clash.AdObjectSid))
+        {
+            clash.AdObjectSid = auth.ObjectSid;
+            return (true, clash, null);
+        }
+
+        // Логин занят другой AD-записью (другой SID) — отказ (в т.ч. пересозданная учётка).
+        await audit.WriteAsync("система", AuditActions.LoginFailure, auth.Login,
+                after: $"AD: логин занят записью с другим SID ({clash.AdObjectSid})",
+                sourceIp: sourceIp, cancellationToken: cancellationToken)
+            .ConfigureAwait(false);
+        return (false, null, "Логин уже связан с другой учёткой AD. Обратитесь к администратору.");
+    }
+
+    private async Task<LoginLockoutState> RecordAdLockoutFailuresAsync(
+        string prepareKey,
+        string? objectSid,
+        string? sourceIp,
+        CancellationToken cancellationToken)
+    {
+        var after = await lockout.RecordFailureAsync(prepareKey, sourceIp, cancellationToken).ConfigureAwait(false);
+        if (!string.IsNullOrWhiteSpace(objectSid))
+        {
+            var sidAfter = await lockout
+                .RecordFailureAsync(AdAuthService.SidLockKey(objectSid), sourceIp, cancellationToken)
+                .ConfigureAwait(false);
+            if (sidAfter.IsLocked)
+            {
+                return sidAfter;
+            }
+        }
+
+        return after;
+    }
+
+    private Task RecordAdLockoutSuccessAsync(
+        string prepareKey,
+        string? objectSid,
+        string? sourceIp,
+        CancellationToken cancellationToken)
+    {
+        var tasks = new List<Task> { lockout.RecordSuccessAsync(prepareKey, sourceIp, cancellationToken) };
+        if (!string.IsNullOrWhiteSpace(objectSid))
+        {
+            tasks.Add(lockout.RecordSuccessAsync(AdAuthService.SidLockKey(objectSid), sourceIp, cancellationToken));
+        }
+
+        return Task.WhenAll(tasks);
     }
 
     /// <summary>Обновление роли AD при перепроверке сессии. Возвращает false — сессию сбросить.</summary>
@@ -397,7 +464,9 @@ public sealed class UserService(
         }
 
         if (user.Role != refresh.Role.Value
-            || !string.Equals(user.AdMappedGroup, refresh.MatchedGroup, StringComparison.OrdinalIgnoreCase))
+            || !string.Equals(user.AdMappedGroup, refresh.MatchedGroup, StringComparison.OrdinalIgnoreCase)
+            || (!string.IsNullOrWhiteSpace(refresh.ObjectSid)
+                && !string.Equals(user.AdObjectSid, refresh.ObjectSid, StringComparison.OrdinalIgnoreCase)))
         {
             var before = user.Role;
             user.Role = refresh.Role.Value;
@@ -410,6 +479,11 @@ public sealed class UserService(
             if (!string.IsNullOrWhiteSpace(refresh.UserDn))
             {
                 user.AdUserDn = refresh.UserDn;
+            }
+
+            if (!string.IsNullOrWhiteSpace(refresh.ObjectSid))
+            {
+                user.AdObjectSid = refresh.ObjectSid;
             }
 
             await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
