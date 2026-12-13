@@ -17,6 +17,7 @@ public static class SettingRegistry
     public const string PanelSessionIdleMinutesKey = "panel.session_idle_minutes";
     public const string PanelLoginMaxFailedKey = "panel.login_max_failed";
     public const string PanelLoginLockoutMinutesKey = "panel.login_lockout_minutes";
+    public const string PanelLoginRatePerMinuteKey = "panel.login_rate_per_minute";
     public const string PanelForceDefaultPasswordChangeKey = "panel.force_default_password_change";
     public const string AuditRetentionDaysKey = "audit.retention_days";
 
@@ -33,6 +34,19 @@ public static class SettingRegistry
 
     public const string PolicyHostRulesEnabledKey = "policy.host_rules_enabled";
 
+    public const string AdEnabledKey = "ad.enabled";
+    public const string AdServerKey = "ad.server";
+    public const string AdPortKey = "ad.port";
+    public const string AdUseSslKey = "ad.use_ssl";
+    public const string AdValidateCertificateKey = "ad.validate_certificate";
+    public const string AdCaCertificatesDirKey = "ad.ca_certificates_dir";
+    public const string AdBaseDnKey = "ad.base_dn";
+    public const string AdBindUserKey = "ad.bind_user";
+    public const string AdBindPasswordKey = "ad.bind_password";
+    public const string AdUserFilterKey = "ad.user_filter";
+    public const string AdTimeoutSecondsKey = "ad.timeout_seconds";
+    public const string AdGroupRoleMapKey = "ad.group_role_map";
+
     public const int AgentPollIntervalSecondsDefault = 300;
     public const string AgentPublicAddressDefault = "";
     public const int AgentEnrollTokenTtlMinutesDefault = 60;
@@ -48,6 +62,7 @@ public static class SettingRegistry
     public const int PanelSessionIdleMinutesDefault = 30;
     public const int PanelLoginMaxFailedDefault = 5;
     public const int PanelLoginLockoutMinutesDefault = 5;
+    public const int PanelLoginRatePerMinuteDefault = 10;
     public const bool PanelForceDefaultPasswordChangeDefault = false;
     public const int AuditRetentionDaysDefault = 365;
 
@@ -62,6 +77,19 @@ public static class SettingRegistry
     public const string ApplyManagementPortsWindowsDefault = "22,3389,5985,5986";
     public const int ApplyConfirmWindowSecondsDefault = 60;
     public const bool PolicyHostRulesEnabledDefault = true;
+
+    public const bool AdEnabledDefault = false;
+    public const string AdServerDefault = "";
+    public const int AdPortDefault = 636;
+    public const bool AdUseSslDefault = true;
+    public const bool AdValidateCertificateDefault = true;
+    public const string AdCaCertificatesDirDefault = "/etc/pki/tls/certs";
+    public const string AdBaseDnDefault = "";
+    public const string AdBindUserDefault = "";
+    public const string AdBindPasswordDefault = "";
+    public const string AdUserFilterDefault = "(&(objectClass=user)(sAMAccountName={0}))";
+    public const int AdTimeoutSecondsDefault = 10;
+    public const string AdGroupRoleMapDefault = "[]";
 
     public static readonly SettingDefinition AgentPollIntervalSeconds = new()
     {
@@ -260,7 +288,7 @@ public static class SettingRegistry
         GroupOrder = 10,
         Order = 20,
         DisplayNameRu = "Неудачных попыток входа до блокировки",
-        DescriptionRu = "После указанного числа неверных паролей учётная запись блокируется на время из соседней настройки.",
+        DescriptionRu = "После указанного числа неверных паролей блокируется пара «логин + IP» и отдельно IP. Глобально по логину — только замедление ответа, без запрета входа с другого адреса.",
         ValueType = SettingValueType.Integer,
         UnitRu = null,
         Min = 3,
@@ -276,12 +304,28 @@ public static class SettingRegistry
         GroupOrder = 10,
         Order = 30,
         DisplayNameRu = "Блокировка после неудачных попыток",
-        DescriptionRu = "На сколько минут блокируется вход после исчерпания попыток.",
+        DescriptionRu = "На сколько минут блокируется пара «логин + IP» и IP после исчерпания попыток. Вход того же логина с другого адреса не блокируется.",
         ValueType = SettingValueType.Integer,
         UnitRu = "мин",
         Min = 1,
         Max = 120,
         DefaultValue = PanelLoginLockoutMinutesDefault.ToString(),
+    };
+
+    public static readonly SettingDefinition PanelLoginRatePerMinute = new()
+    {
+        Key = PanelLoginRatePerMinuteKey,
+        GroupKey = "panel",
+        GroupNameRu = "Панель",
+        GroupOrder = 10,
+        Order = 35,
+        DisplayNameRu = "Попыток входа в минуту с одного адреса",
+        DescriptionRu = "Ограничение частоты POST /login с одного IP (ASP.NET RateLimiter). Сверх лимита — отказ.",
+        ValueType = SettingValueType.Integer,
+        UnitRu = "шт",
+        Min = 1,
+        Max = 120,
+        DefaultValue = PanelLoginRatePerMinuteDefault.ToString(),
     };
 
     public static readonly SettingDefinition PanelForceDefaultPasswordChange = new()
@@ -458,6 +502,168 @@ public static class SettingRegistry
         DefaultValue = "true",
     };
 
+    public static readonly SettingDefinition AdEnabled = new()
+    {
+        Key = AdEnabledKey,
+        GroupKey = "ad",
+        GroupNameRu = "Вход через AD",
+        GroupOrder = 15,
+        Order = 10,
+        DisplayNameRu = "Включить вход через Active Directory",
+        DescriptionRu = "Разрешить вход доменных учёток по LDAP(S). Локальные учётки продолжают работать.",
+        ValueType = SettingValueType.Boolean,
+        DefaultValue = "false",
+    };
+
+    public static readonly SettingDefinition AdServer = new()
+    {
+        Key = AdServerKey,
+        GroupKey = "ad",
+        GroupNameRu = "Вход через AD",
+        GroupOrder = 15,
+        Order = 20,
+        DisplayNameRu = "Хост контроллера домена",
+        DescriptionRu = "Имя или IP контроллера домена (без схемы). Пример: dc.example.local.",
+        ValueType = SettingValueType.String,
+        DefaultValue = AdServerDefault,
+    };
+
+    public static readonly SettingDefinition AdPort = new()
+    {
+        Key = AdPortKey,
+        GroupKey = "ad",
+        GroupNameRu = "Вход через AD",
+        GroupOrder = 15,
+        Order = 30,
+        DisplayNameRu = "Порт LDAP",
+        DescriptionRu = "Обычно 636 для LDAPS или 389 без шифрования.",
+        ValueType = SettingValueType.Integer,
+        Min = 1,
+        Max = 65535,
+        DefaultValue = AdPortDefault.ToString(),
+    };
+
+    public static readonly SettingDefinition AdUseSsl = new()
+    {
+        Key = AdUseSslKey,
+        GroupKey = "ad",
+        GroupNameRu = "Вход через AD",
+        GroupOrder = 15,
+        Order = 40,
+        DisplayNameRu = "Использовать SSL (LDAPS)",
+        DescriptionRu = "Шифровать соединение с каталогом. Без SSL пароль уходит открытым текстом.",
+        ValueType = SettingValueType.Boolean,
+        DefaultValue = "true",
+    };
+
+    public static readonly SettingDefinition AdValidateCertificate = new()
+    {
+        Key = AdValidateCertificateKey,
+        GroupKey = "ad",
+        GroupNameRu = "Вход через AD",
+        GroupOrder = 15,
+        Order = 50,
+        DisplayNameRu = "Проверять сертификат сервера",
+        DescriptionRu = "Проверять цепочку и имя хоста сертификата LDAPS. На Windows можно отключить для отладки. На Linux проверка всегда включена — добавьте CA в каталог доверенных.",
+        ValueType = SettingValueType.Boolean,
+        DefaultValue = "true",
+    };
+
+    public static readonly SettingDefinition AdCaCertificatesDir = new()
+    {
+        Key = AdCaCertificatesDirKey,
+        GroupKey = "ad",
+        GroupNameRu = "Вход через AD",
+        GroupOrder = 15,
+        Order = 55,
+        DisplayNameRu = "Каталог доверенных CA (Linux)",
+        DescriptionRu = "Каталог PEM-сертификатов CA для libldap (TrustedCertificatesDirectory). На AlmaLinux обычно /etc/pki/tls/certs. На Windows не используется.",
+        ValueType = SettingValueType.String,
+        DefaultValue = AdCaCertificatesDirDefault,
+    };
+
+    public static readonly SettingDefinition AdBaseDn = new()
+    {
+        Key = AdBaseDnKey,
+        GroupKey = "ad",
+        GroupNameRu = "Вход через AD",
+        GroupOrder = 15,
+        Order = 60,
+        DisplayNameRu = "Base DN",
+        DescriptionRu = "Корень поиска в каталоге, например DC=example,DC=local.",
+        ValueType = SettingValueType.String,
+        DefaultValue = AdBaseDnDefault,
+    };
+
+    public static readonly SettingDefinition AdBindUser = new()
+    {
+        Key = AdBindUserKey,
+        GroupKey = "ad",
+        GroupNameRu = "Вход через AD",
+        GroupOrder = 15,
+        Order = 70,
+        DisplayNameRu = "Сервисная учётка (DN или UPN)",
+        DescriptionRu = "Учётка для поиска пользователей и групп. Не используйте личный пароль администратора панели.",
+        ValueType = SettingValueType.String,
+        DefaultValue = AdBindUserDefault,
+    };
+
+    public static readonly SettingDefinition AdBindPassword = new()
+    {
+        Key = AdBindPasswordKey,
+        GroupKey = "ad",
+        GroupNameRu = "Вход через AD",
+        GroupOrder = 15,
+        Order = 80,
+        DisplayNameRu = "Пароль сервисной учётки",
+        DescriptionRu = "Хранится зашифрованным. В журнале и на экране значение не показывается.",
+        ValueType = SettingValueType.Secret,
+        DefaultValue = AdBindPasswordDefault,
+    };
+
+    public static readonly SettingDefinition AdUserFilter = new()
+    {
+        Key = AdUserFilterKey,
+        GroupKey = "ad",
+        GroupNameRu = "Вход через AD",
+        GroupOrder = 15,
+        Order = 90,
+        DisplayNameRu = "LDAP-фильтр пользователя",
+        DescriptionRu = "Ровно одна подстановка логина {0}, без других фигурных скобок, со сбалансированными круглыми. Ввод экранируется по RFC 4515. Отключённые учётки исключаются всегда.",
+        ValueType = SettingValueType.String,
+        DefaultValue = AdUserFilterDefault,
+    };
+
+    public static readonly SettingDefinition AdTimeoutSeconds = new()
+    {
+        Key = AdTimeoutSecondsKey,
+        GroupKey = "ad",
+        GroupNameRu = "Вход через AD",
+        GroupOrder = 15,
+        Order = 100,
+        DisplayNameRu = "Таймаут LDAP",
+        DescriptionRu = "Сколько ждать ответ контроллера домена при входе и проверке.",
+        ValueType = SettingValueType.Integer,
+        UnitRu = "с",
+        Min = 1,
+        Max = 120,
+        DefaultValue = AdTimeoutSecondsDefault.ToString(),
+    };
+
+    public static readonly SettingDefinition AdGroupRoleMap = new()
+    {
+        Key = AdGroupRoleMapKey,
+        GroupKey = "ad",
+        GroupNameRu = "Вход через AD",
+        GroupOrder = 15,
+        Order = 110,
+        DisplayNameRu = "Сопоставление групп AD и ролей",
+        DescriptionRu = "DN или имя группы и роль панели. При нескольких группах выбирается самая сильная роль.",
+        ValueType = SettingValueType.String,
+        DefaultValue = AdGroupRoleMapDefault,
+        CustomUi = true,
+    };
+
     private static readonly IReadOnlyDictionary<string, SettingDefinition> ByKey =
         new Dictionary<string, SettingDefinition>(StringComparer.Ordinal)
         {
@@ -475,6 +681,7 @@ public static class SettingRegistry
             [PanelSessionIdleMinutes.Key] = PanelSessionIdleMinutes,
             [PanelLoginMaxFailed.Key] = PanelLoginMaxFailed,
             [PanelLoginLockoutMinutes.Key] = PanelLoginLockoutMinutes,
+            [PanelLoginRatePerMinute.Key] = PanelLoginRatePerMinute,
             [PanelForceDefaultPasswordChange.Key] = PanelForceDefaultPasswordChange,
             [AuditRetentionDays.Key] = AuditRetentionDays,
             [NetStatsEnabled.Key] = NetStatsEnabled,
@@ -487,6 +694,18 @@ public static class SettingRegistry
             [ApplyManagementPortsWindows.Key] = ApplyManagementPortsWindows,
             [ApplyConfirmWindowSeconds.Key] = ApplyConfirmWindowSeconds,
             [PolicyHostRulesEnabled.Key] = PolicyHostRulesEnabled,
+            [AdEnabled.Key] = AdEnabled,
+            [AdServer.Key] = AdServer,
+            [AdPort.Key] = AdPort,
+            [AdUseSsl.Key] = AdUseSsl,
+            [AdValidateCertificate.Key] = AdValidateCertificate,
+            [AdCaCertificatesDir.Key] = AdCaCertificatesDir,
+            [AdBaseDn.Key] = AdBaseDn,
+            [AdBindUser.Key] = AdBindUser,
+            [AdBindPassword.Key] = AdBindPassword,
+            [AdUserFilter.Key] = AdUserFilter,
+            [AdTimeoutSeconds.Key] = AdTimeoutSeconds,
+            [AdGroupRoleMap.Key] = AdGroupRoleMap,
         };
 
     public static IReadOnlyList<SettingDefinition> All { get; } =

@@ -14,6 +14,8 @@ public interface IAuditService
     Task<AuditQueryResult> QueryAsync(AuditQuery query, CancellationToken cancellationToken = default);
 
     Task<int> PurgeExpiredAsync(CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<string>> ListActorsAsync(CancellationToken cancellationToken = default);
 }
 
 public sealed class AuditQuery
@@ -25,6 +27,9 @@ public sealed class AuditQuery
     /// <summary>Точное совпадение Target (например GUID хоста).</summary>
     public string? Target { get; init; }
 
+    /// <summary>Поиск по имени объекта (хост/политика/группа/пользователь) — подстрока в Target/After.</summary>
+    public string? ObjectSearch { get; init; }
+
     public DateTimeOffset? FromUtc { get; init; }
 
     public DateTimeOffset? ToUtc { get; init; }
@@ -32,6 +37,9 @@ public sealed class AuditQuery
     public int Page { get; init; } = 1;
 
     public int PageSize { get; init; } = 50;
+
+    /// <summary>Без постраничности — для CSV (верхняя граница).</summary>
+    public int? MaxRows { get; init; }
 }
 
 public sealed class AuditQueryResult

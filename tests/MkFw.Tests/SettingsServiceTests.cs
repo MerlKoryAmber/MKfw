@@ -1,7 +1,9 @@
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using MkFw.Server.Audit;
+using MkFw.Server.Auth.Ad;
 using MkFw.Server.Data;
 using MkFw.Server.Data.Entities;
 using MkFw.Server.Settings;
@@ -32,12 +34,15 @@ public sealed class SettingsServiceTests : IAsyncLifetime
             DisplayName = "Администратор",
             PasswordHash = "x",
             Role = UserRole.Admin,
+            AuthSource = UserAuthSource.Local,
             IsBuiltIn = true,
             CreatedAtUtc = DateTimeOffset.UtcNow,
         });
         db.SaveChanges();
 
         var services = new ServiceCollection();
+        services.AddDataProtection().SetApplicationName("MkFw.Tests");
+        services.AddSingleton<ISettingSecretProtector, SettingSecretProtector>();
         services.AddSingleton(_options);
         services.AddScoped<MkFwDbContext>(_ => new MkFwDbContext(_options));
         services.AddScoped<IAuditService, AuditService>();

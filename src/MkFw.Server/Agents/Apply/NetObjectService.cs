@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using MkFw.Server.Audit;
+using MkFw.Server.Auth;
 using MkFw.Server.Data;
 using MkFw.Server.Data.Entities;
 using MkFw.Server.Users;
@@ -64,7 +65,7 @@ public sealed class NetObjectService(MkFwDbContext db, IAuditService audit)
         UserRole actorRole,
         CancellationToken ct = default)
     {
-        await ActorGuard.RequireActiveAdminAsync(db, actorLogin, actorRole, ct).ConfigureAwait(false);
+        await ActorGuard.RequirePermissionAsync(db, actorLogin, actorRole, PanelPermissions.ObjectsEdit, ct).ConfigureAwait(false);
         ValidateName(name);
         NetObjectValue.ValidateOrThrow(kind, value);
         if (await db.NetObjects.AnyAsync(o => o.Name == name.Trim(), ct).ConfigureAwait(false))
@@ -98,7 +99,7 @@ public sealed class NetObjectService(MkFwDbContext db, IAuditService audit)
         UserRole actorRole,
         CancellationToken ct = default)
     {
-        await ActorGuard.RequireActiveAdminAsync(db, actorLogin, actorRole, ct).ConfigureAwait(false);
+        await ActorGuard.RequirePermissionAsync(db, actorLogin, actorRole, PanelPermissions.ObjectsEdit, ct).ConfigureAwait(false);
         ValidateName(name);
         var o = await db.NetObjects.FirstOrDefaultAsync(x => x.Id == id, ct).ConfigureAwait(false)
             ?? throw new InvalidOperationException("Объект не найден.");
@@ -121,7 +122,7 @@ public sealed class NetObjectService(MkFwDbContext db, IAuditService audit)
 
     public async Task DeleteAsync(Guid id, string actorLogin, UserRole actorRole, CancellationToken ct = default)
     {
-        await ActorGuard.RequireActiveAdminAsync(db, actorLogin, actorRole, ct).ConfigureAwait(false);
+        await ActorGuard.RequirePermissionAsync(db, actorLogin, actorRole, PanelPermissions.ObjectsEdit, ct).ConfigureAwait(false);
         var usages = await UsageAsync(id, ct).ConfigureAwait(false);
         if (usages.Count > 0)
         {

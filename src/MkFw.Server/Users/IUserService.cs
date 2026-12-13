@@ -31,6 +31,9 @@ public interface IUserService
     Task<bool> IsPasswordDefaultAdminAsync(User user);
 
     Task<bool> MustForcePasswordChangeAsync(User user, CancellationToken cancellationToken = default);
+
+    /// <summary>Перепроверка роли AD-учётки. false — сессию нужно сбросить.</summary>
+    Task<bool> RefreshAdSessionAsync(User user, CancellationToken cancellationToken = default);
 }
 
 public sealed class LoginAttemptResult

@@ -1,8 +1,10 @@
 using System.Reflection;
+using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.Server.Kestrel.Https;
 using Microsoft.EntityFrameworkCore;
 using MkFw.Contracts;
@@ -10,6 +12,7 @@ using MkFw.Server.Agents;
 using MkFw.Server.Agents.Monitoring;
 using MkFw.Server.Audit;
 using MkFw.Server.Auth;
+using MkFw.Server.Auth.Ad;
 using MkFw.Server.Components;
 using MkFw.Server.Configuration;
 using MkFw.Server.Data;
@@ -18,6 +21,7 @@ using MkFw.Server.Hosting;
 using MkFw.Server.Pki;
 using MkFw.Server.Settings;
 using MkFw.Server.Users;
+using Microsoft.AspNetCore.DataProtection;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -32,6 +36,12 @@ if (string.IsNullOrWhiteSpace(mkfwOptions.DataDir))
 }
 
 Directory.CreateDirectory(mkfwOptions.DataDir);
+
+var keysDir = Path.Combine(mkfwOptions.DataDir, "dp-keys");
+DataProtectionKeyPermissions.Ensure(keysDir);
+builder.Services.AddDataProtection()
+    .PersistKeysToFileSystem(new DirectoryInfo(keysDir))
+    .SetApplicationName("MkFw");
 
 var pki = PkiBootstrap.Ensure(mkfwOptions.DataDir);
 builder.Services.AddSingleton(pki);
@@ -51,6 +61,12 @@ builder.Services.AddDbContext<MkFwDbContext>(options =>
 
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddSingleton<IPasswordHasher<User>, PasswordHasher<User>>();
+builder.Services.AddSingleton<ISettingSecretProtector, SettingSecretProtector>();
+builder.Services.AddSingleton<ILdapClient, ProtocolsLdapClient>();
+builder.Services.AddSingleton<ILoginLockoutService, LoginLockoutService>();
+builder.Services.AddSingleton<LoginRateLimitCache>();
+builder.Services.AddSingleton<AdSessionRefreshGate>();
+builder.Services.AddScoped<IAdAuthService, AdAuthService>();
 builder.Services.AddScoped<IAuditService, AuditService>();
 builder.Services.AddScoped<ISettingsService, SettingsService>();
 builder.Services.AddScoped<IUserService, UserService>();
@@ -62,6 +78,46 @@ builder.Services.AddSingleton<AgentConcurrencyGate>();
 builder.Services.AddSingleton<AgentAnonymousGate>();
 builder.Services.AddScoped<CloneDetector>();
 builder.Services.AddSingleton<EnrollRateLimiter>();
+
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.OnRejected = async (context, token) =>
+    {
+        context.HttpContext.Response.Headers.RetryAfter = "60";
+        await context.HttpContext.Response.WriteAsync(
+                "Слишком много попыток входа с этого адреса. Подождите минуту.", token)
+            .ConfigureAwait(false);
+    };
+    options.AddPolicy("panel-login", httpContext =>
+    {
+        // Лимит только на POST /login с паролем. GET и Dev (вход без пароля) — вне лимита.
+        if (!HttpMethods.IsPost(httpContext.Request.Method))
+        {
+            return RateLimitPartition.GetNoLimiter("login-get");
+        }
+
+        // Razor Pages: ?handler=Dev
+        if (httpContext.Request.Query.TryGetValue("handler", out var handler)
+            && string.Equals(handler.ToString(), "Dev", StringComparison.OrdinalIgnoreCase))
+        {
+            return RateLimitPartition.GetNoLimiter("login-dev");
+        }
+
+        var ip = httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+        var cache = httpContext.RequestServices.GetService<LoginRateLimitCache>();
+        var limit = cache?.GetLimit() ?? SettingRegistry.PanelLoginRatePerMinuteDefault;
+        return RateLimitPartition.GetFixedWindowLimiter(
+            ip,
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = limit,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0,
+                AutoReplenishment = true,
+            });
+    });
+});
 builder.Services.AddSingleton<AgentCertificateIssuer>();
 builder.Services.AddScoped<EnrollService>();
 builder.Services.AddScoped<PollService>();
@@ -163,6 +219,7 @@ app.UseMiddleware<AgentConcurrencyMiddleware>();
 app.UseStatusCodePagesWithReExecute("/not-found", createScopeForStatusCodePages: true);
 app.UseAuthentication();
 app.UseAuthorization();
+app.UseRateLimiter();
 app.UseMiddleware<ForcePasswordChangeMiddleware>();
 app.UseAntiforgery();
 // Статика (css/js) — без входа: иначе FallbackPolicy отправляет её на /login и страница входа остаётся без стилей.

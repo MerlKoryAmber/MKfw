@@ -6,6 +6,7 @@ public static class AuditActions
     public const string LoginDevPasswordless = "login.dev_passwordless";
     public const string LoginFailure = "login.failure";
     public const string LoginLockout = "login.lockout";
+    public const string AdTestLogin = "ad.test_login";
     public const string Logout = "logout";
     public const string PasswordChange = "password.change";
     public const string PasswordReset = "password.reset";
@@ -57,6 +58,7 @@ public static class AuditActions
             [LoginDevPasswordless] = "Вход без пароля (режим разработки)",
             [LoginFailure] = "Вход неуспешен",
             [LoginLockout] = "Блокировка входа",
+            [AdTestLogin] = "Проверка входа AD",
             [Logout] = "Выход",
             [PasswordChange] = "Смена пароля",
             [PasswordReset] = "Сброс пароля",

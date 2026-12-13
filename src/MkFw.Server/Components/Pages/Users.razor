@@ -19,7 +19,7 @@
 }
 
 <div class="panel-card">
-    <h2>Создать пользователя</h2>
+    <h2>Создать локального пользователя</h2>
     <div class="field">
         <label for="new-login">Логин</label>
         <input id="new-login" class="input" @bind="_newLogin" autocomplete="off" />
@@ -32,9 +32,11 @@
         <label for="new-role">Роль</label>
         <select id="new-role" class="input" @bind="_newRole">
             <option value="@UserRole.Admin">Администратор</option>
-            <option value="@UserRole.ReadOnly">Только чтение</option>
+            <option value="@UserRole.Operator">Оператор</option>
+            <option value="@UserRole.ReadOnly">Наблюдатель</option>
+            <option value="@UserRole.Auditor">Аудитор</option>
         </select>
-        <p class="field-hint">Администратор может менять всё; «Только чтение» — просмотр без изменений.</p>
+        <p class="field-hint">@PanelPermissions.RoleHintRu(_newRole)</p>
     </div>
     <div class="field">
         <label for="new-pass">Начальный пароль</label>
@@ -53,6 +55,7 @@
                 <tr>
                     <th>Логин</th>
                     <th>Имя</th>
+                    <th>Источник</th>
                     <th>Роль</th>
                     <th>Статус</th>
                     <th></th>
@@ -61,14 +64,26 @@
             <tbody>
             @foreach (var u in _users)
             {
+                var isAd = u.AuthSource == UserAuthSource.ActiveDirectory;
                 <tr>
                     <td>@u.Login @(u.IsBuiltIn ? "(встроенный)" : "")</td>
                     <td>@u.DisplayName</td>
+                    <td>@(isAd ? "AD" : "Локальная")</td>
                     <td>
-                        <select class="input input-sm" value="@u.Role" @onchange="e => OnRoleChangeAsync(u, e)" disabled="@IsSelf(u)">
-                            <option value="@UserRole.Admin">Администратор</option>
-                            <option value="@UserRole.ReadOnly">Только чтение</option>
-                        </select>
+                        @if (isAd)
+                        {
+                            <span>@PanelPermissions.RoleDisplayRu(u.Role)</span>
+                            <p class="field-hint">Роль из групп AD@(string.IsNullOrEmpty(u.AdMappedGroup) ? "" : $": {u.AdMappedGroup}"). Вручную не меняется.</p>
+                        }
+                        else
+                        {
+                            <select class="input input-sm" value="@u.Role" @onchange="e => OnRoleChangeAsync(u, e)" disabled="@IsSelf(u)">
+                                <option value="@UserRole.Admin">Администратор</option>
+                                <option value="@UserRole.Operator">Оператор</option>
+                                <option value="@UserRole.ReadOnly">Наблюдатель</option>
+                                <option value="@UserRole.Auditor">Аудитор</option>
+                            </select>
+                        }
                     </td>
                     <td>@(u.IsDisabled ? "Отключён" : "Активен")</td>
                     <td class="table-actions">
@@ -78,7 +93,10 @@
                                 @(u.IsDisabled ? "Включить" : "Отключить")
                             </button>
                         }
-                        <button type="button" class="btn btn-secondary btn-sm" @onclick="() => OpenReset(u)">Сбросить пароль</button>
+                        @if (!isAd)
+                        {
+                            <button type="button" class="btn btn-secondary btn-sm" @onclick="() => OpenReset(u)">Сбросить пароль</button>
+                        }
                         @if (!u.IsBuiltIn && !IsSelf(u))
                         {
                             <button type="button" class="btn btn-danger btn-sm" @onclick="() => ConfirmDelete(u)">Удалить</button>

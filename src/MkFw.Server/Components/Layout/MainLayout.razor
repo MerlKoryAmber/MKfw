@@ -28,8 +28,8 @@
             <NavLink class="nav-item" href="/audit">Журнал</NavLink>
             <AuthorizeView Roles="@nameof(UserRole.Admin)">
                 <NavLink class="nav-item" href="/users">Пользователи</NavLink>
+                <NavLink class="nav-item" href="/settings">Настройки</NavLink>
             </AuthorizeView>
-            <NavLink class="nav-item" href="/settings">Настройки</NavLink>
         </nav>
     </aside>
 
@@ -41,7 +41,10 @@
                     <div class="topbar-user">
                         <span class="topbar-user-name" title="@DisplayName(context.User)">@context.User.Identity?.Name</span>
                         <span class="topbar-user-role">@RoleLabel(context.User)</span>
-                        <a class="topbar-link" href="/change-password">Сменить пароль</a>
+                        @if (PanelClaims.GetAuthSource(context.User) == UserAuthSource.Local)
+                        {
+                            <a class="topbar-link" href="/change-password">Сменить пароль</a>
+                        }
                         <form method="post" action="/account/logout" class="inline-form">
                             <AntiforgeryToken />
                             <button type="submit" class="btn btn-secondary btn-sm">Выйти</button>
@@ -95,10 +98,8 @@
         ?? "—";
 
     private static string RoleLabel(System.Security.Claims.ClaimsPrincipal user) =>
-        PanelClaims.GetRole(user) switch
-        {
-            UserRole.Admin => "Администратор",
-            UserRole.ReadOnly => "Только чтение",
-            _ => "—",
-        };
+        PanelClaims.GetRole(user) is { } role
+            ? PanelPermissions.RoleDisplayRu(role)
+            : "—";
+
 }

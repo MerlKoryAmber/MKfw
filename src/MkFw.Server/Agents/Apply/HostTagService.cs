@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using MkFw.Server.Audit;
+using MkFw.Server.Auth;
 using MkFw.Server.Data;
 using MkFw.Server.Data.Entities;
 using MkFw.Server.Users;
@@ -38,7 +39,7 @@ public sealed class HostTagService(MkFwDbContext db, IAuditService audit)
         UserRole actorRole,
         CancellationToken ct = default)
     {
-        await ActorGuard.RequireActiveAdminAsync(db, actorLogin, actorRole, ct).ConfigureAwait(false);
+        await ActorGuard.RequirePermissionAsync(db, actorLogin, actorRole, PanelPermissions.HostsEdit, ct).ConfigureAwait(false);
         if (!await db.Hosts.AnyAsync(h => h.Id == hostId && !h.IsRevoked, ct).ConfigureAwait(false))
         {
             throw new InvalidOperationException("Хост не найден.");
@@ -68,7 +69,7 @@ public sealed class HostTagService(MkFwDbContext db, IAuditService audit)
         UserRole actorRole,
         CancellationToken ct = default)
     {
-        await ActorGuard.RequireActiveAdminAsync(db, actorLogin, actorRole, ct).ConfigureAwait(false);
+        await ActorGuard.RequirePermissionAsync(db, actorLogin, actorRole, PanelPermissions.HostsEdit, ct).ConfigureAwait(false);
         if (!HostTag.TryCreate(Guid.Empty, raw, out var proto, out var err) || proto is null)
         {
             throw new ArgumentOutOfRangeException(null, err);
@@ -107,7 +108,7 @@ public sealed class HostTagService(MkFwDbContext db, IAuditService audit)
         UserRole actorRole,
         CancellationToken ct = default)
     {
-        await ActorGuard.RequireActiveAdminAsync(db, actorLogin, actorRole, ct).ConfigureAwait(false);
+        await ActorGuard.RequirePermissionAsync(db, actorLogin, actorRole, PanelPermissions.HostsEdit, ct).ConfigureAwait(false);
         var norm = HostTag.Normalize(raw);
         var tag = await db.HostTags.FirstOrDefaultAsync(t => t.HostId == hostId && t.TagNormalized == norm, ct)
             .ConfigureAwait(false);

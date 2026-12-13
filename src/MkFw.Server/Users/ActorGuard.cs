@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using MkFw.Server.Auth;
 using MkFw.Server.Data;
 using MkFw.Server.Data.Entities;
 
@@ -6,17 +7,23 @@ namespace MkFw.Server.Users;
 
 /// <summary>
 /// Проверка прав на изменение по БД, а не только по роли из cookie:
-/// пониженный или отключённый администратор теряет право изменять сразу, не дожидаясь перепроверки сессии.
+/// пониженный или отключённый пользователь теряет право изменять сразу, не дожидаясь перепроверки сессии.
 /// </summary>
 public static class ActorGuard
 {
-    public static async Task RequireActiveAdminAsync(
+    public static async Task RequirePermissionAsync(
         MkFwDbContext db,
         string actorLogin,
         UserRole claimedRole,
+        string permission,
         CancellationToken cancellationToken)
     {
-        if (claimedRole != UserRole.Admin || string.IsNullOrWhiteSpace(actorLogin))
+        if (string.IsNullOrWhiteSpace(actorLogin) || string.IsNullOrWhiteSpace(permission))
+        {
+            throw new PanelAccessException("Недостаточно прав для изменения.");
+        }
+
+        if (!PanelPermissions.Has(claimedRole, permission))
         {
             throw new PanelAccessException("Недостаточно прав для изменения.");
         }
@@ -28,7 +35,7 @@ public static class ActorGuard
             .FirstOrDefaultAsync(cancellationToken)
             .ConfigureAwait(false);
 
-        if (actor is null || actor.IsDisabled || actor.Role != UserRole.Admin)
+        if (actor is null || actor.IsDisabled || !PanelPermissions.Has(actor.Role, permission))
         {
             throw new PanelAccessException("Недостаточно прав для изменения.");
         }

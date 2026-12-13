@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using MkFw.Server.Audit;
+using MkFw.Server.Auth;
 using MkFw.Server.Data;
 using MkFw.Server.Data.Entities;
 using MkFw.Server.Settings;
@@ -21,7 +22,7 @@ public sealed class EnrollTokenService(
         int? validDays,
         CancellationToken cancellationToken = default)
     {
-        await ActorGuard.RequireActiveAdminAsync(db, actorLogin, actorRole, cancellationToken)
+        await ActorGuard.RequirePermissionAsync(db, actorLogin, actorRole, PanelPermissions.TokensManage, cancellationToken)
             .ConfigureAwait(false);
 
         if (string.IsNullOrWhiteSpace(name))
@@ -91,7 +92,7 @@ public sealed class EnrollTokenService(
         UserRole actorRole,
         CancellationToken cancellationToken = default)
     {
-        await ActorGuard.RequireActiveAdminAsync(db, actorLogin, actorRole, cancellationToken)
+        await ActorGuard.RequirePermissionAsync(db, actorLogin, actorRole, PanelPermissions.TokensManage, cancellationToken)
             .ConfigureAwait(false);
 
         var token = await db.EnrollTokens.FirstOrDefaultAsync(t => t.Id == tokenId, cancellationToken)

@@ -242,6 +242,7 @@
     private Dictionary<Guid, NetObject> _objects = [];
     private HashSet<Guid> _assignIds = [];
     private bool _isAdmin;
+    private UserRole _actorRole = UserRole.ReadOnly;
     private string _actor = "";
     private string? _error;
     private string? _ok;
@@ -260,7 +261,8 @@
     {
         var state = await AuthState.GetAuthenticationStateAsync();
         _actor = state.User.Identity?.Name ?? "";
-        _isAdmin = PanelClaims.GetRole(state.User) == UserRole.Admin;
+        _actorRole = PanelClaims.GetRole(state.User) ?? UserRole.ReadOnly;
+        _isAdmin = PanelPermissions.Has(_actorRole, PanelPermissions.PoliciesEdit);
         await ReloadListAsync();
     }
 

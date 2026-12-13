@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using MkFw.Server.Audit;
+using MkFw.Server.Auth;
 using MkFw.Server.Data;
 using MkFw.Server.Data.Entities;
 using MkFw.Server.Users;
@@ -84,7 +85,7 @@ public sealed class HostGroupService(
         UserRole actorRole,
         CancellationToken ct = default)
     {
-        await ActorGuard.RequireActiveAdminAsync(db, actorLogin, actorRole, ct).ConfigureAwait(false);
+        await ActorGuard.RequirePermissionAsync(db, actorLogin, actorRole, PanelPermissions.GroupsEdit, ct).ConfigureAwait(false);
         ValidateName(draft.Name);
         if (await db.HostGroups.AnyAsync(g => g.Name == draft.Name.Trim(), ct).ConfigureAwait(false))
         {
@@ -121,7 +122,7 @@ public sealed class HostGroupService(
         UserRole actorRole,
         CancellationToken ct = default)
     {
-        await ActorGuard.RequireActiveAdminAsync(db, actorLogin, actorRole, ct).ConfigureAwait(false);
+        await ActorGuard.RequirePermissionAsync(db, actorLogin, actorRole, PanelPermissions.GroupsEdit, ct).ConfigureAwait(false);
         ValidateName(draft.Name);
         var g = await db.HostGroups
             .Include(x => x.Members)
@@ -158,7 +159,7 @@ public sealed class HostGroupService(
 
     public async Task DeleteAsync(Guid id, string actorLogin, UserRole actorRole, CancellationToken ct = default)
     {
-        await ActorGuard.RequireActiveAdminAsync(db, actorLogin, actorRole, ct).ConfigureAwait(false);
+        await ActorGuard.RequirePermissionAsync(db, actorLogin, actorRole, PanelPermissions.GroupsEdit, ct).ConfigureAwait(false);
         var g = await db.HostGroups.FirstOrDefaultAsync(x => x.Id == id, ct).ConfigureAwait(false)
             ?? throw new InvalidOperationException("Группа не найдена.");
         var name = g.Name;
@@ -175,7 +176,7 @@ public sealed class HostGroupService(
         UserRole actorRole,
         CancellationToken ct = default)
     {
-        await ActorGuard.RequireActiveAdminAsync(db, actorLogin, actorRole, ct).ConfigureAwait(false);
+        await ActorGuard.RequirePermissionAsync(db, actorLogin, actorRole, PanelPermissions.GroupsEdit, ct).ConfigureAwait(false);
         var groups = await db.HostGroups.OrderBy(g => g.Order).ThenBy(g => g.Name).ToListAsync(ct)
             .ConfigureAwait(false);
         var idx = groups.FindIndex(g => g.Id == id);

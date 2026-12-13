@@ -96,6 +96,11 @@ ln -sfn "${RELEASE_DIR}" /opt/mkfw/current
 
 install -d -o mkfw -g mkfw -m 700 /var/lib/mkfw
 install -d -o mkfw -g mkfw -m 700 /var/lib/mkfw/pki
+install -d -o mkfw -g mkfw -m 700 /var/lib/mkfw/dp-keys
+# ключи Data Protection — только владелец сервиса
+chmod 700 /var/lib/mkfw/dp-keys
+find /var/lib/mkfw/dp-keys -type f -exec chmod 600 {} \; 2>/dev/null || true
+chown -R mkfw:mkfw /var/lib/mkfw/dp-keys
 
 # Свой сертификат панели: копируем в pki; при обновлении без ключей — остаётся прежний.
 if [[ -n "${PANEL_CERT}" || -n "${PANEL_KEY}" ]]; then

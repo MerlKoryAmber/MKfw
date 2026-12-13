@@ -58,6 +58,9 @@ public sealed class MkFwDbContext(DbContextOptions<MkFwDbContext> options) : DbC
         user.Property(x => x.DisplayName).HasMaxLength(128).IsRequired();
         user.Property(x => x.PasswordHash).IsRequired();
         user.Property(x => x.Role).HasConversion<string>().HasMaxLength(32);
+        user.Property(x => x.AuthSource).HasConversion<string>().HasMaxLength(32);
+        user.Property(x => x.AdUserDn).HasMaxLength(512);
+        user.Property(x => x.AdMappedGroup).HasMaxLength(512);
 
         var audit = modelBuilder.Entity<AuditEntry>();
         audit.ToTable("audit_entries");

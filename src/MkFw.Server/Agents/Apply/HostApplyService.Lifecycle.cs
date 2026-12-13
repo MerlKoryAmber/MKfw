@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using MkFw.Contracts.Agent;
 using MkFw.Contracts.Apply;
 using MkFw.Server.Audit;
+using MkFw.Server.Auth;
 using MkFw.Server.Data;
 using MkFw.Server.Data.Entities;
 using MkFw.Server.Settings;
@@ -19,7 +20,7 @@ public sealed partial class HostApplyService
         CancellationToken ct = default,
         Func<long, string>? auditAfterFactory = null)
     {
-        await ActorGuard.RequireActiveAdminAsync(db, actorLogin, actorRole, ct).ConfigureAwait(false);
+        await ActorGuard.RequirePermissionAsync(db, actorLogin, actorRole, PanelPermissions.ApplyRequest, ct).ConfigureAwait(false);
         var host = await RequireHostAsync(hostId, ct).ConfigureAwait(false);
         var cfg = await effective.ResolveAsync(host, ct).ConfigureAwait(false);
         if (cfg.Mode != HostMode.Enforce)

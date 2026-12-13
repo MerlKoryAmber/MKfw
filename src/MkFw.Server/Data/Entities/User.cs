@@ -8,9 +8,18 @@ public sealed class User
 
     public required string DisplayName { get; set; }
 
+    /// <summary>Для AD — неиспользуемый маркер (пароль не хранится).</summary>
     public required string PasswordHash { get; set; }
 
     public UserRole Role { get; set; }
+
+    public UserAuthSource AuthSource { get; set; } = UserAuthSource.Local;
+
+    /// <summary>DN пользователя в AD (если источник ActiveDirectory).</summary>
+    public string? AdUserDn { get; set; }
+
+    /// <summary>Группа AD, давшая текущую роль (для аудита/подсказки).</summary>
+    public string? AdMappedGroup { get; set; }
 
     public bool IsBuiltIn { get; set; }
 

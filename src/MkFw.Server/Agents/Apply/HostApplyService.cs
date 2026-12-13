@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using MkFw.Contracts.Agent;
 using MkFw.Contracts.Apply;
 using MkFw.Server.Audit;
+using MkFw.Server.Auth;
 using MkFw.Server.Data;
 using MkFw.Server.Data.Entities;
 using MkFw.Server.Settings;
@@ -37,7 +38,7 @@ public sealed partial class HostApplyService(
         UserRole actorRole,
         CancellationToken ct = default)
     {
-        await ActorGuard.RequireActiveAdminAsync(db, actorLogin, actorRole, ct).ConfigureAwait(false);
+        await ActorGuard.RequirePermissionAsync(db, actorLogin, actorRole, PanelPermissions.HostsEdit, ct).ConfigureAwait(false);
         ValidateDraft(draft);
         var host = await RequireHostAsync(hostId, ct).ConfigureAwait(false);
 
@@ -83,7 +84,7 @@ public sealed partial class HostApplyService(
         UserRole actorRole,
         CancellationToken ct = default)
     {
-        await ActorGuard.RequireActiveAdminAsync(db, actorLogin, actorRole, ct).ConfigureAwait(false);
+        await ActorGuard.RequirePermissionAsync(db, actorLogin, actorRole, PanelPermissions.HostsEdit, ct).ConfigureAwait(false);
         ValidateDraft(draft);
         var rule = await db.HostRules.FirstOrDefaultAsync(r => r.Id == ruleId && r.HostId == hostId, ct)
             .ConfigureAwait(false)
@@ -121,7 +122,7 @@ public sealed partial class HostApplyService(
         UserRole actorRole,
         CancellationToken ct = default)
     {
-        await ActorGuard.RequireActiveAdminAsync(db, actorLogin, actorRole, ct).ConfigureAwait(false);
+        await ActorGuard.RequirePermissionAsync(db, actorLogin, actorRole, PanelPermissions.HostsEdit, ct).ConfigureAwait(false);
         var rule = await db.HostRules.FirstOrDefaultAsync(r => r.Id == ruleId && r.HostId == hostId, ct)
             .ConfigureAwait(false)
             ?? throw new InvalidOperationException("Правило не найдено.");
@@ -144,7 +145,7 @@ public sealed partial class HostApplyService(
         UserRole actorRole,
         CancellationToken ct = default)
     {
-        await ActorGuard.RequireActiveAdminAsync(db, actorLogin, actorRole, ct).ConfigureAwait(false);
+        await ActorGuard.RequirePermissionAsync(db, actorLogin, actorRole, PanelPermissions.HostsEdit, ct).ConfigureAwait(false);
         var host = await RequireHostAsync(hostId, ct).ConfigureAwait(false);
         if (host.Mode == mode && mode == HostMode.Enforce
             && host.ApplyStatus != ApplyStatus.PendingClear)
@@ -215,7 +216,7 @@ public sealed partial class HostApplyService(
         UserRole actorRole,
         CancellationToken ct = default)
     {
-        await ActorGuard.RequireActiveAdminAsync(db, actorLogin, actorRole, ct).ConfigureAwait(false);
+        await ActorGuard.RequirePermissionAsync(db, actorLogin, actorRole, PanelPermissions.HostsEdit, ct).ConfigureAwait(false);
         var host = await RequireHostAsync(hostId, ct).ConfigureAwait(false);
         if (host.ModeInherited == inherited) return;
         host.ModeInherited = inherited;
@@ -237,7 +238,7 @@ public sealed partial class HostApplyService(
         UserRole actorRole,
         CancellationToken ct = default)
     {
-        await ActorGuard.RequireActiveAdminAsync(db, actorLogin, actorRole, ct).ConfigureAwait(false);
+        await ActorGuard.RequirePermissionAsync(db, actorLogin, actorRole, PanelPermissions.HostsEdit, ct).ConfigureAwait(false);
         var host = await RequireHostAsync(hostId, ct).ConfigureAwait(false);
         if (!host.InboundDefaultInherited && host.InboundDefault == inbound) return;
         var before = host.InboundDefaultInherited ? "наследование" : InboundRu(host.InboundDefault);
@@ -261,7 +262,7 @@ public sealed partial class HostApplyService(
         UserRole actorRole,
         CancellationToken ct = default)
     {
-        await ActorGuard.RequireActiveAdminAsync(db, actorLogin, actorRole, ct).ConfigureAwait(false);
+        await ActorGuard.RequirePermissionAsync(db, actorLogin, actorRole, PanelPermissions.HostsEdit, ct).ConfigureAwait(false);
         var host = await RequireHostAsync(hostId, ct).ConfigureAwait(false);
         if (host.InboundDefaultInherited == inherited) return;
         host.InboundDefaultInherited = inherited;

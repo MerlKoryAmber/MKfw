@@ -33,6 +33,11 @@ public sealed class AuditService(MkFwDbContext db, IServiceScopeFactory scopeFac
     {
         var page = query.Page < 1 ? 1 : query.Page;
         var pageSize = query.PageSize is < 1 or > 200 ? 50 : query.PageSize;
+        if (query.MaxRows is > 0)
+        {
+            page = 1;
+            pageSize = Math.Min(query.MaxRows.Value, 10_000);
+        }
 
         var q = db.AuditEntries.AsNoTracking().AsQueryable();
 
@@ -51,6 +56,17 @@ public sealed class AuditService(MkFwDbContext db, IServiceScopeFactory scopeFac
         {
             var target = query.Target.Trim();
             q = q.Where(x => x.Target == target);
+        }
+
+        if (!string.IsNullOrWhiteSpace(query.ObjectSearch))
+        {
+            var term = query.ObjectSearch.Trim().ToLowerInvariant();
+            // имя может быть в Target (логин) или After (hostname при отзыве) или GUID хоста → резолвим имена ниже в памяти для малых выборок;
+            // для SQLite делаем LIKE по Target/After/Before.
+            q = q.Where(x =>
+                (x.Target != null && x.Target.ToLower().Contains(term))
+                || (x.After != null && x.After.ToLower().Contains(term))
+                || (x.Before != null && x.Before.ToLower().Contains(term)));
         }
 
         if (query.FromUtc is not null)
@@ -80,6 +96,15 @@ public sealed class AuditService(MkFwDbContext db, IServiceScopeFactory scopeFac
             PageSize = pageSize,
         };
     }
+
+    public async Task<IReadOnlyList<string>> ListActorsAsync(CancellationToken cancellationToken = default) =>
+        await db.AuditEntries.AsNoTracking()
+            .Select(x => x.Actor)
+            .Distinct()
+            .OrderBy(x => x)
+            .Take(500)
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
 
     public async Task<int> PurgeExpiredAsync(CancellationToken cancellationToken = default)
     {

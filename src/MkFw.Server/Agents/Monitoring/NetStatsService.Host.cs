@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using MkFw.Server.Audit;
+using MkFw.Server.Auth;
 using MkFw.Server.Data.Entities;
 using MkFw.Server.Settings;
 using MkFw.Server.Users;
@@ -16,7 +17,7 @@ public sealed partial class NetStatsService
         UserRole actorRole,
         CancellationToken cancellationToken = default)
     {
-        await ActorGuard.RequireActiveAdminAsync(db, actorLogin, actorRole, cancellationToken)
+        await ActorGuard.RequirePermissionAsync(db, actorLogin, actorRole, PanelPermissions.HostsEdit, cancellationToken)
             .ConfigureAwait(false);
 
         var host = await db.Hosts.FirstOrDefaultAsync(h => h.Id == hostId, cancellationToken)
