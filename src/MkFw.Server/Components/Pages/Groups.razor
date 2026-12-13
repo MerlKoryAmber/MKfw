@@ -182,6 +182,7 @@
     private List<HostListItem> _hosts = [];
     private HashSet<Guid> _staticIds = [];
     private bool _isAdmin;
+    private UserRole _actorRole = UserRole.ReadOnly;
     private string _actor = "";
     private string? _error;
     private string? _ok;
@@ -201,7 +202,8 @@
     {
         var state = await AuthState.GetAuthenticationStateAsync();
         _actor = state.User.Identity?.Name ?? "";
-        _isAdmin = PanelClaims.GetRole(state.User) == UserRole.Admin;
+        _actorRole = PanelClaims.GetRole(state.User) ?? UserRole.ReadOnly;
+        _isAdmin = PanelPermissions.Has(_actorRole, PanelPermissions.GroupsEdit);
         _hosts = (await HostAdmin.ListAsync()).Where(h => h.Status != HostConnectionStatus.Revoked).ToList();
         await ReloadAsync();
     }

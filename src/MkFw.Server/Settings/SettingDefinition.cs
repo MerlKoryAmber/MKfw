@@ -25,4 +25,7 @@ public sealed class SettingDefinition
     public double? Max { get; init; }
 
     public required string DefaultValue { get; init; }
+
+    /// <summary>Не показывать в общем цикле Settings.razor (кастомный UI, напр. таблица сопоставления).</summary>
+    public bool CustomUi { get; init; }
 }

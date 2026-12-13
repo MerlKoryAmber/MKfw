@@ -1,21 +1,39 @@
 @page "/audit"
 @attribute [Authorize]
+@using System.Text
 @using Microsoft.EntityFrameworkCore
+@using Microsoft.JSInterop
 @using MkFw.Server.Audit
+@using MkFw.Server.Auth
 @using MkFw.Server.Data
+@using MkFw.Server.Data.Entities
 @inject IAuditService Audit
 @inject MkFwDbContext Db
+@inject IJSRuntime Js
+@inject AuthenticationStateProvider AuthState
 @rendermode InteractiveServer
 
 <PageTitle>Журнал — MK FW</PageTitle>
 
+@if (!_canRead)
+{
+    <p class="form-error">Нет права на просмотр журнала.</p>
+}
+else
+{
 <div class="panel-card">
     <h2>Фильтры</h2>
     <div class="filter-grid">
         <div class="field">
-            <label for="f-actor">Пользователь</label>
-            <input id="f-actor" class="input" @bind="_actor" />
-            <p class="field-hint">Логин или «система». Пусто — все.</p>
+            <label for="f-actor">Кто</label>
+            <select id="f-actor" class="input" @bind="_actor">
+                <option value="">Все</option>
+                @foreach (var a in _actors)
+                {
+                    <option value="@a">@a</option>
+                }
+            </select>
+            <p class="field-hint">Логин или «система».</p>
         </div>
         <div class="field">
             <label for="f-action">Действие</label>
@@ -28,15 +46,9 @@
             </select>
         </div>
         <div class="field">
-            <label for="f-host">Хост</label>
-            <select id="f-host" class="input" @bind="_hostId">
-                <option value="">Все хосты</option>
-                @foreach (var h in _hosts)
-                {
-                    <option value="@h.Id.ToString("D")">@h.Hostname</option>
-                }
-            </select>
-            <p class="field-hint">По имени хоста, не по идентификатору.</p>
+            <label for="f-object">Объект</label>
+            <input id="f-object" class="input" @bind="_objectSearch" />
+            <p class="field-hint">Имя хоста, политики, группы или пользователя (подстрока).</p>
         </div>
         <div class="field">
             <label for="f-from">С (МСК)</label>
@@ -49,7 +61,12 @@
     </div>
     <div class="form-actions">
         <button type="button" class="btn btn-primary" @onclick="() => SearchAsync()">Показать</button>
+        <button type="button" class="btn btn-secondary" @onclick="ExportCsvAsync">Экспорт CSV</button>
     </div>
+    @if (!string.IsNullOrEmpty(_exportError))
+    {
+        <p class="form-error">@_exportError</p>
+    }
 </div>
 
 <div class="panel-card">
@@ -111,22 +128,25 @@
         </div>
     }
 </div>
+}
 
 @code {
     private static readonly TimeZoneInfo Moscow =
         TimeZoneInfo.FindSystemTimeZoneById(
             OperatingSystem.IsWindows() ? "Russian Standard Time" : "Europe/Moscow");
 
-    private string? _actor;
+    private string _actor = "";
     private string? _action;
-    private string _hostId = "";
+    private string _objectSearch = "";
     private DateTime? _fromLocal;
     private DateTime? _toLocal;
     private int _page = 1;
     private const int PageSize = 50;
     private AuditQueryResult? _result;
-    private List<(Guid Id, string Hostname)> _hosts = [];
+    private List<string> _actors = [];
     private Dictionary<Guid, string> _hostNames = new();
+    private bool _canRead;
+    private string? _exportError;
 
     private int TotalPages =>
         _result is null || _result.TotalCount == 0
@@ -135,11 +155,17 @@
 
     protected override async Task OnInitializedAsync()
     {
-        _hosts = await Db.Hosts.AsNoTracking()
-            .OrderBy(h => h.Hostname)
-            .Select(h => new ValueTuple<Guid, string>(h.Id, h.Hostname))
-            .ToListAsync();
-        _hostNames = _hosts.ToDictionary(h => h.Id, h => h.Hostname);
+        var state = await AuthState.GetAuthenticationStateAsync();
+        var role = PanelClaims.GetRole(state.User) ?? UserRole.ReadOnly;
+        _canRead = PanelPermissions.Has(role, PanelPermissions.AuditRead);
+        if (!_canRead)
+        {
+            return;
+        }
+
+        _hostNames = await Db.Hosts.AsNoTracking()
+            .ToDictionaryAsync(h => h.Id, h => h.Hostname);
+        _actors = (await Audit.ListActorsAsync()).ToList();
         await SearchAsync();
     }
 
@@ -149,35 +175,72 @@
         await SearchAsync(resetPage: false);
     }
 
+    private AuditQuery BuildQuery(bool forExport = false) => new()
+    {
+        Actor = string.IsNullOrWhiteSpace(_actor) ? null : _actor,
+        Action = string.IsNullOrWhiteSpace(_action) ? null : _action,
+        ObjectSearch = string.IsNullOrWhiteSpace(_objectSearch) ? null : _objectSearch,
+        FromUtc = _fromLocal is null
+            ? null
+            : TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(_fromLocal.Value, DateTimeKind.Unspecified), Moscow),
+        ToUtc = _toLocal is null
+            ? null
+            : TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(_toLocal.Value, DateTimeKind.Unspecified), Moscow),
+        Page = forExport ? 1 : _page,
+        PageSize = PageSize,
+        MaxRows = forExport ? 5000 : null,
+    };
+
     private async Task SearchAsync(bool resetPage = true)
     {
+        if (!_canRead)
+        {
+            return;
+        }
+
         if (resetPage)
         {
             _page = 1;
         }
 
-        DateTimeOffset? fromUtc = null;
-        DateTimeOffset? toUtc = null;
-        if (_fromLocal is not null)
+        _result = await Audit.QueryAsync(BuildQuery());
+    }
+
+    private async Task ExportCsvAsync()
+    {
+        _exportError = null;
+        if (!_canRead)
         {
-            fromUtc = TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(_fromLocal.Value, DateTimeKind.Unspecified), Moscow);
+            return;
         }
 
-        if (_toLocal is not null)
+        try
         {
-            toUtc = TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(_toLocal.Value, DateTimeKind.Unspecified), Moscow);
-        }
+            var data = await Audit.QueryAsync(BuildQuery(forExport: true));
+            var sb = new StringBuilder();
+            sb.Append('\uFEFF'); // BOM для Excel
+            sb.AppendLine("Время МСК;Кто;Действие;Объект;Было;Стало");
+            foreach (var row in data.Items)
+            {
+                var target = AuditDisplay.TargetDisplay(row.Target, row.Action, _hostNames).Text;
+                sb.Append(AuditCsv.Escape(ToMoscow(row.TimeUtc))).Append(';')
+                    .Append(AuditCsv.Escape(AuditDisplay.ActorRu(row.Actor, row.Target, _hostNames))).Append(';')
+                    .Append(AuditCsv.Escape(AuditActions.ToDisplayNameRu(row.Action))).Append(';')
+                    .Append(AuditCsv.Escape(target)).Append(';')
+                    .Append(AuditCsv.Escape(AuditDisplay.ValueRu(row.Before, row.Action))).Append(';')
+                    .Append(AuditCsv.Escape(AuditDisplay.ValueRu(row.After, row.Action))).AppendLine();
+            }
 
-        _result = await Audit.QueryAsync(new AuditQuery
+            var bytes = Encoding.UTF8.GetBytes(sb.ToString());
+            var b64 = Convert.ToBase64String(bytes);
+            await Js.InvokeVoidAsync(
+                "eval",
+                $@"(function(){{var a=document.createElement('a');a.href='data:text/csv;base64,{b64}';a.download='mkfw-audit.csv';a.click();}})()");
+        }
+        catch (Exception ex)
         {
-            Actor = string.IsNullOrWhiteSpace(_actor) ? null : _actor,
-            Action = string.IsNullOrWhiteSpace(_action) ? null : _action,
-            Target = string.IsNullOrWhiteSpace(_hostId) ? null : _hostId,
-            FromUtc = fromUtc,
-            ToUtc = toUtc,
-            Page = _page,
-            PageSize = PageSize,
-        });
+            _exportError = "Не удалось выгрузить CSV: " + ex.Message;
+        }
     }
 
     private static string ToMoscow(DateTimeOffset utc)

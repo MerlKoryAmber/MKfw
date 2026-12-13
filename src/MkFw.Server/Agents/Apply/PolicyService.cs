@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using MkFw.Contracts.Apply;
 using MkFw.Server.Audit;
+using MkFw.Server.Auth;
 using MkFw.Server.Data;
 using MkFw.Server.Data.Entities;
 using MkFw.Server.Users;
@@ -63,7 +64,7 @@ public sealed class PolicyService(
         UserRole actorRole,
         CancellationToken ct = default)
     {
-        await ActorGuard.RequireActiveAdminAsync(db, actorLogin, actorRole, ct).ConfigureAwait(false);
+        await ActorGuard.RequirePermissionAsync(db, actorLogin, actorRole, PanelPermissions.PoliciesEdit, ct).ConfigureAwait(false);
         ValidateName(name);
         if (await db.Policies.AnyAsync(p => p.Name == name.Trim(), ct).ConfigureAwait(false))
         {
@@ -98,7 +99,7 @@ public sealed class PolicyService(
         UserRole actorRole,
         CancellationToken ct = default)
     {
-        await ActorGuard.RequireActiveAdminAsync(db, actorLogin, actorRole, ct).ConfigureAwait(false);
+        await ActorGuard.RequirePermissionAsync(db, actorLogin, actorRole, PanelPermissions.PoliciesEdit, ct).ConfigureAwait(false);
         ValidateName(name);
         var p = await db.Policies.FirstOrDefaultAsync(x => x.Id == id, ct).ConfigureAwait(false)
             ?? throw new InvalidOperationException("Политика не найдена.");
@@ -122,7 +123,7 @@ public sealed class PolicyService(
 
     public async Task DeleteAsync(Guid id, string actorLogin, UserRole actorRole, CancellationToken ct = default)
     {
-        await ActorGuard.RequireActiveAdminAsync(db, actorLogin, actorRole, ct).ConfigureAwait(false);
+        await ActorGuard.RequirePermissionAsync(db, actorLogin, actorRole, PanelPermissions.PoliciesEdit, ct).ConfigureAwait(false);
         var p = await db.Policies.FirstOrDefaultAsync(x => x.Id == id, ct).ConfigureAwait(false)
             ?? throw new InvalidOperationException("Политика не найдена.");
         var name = p.Name;
@@ -139,7 +140,7 @@ public sealed class PolicyService(
         UserRole actorRole,
         CancellationToken ct = default)
     {
-        await ActorGuard.RequireActiveAdminAsync(db, actorLogin, actorRole, ct).ConfigureAwait(false);
+        await ActorGuard.RequirePermissionAsync(db, actorLogin, actorRole, PanelPermissions.PoliciesEdit, ct).ConfigureAwait(false);
         ValidateRuleDraft(draft);
         var p = await db.Policies.Include(x => x.Rules).FirstOrDefaultAsync(x => x.Id == policyId, ct)
             .ConfigureAwait(false)
@@ -163,7 +164,7 @@ public sealed class PolicyService(
         UserRole actorRole,
         CancellationToken ct = default)
     {
-        await ActorGuard.RequireActiveAdminAsync(db, actorLogin, actorRole, ct).ConfigureAwait(false);
+        await ActorGuard.RequirePermissionAsync(db, actorLogin, actorRole, PanelPermissions.PoliciesEdit, ct).ConfigureAwait(false);
         ValidateRuleDraft(draft);
         var rule = await db.PolicyRules.FirstOrDefaultAsync(r => r.Id == ruleId && r.PolicyId == policyId, ct)
             .ConfigureAwait(false)
@@ -185,7 +186,7 @@ public sealed class PolicyService(
         UserRole actorRole,
         CancellationToken ct = default)
     {
-        await ActorGuard.RequireActiveAdminAsync(db, actorLogin, actorRole, ct).ConfigureAwait(false);
+        await ActorGuard.RequirePermissionAsync(db, actorLogin, actorRole, PanelPermissions.PoliciesEdit, ct).ConfigureAwait(false);
         var rule = await db.PolicyRules.FirstOrDefaultAsync(r => r.Id == ruleId && r.PolicyId == policyId, ct)
             .ConfigureAwait(false)
             ?? throw new InvalidOperationException("Правило не найдено.");
@@ -206,7 +207,7 @@ public sealed class PolicyService(
         UserRole actorRole,
         CancellationToken ct = default)
     {
-        await ActorGuard.RequireActiveAdminAsync(db, actorLogin, actorRole, ct).ConfigureAwait(false);
+        await ActorGuard.RequirePermissionAsync(db, actorLogin, actorRole, PanelPermissions.PoliciesEdit, ct).ConfigureAwait(false);
         var p = await db.Policies.Include(x => x.Assignments).FirstOrDefaultAsync(x => x.Id == policyId, ct)
             .ConfigureAwait(false)
             ?? throw new InvalidOperationException("Политика не найдена.");
@@ -246,7 +247,7 @@ public sealed class PolicyService(
         UserRole actorRole,
         CancellationToken ct = default)
     {
-        await ActorGuard.RequireActiveAdminAsync(db, actorLogin, actorRole, ct).ConfigureAwait(false);
+        await ActorGuard.RequirePermissionAsync(db, actorLogin, actorRole, PanelPermissions.ApplyRequest, ct).ConfigureAwait(false);
         var p = await db.Policies.AsNoTracking().FirstOrDefaultAsync(x => x.Id == policyId, ct)
             .ConfigureAwait(false)
             ?? throw new InvalidOperationException("Политика не найдена.");

@@ -27,7 +27,7 @@
                 @foreach (var u in Model.DevUsers)
                 {
                     <button type="submit" name="userId" value="@u.Id" class="btn btn-primary dev-login-btn">
-                        Войти как @u.Login (@(u.Role == MkFw.Server.Data.Entities.UserRole.Admin ? "Администратор" : "Только чтение"))
+                        Войти как @u.Login (@MkFw.Server.Auth.PanelPermissions.RoleDisplayRu(u.Role))
                     </button>
                 }
             </form>

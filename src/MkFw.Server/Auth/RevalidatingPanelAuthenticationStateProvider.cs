@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.Components.Server;
+using MkFw.Server.Data.Entities;
 using MkFw.Server.Users;
 
 namespace MkFw.Server.Auth;
@@ -34,6 +35,22 @@ public sealed class RevalidatingPanelAuthenticationStateProvider(
         if (dbUser is null || dbUser.IsDisabled)
         {
             return false;
+        }
+
+        if (dbUser.AuthSource == UserAuthSource.ActiveDirectory)
+        {
+            var keep = await users.RefreshAdSessionAsync(dbUser, cancellationToken).ConfigureAwait(false);
+            if (!keep)
+            {
+                return false;
+            }
+
+            // перечитать после возможного обновления роли
+            dbUser = await users.GetByIdAsync(userId.Value, cancellationToken).ConfigureAwait(false);
+            if (dbUser is null || dbUser.IsDisabled)
+            {
+                return false;
+            }
         }
 
         var stamp = user.FindFirstValue(AuthConstants.SecurityStampClaimType);

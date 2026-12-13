@@ -140,6 +140,7 @@ else
     private int _days = 7;
     private int _maxGroupDays = 7;
     private bool _isAdmin;
+    private UserRole _actorRole = UserRole.ReadOnly;
     private string _actor = "";
     private string? _error;
     private string? _createdRaw;
@@ -156,7 +157,8 @@ else
     {
         var state = await AuthState.GetAuthenticationStateAsync();
         _actor = state.User.Identity?.Name ?? "";
-        _isAdmin = PanelClaims.GetRole(state.User) == UserRole.Admin;
+        _actorRole = PanelClaims.GetRole(state.User) ?? UserRole.ReadOnly;
+        _isAdmin = PanelPermissions.Has(_actorRole, PanelPermissions.TokensManage);
         _maxGroupDays = await Settings.GetIntAsync(SettingRegistry.AgentEnrollGroupTokenMaxDaysKey);
         _days = Math.Min(_days, _maxGroupDays);
         _msiName = AgentInstallScripts.MsiFileName();

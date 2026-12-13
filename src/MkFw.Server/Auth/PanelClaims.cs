@@ -16,6 +16,7 @@ public static class PanelClaims
             new(AuthConstants.DisplayNameClaimType, user.DisplayName),
             new(AuthConstants.RoleClaimType, user.Role.ToString()),
             new(ClaimTypes.Role, user.Role.ToString()),
+            new(AuthConstants.AuthSourceClaimType, user.AuthSource.ToString()),
             new(AuthConstants.SecurityStampClaimType, BuildStamp(user)),
         };
         var identity = new ClaimsIdentity(claims, Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationDefaults.AuthenticationScheme);
@@ -23,7 +24,13 @@ public static class PanelClaims
     }
 
     public static string BuildStamp(User user) =>
-        $"{user.Role}|{(user.IsDisabled ? 1 : 0)}|{user.MustChangePassword}|{StableHash(user.PasswordHash)}";
+        $"{user.Role}|{user.AuthSource}|{(user.IsDisabled ? 1 : 0)}|{user.MustChangePassword}|{StableHash(user.PasswordHash)}|{user.AdMappedGroup}";
+
+    public static UserAuthSource GetAuthSource(ClaimsPrincipal principal)
+    {
+        var raw = principal.FindFirstValue(AuthConstants.AuthSourceClaimType);
+        return Enum.TryParse<UserAuthSource>(raw, out var src) ? src : UserAuthSource.Local;
+    }
 
     private static string StableHash(string value)
     {

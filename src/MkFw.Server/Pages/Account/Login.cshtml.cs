@@ -4,12 +4,14 @@ using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.RazorPages;
+using Microsoft.AspNetCore.RateLimiting;
 using MkFw.Server.Auth;
 using MkFw.Server.Users;
 
 namespace MkFw.Server.Pages.Account;
 
 [AllowAnonymous]
+[EnableRateLimiting("panel-login")]
 public sealed class LoginModel(
     IUserService users,
     Microsoft.Extensions.Options.IOptions<MkFw.Server.Configuration.MkFwOptions> options,
@@ -32,7 +34,8 @@ public sealed class LoginModel(
         await next().ConfigureAwait(false);
     }
 
-    /// <summary>Режим разработки: вход выбранной учёткой без пароля. Выключен — 404.</summary>
+    /// <summary>Режим разработки: вход выбранной учёткой без пароля. Выключен — 404. Вне rate limit.</summary>
+    [DisableRateLimiting]
     public async Task<IActionResult> OnPostDevAsync(Guid userId, string? returnUrl = null)
     {
         if (!DevPasswordless)

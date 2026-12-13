@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
+using MkFw.Server.Data.Entities;
 using MkFw.Server.Settings;
 
 namespace MkFw.Server.Auth;
@@ -29,7 +30,6 @@ public static class CookieAuthConfiguration
             },
             OnValidatePrincipal = async context =>
             {
-                // Пользователь удалён/отключён/сменил роль или пароль → cookie недействителен сразу (не только в Blazor-сессии).
                 if (!await IsStampCurrentAsync(context).ConfigureAwait(false))
                 {
                     context.RejectPrincipal();
@@ -42,7 +42,6 @@ public static class CookieAuthConfiguration
                 var currentExpiry = context.Properties.ExpiresUtc;
                 var desiredExpiry = DateTimeOffset.UtcNow.AddMinutes(minutes);
 
-                // Обновляем срок при скольжении / смене настройки без перезапуска.
                 if (currentExpiry is null
                     || Math.Abs((currentExpiry.Value - desiredExpiry).TotalSeconds) > 30
                     || (DateTimeOffset.UtcNow - issued) > TimeSpan.FromMinutes(1))
@@ -68,6 +67,25 @@ public static class CookieAuthConfiguration
         if (dbUser is null || dbUser.IsDisabled)
         {
             return false;
+        }
+
+        if (dbUser.AuthSource == UserAuthSource.ActiveDirectory)
+        {
+            var gate = context.HttpContext.RequestServices.GetRequiredService<AdSessionRefreshGate>();
+            if (gate.ShouldRefresh(userId.Value))
+            {
+                var keep = await users.RefreshAdSessionAsync(dbUser, context.HttpContext.RequestAborted).ConfigureAwait(false);
+                if (!keep)
+                {
+                    return false;
+                }
+
+                dbUser = await users.GetByIdAsync(userId.Value, context.HttpContext.RequestAborted).ConfigureAwait(false);
+                if (dbUser is null || dbUser.IsDisabled)
+                {
+                    return false;
+                }
+            }
         }
 
         var stamp = principal!.FindFirst(AuthConstants.SecurityStampClaimType)?.Value;

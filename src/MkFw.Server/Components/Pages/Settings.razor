@@ -1,11 +1,14 @@
 @page "/settings"
-@attribute [Authorize]
+@attribute [Authorize(Roles = nameof(UserRole.Admin))]
 @using MkFw.Server.Auth
+@using MkFw.Server.Auth.Ad
 @using MkFw.Server.Data.Entities
 @using MkFw.Server.Settings
 @using MkFw.Server.Users
 @inject ISettingsService SettingsSvc
+@inject IAdAuthService AdAuth
 @inject AuthenticationStateProvider AuthState
+@inject IHttpContextAccessor HttpContextAccessor
 @rendermode InteractiveServer
 
 <PageTitle>Настройки — MK FW</PageTitle>
@@ -30,6 +33,11 @@
         <h2>@sample.GroupNameRu</h2>
         @foreach (var def in group.OrderBy(x => x.Order))
         {
+            if (def.CustomUi)
+            {
+                continue;
+            }
+
             var key = def.Key;
             _values.TryGetValue(key, out var raw);
             raw ??= def.DefaultValue;
@@ -38,15 +46,56 @@
             <div class="field">
                 @if (def.ValueType == SettingValueType.Boolean)
                 {
+                    var linuxForceValidate = key == SettingRegistry.AdValidateCertificateKey && OperatingSystem.IsLinux();
                     <div class="field-check">
                         <label>
                             <input type="checkbox"
-                                   checked="@(bool.TryParse(raw, out var b) && b)"
-                                   disabled="@(!_canEdit)"
+                                   checked="@(linuxForceValidate || (bool.TryParse(raw, out var b) && b))"
+                                   disabled="@(!_canEdit || linuxForceValidate)"
                                    @onchange="e => OnBoolChanged(key, e)" />
                             @def.DisplayNameRu
                         </label>
                     </div>
+                    @if (linuxForceValidate)
+                    {
+                        <p class="field-hint">На Linux проверка всегда включена — добавьте CA в каталог доверенных.</p>
+                    }
+                    @if (key == SettingRegistry.AdUseSslKey
+                         && (!bool.TryParse(raw, out var sslOn) || !sslOn))
+                    {
+                        <p class="form-error">Без SSL пароль и данные каталога идут открытым текстом.</p>
+                    }
+                    @if (key == SettingRegistry.AdValidateCertificateKey
+                         && !linuxForceValidate
+                         && bool.TryParse(raw, out var validateOn) && !validateOn)
+                    {
+                        <p class="form-error">Проверка сертификата выключена — возможна подмена контроллера домена (MITM).</p>
+                    }
+                }
+                else if (def.ValueType == SettingValueType.Secret)
+                {
+                    <label>@def.DisplayNameRu</label>
+                    <p class="field-hint">
+                        Сейчас: @(_secretSet.GetValueOrDefault(key) ? "задан" : "не задан").
+                        @def.DescriptionRu
+                        По умолчанию: не задан.
+                    </p>
+                    @if (_canEdit)
+                    {
+                        @if (_secretEditing.GetValueOrDefault(key))
+                        {
+                            <input type="password" class="input" autocomplete="new-password"
+                                   value="@_secretDraft.GetValueOrDefault(key)"
+                                   @onchange="e => _secretDraft[key] = e.Value?.ToString() ?? string.Empty" />
+                            <div class="form-actions">
+                                <button type="button" class="btn btn-secondary btn-sm" @onclick="() => CancelSecretEdit(key)">Отмена</button>
+                            </div>
+                        }
+                        else
+                        {
+                            <button type="button" class="btn btn-secondary btn-sm" @onclick="() => BeginSecretEdit(key)">Изменить</button>
+                        }
+                    }
                 }
                 else
                 {
@@ -57,20 +106,114 @@
                            disabled="@(!_canEdit)"
                            @onchange="e => OnTextChanged(key, e)" />
                 }
-                <p class="field-hint">
-                    @def.DescriptionRu
-                    По умолчанию: @FormatDefault(def).
-                </p>
+                @if (def.ValueType != SettingValueType.Secret)
+                {
+                    <p class="field-hint">
+                        @def.DescriptionRu
+                        По умолчанию: @FormatDefault(def).
+                    </p>
+                }
                 @if (!string.IsNullOrEmpty(fieldError))
                 {
                     <p class="form-error">@fieldError</p>
                 }
-                @if (_canEdit)
+                @if (_canEdit && def.ValueType != SettingValueType.Secret)
                 {
                     <button type="button" class="btn btn-link btn-sm" @onclick="() => ResetAsync(def)">Сбросить к умолчанию</button>
                 }
             </div>
         }
+
+        @if (groupKey == "ad")
+        {
+            <div class="field">
+                <label>Сопоставление групп AD и ролей</label>
+                <p class="field-hint">По умолчанию — только DN группы. Совпадение по имени (CN) — явная галка (небезопасно: любая группа с таким именем). При нескольких совпадениях берётся самая сильная роль.</p>
+                <div class="table-wrap">
+                    <table class="data-table">
+                        <thead>
+                            <tr>
+                                <th>Группа AD (DN)</th>
+                                <th>Роль</th>
+                                <th>По имени</th>
+                                <th></th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                        @for (var i = 0; i < _roleMap.Count; i++)
+                        {
+                            var idx = i;
+                            <tr>
+                                <td>
+                                    <input class="input" value="@_roleMap[idx].Group" disabled="@(!_canEdit)"
+                                           @onchange="e => _roleMap[idx].Group = e.Value?.ToString() ?? string.Empty" />
+                                </td>
+                                <td>
+                                    <select class="input" value="@_roleMap[idx].Role" disabled="@(!_canEdit)"
+                                            @onchange="e => OnMapRoleChanged(idx, e)">
+                                        <option value="@UserRole.Admin">Администратор</option>
+                                        <option value="@UserRole.Operator">Оператор</option>
+                                        <option value="@UserRole.ReadOnly">Наблюдатель</option>
+                                        <option value="@UserRole.Auditor">Аудитор</option>
+                                    </select>
+                                </td>
+                                <td>
+                                    <div class="field-check">
+                                        <label>
+                                            <input type="checkbox"
+                                                   checked="@_roleMap[idx].MatchByCn"
+                                                   disabled="@(!_canEdit)"
+                                                   @onchange="e => OnMapMatchByCnChanged(idx, e)" />
+                                            совпадение по имени (небезопасно: любая группа с таким именем)
+                                        </label>
+                                    </div>
+                                </td>
+                                <td>
+                                    @if (_canEdit)
+                                    {
+                                        <button type="button" class="btn btn-danger btn-sm" @onclick="() => _roleMap.RemoveAt(idx)">Удалить</button>
+                                    }
+                                </td>
+                            </tr>
+                        }
+                        </tbody>
+                    </table>
+                </div>
+                @if (_canEdit)
+                {
+                    <button type="button" class="btn btn-secondary btn-sm" @onclick="AddMapRow">Добавить строку</button>
+                }
+            </div>
+
+            <div class="field">
+                <label>Проверка</label>
+                <p class="field-hint">Сначала сохраните настройки группы, затем проверяйте.</p>
+                <div class="form-actions">
+                    <button type="button" class="btn btn-secondary" disabled="@(!_canEdit || _busy)" @onclick="TestConnectionAsync">Проверить подключение</button>
+                </div>
+                @if (!string.IsNullOrEmpty(_testConnMsg))
+                {
+                    <p class="@(_testConnOk ? "form-ok" : "form-error")">@_testConnMsg</p>
+                }
+                <div class="field">
+                    <label for="ad-test-login">Логин тестового пользователя</label>
+                    <input id="ad-test-login" class="input" @bind="_testLogin" autocomplete="off" />
+                </div>
+                <div class="field">
+                    <label for="ad-test-pass">Пароль тестового пользователя</label>
+                    <input id="ad-test-pass" type="password" class="input" @bind="_testPassword" autocomplete="new-password" />
+                    <p class="field-hint">Пароль не сохраняется и не пишется в журнал.</p>
+                </div>
+                <div class="form-actions">
+                    <button type="button" class="btn btn-secondary" disabled="@(!_canEdit || _busy)" @onclick="TestLoginAsync">Проверить вход</button>
+                </div>
+                @if (!string.IsNullOrEmpty(_testLoginMsg))
+                {
+                    <p class="@(_testLoginOk ? "form-ok" : "form-error")">@_testLoginMsg</p>
+                }
+            </div>
+        }
+
         @if (!string.IsNullOrEmpty(_pageError))
         {
             <p class="form-error">@_pageError</p>
@@ -91,12 +234,25 @@
 @code {
     private readonly Dictionary<string, string> _values = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string?> _errors = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, bool> _secretSet = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, bool> _secretEditing = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _secretDraft = new(StringComparer.Ordinal);
+    private List<AdGroupRoleMapping> _roleMap = [];
     private bool _canEdit;
     private string _actorLogin = string.Empty;
     private UserRole _actorRole = UserRole.ReadOnly;
     private string? _pageError;
     private string? _pageOk;
     private string? _activeGroup;
+    private bool _busy;
+    private string? _testConnMsg;
+    private bool _testConnOk;
+    private string? _testLoginMsg;
+    private bool _testLoginOk;
+    private string _testLogin = string.Empty;
+    private string _testPassword = string.Empty;
+    /// <summary>IP на старте цепи Blazor — в обработчиках HttpContext может быть null.</summary>
+    private string? _clientIp;
 
     [SupplyParameterFromQuery(Name = "tab")]
     public string? TabFromQuery { get; set; }
@@ -111,20 +267,36 @@
     {
         _activeGroup = groupKey;
         _pageError = _pageOk = null;
-        // вкладка в адресе — можно дать ссылку и обновить страницу без потери вкладки
+        _testConnMsg = _testLoginMsg = null;
         Nav.NavigateTo(Nav.GetUriWithQueryParameter("tab", groupKey), replace: true);
     }
 
     protected override async Task OnInitializedAsync()
     {
+        _clientIp = HttpContextAccessor.HttpContext?.Connection.RemoteIpAddress?.ToString();
         var state = await AuthState.GetAuthenticationStateAsync();
         _actorLogin = state.User.Identity?.Name ?? string.Empty;
         _actorRole = PanelClaims.GetRole(state.User) ?? UserRole.ReadOnly;
-        _canEdit = _actorRole == UserRole.Admin;
+        _canEdit = PanelPermissions.Has(_actorRole, PanelPermissions.SettingsEdit);
 
         foreach (var def in SettingRegistry.All)
         {
-            _values[def.Key] = await SettingsSvc.GetStringAsync(def.Key);
+            var raw = await SettingsSvc.GetStringAsync(def.Key);
+            if (def.ValueType == SettingValueType.Secret)
+            {
+                _secretSet[def.Key] = !string.IsNullOrEmpty(raw);
+                _values[def.Key] = string.Empty;
+            }
+            else
+            {
+                _values[def.Key] = raw;
+            }
+        }
+
+        _roleMap = AdGroupRoleMap.Parse(_values.GetValueOrDefault(SettingRegistry.AdGroupRoleMapKey)).ToList();
+        if (_roleMap.Count == 0)
+        {
+            _roleMap.Add(new AdGroupRoleMapping());
         }
     }
 
@@ -141,6 +313,34 @@
         _errors[key] = null;
     }
 
+    private void BeginSecretEdit(string key)
+    {
+        _secretEditing[key] = true;
+        _secretDraft[key] = string.Empty;
+    }
+
+    private void CancelSecretEdit(string key)
+    {
+        _secretEditing[key] = false;
+        _secretDraft[key] = string.Empty;
+    }
+
+    private void AddMapRow() => _roleMap.Add(new AdGroupRoleMapping());
+
+    private void OnMapRoleChanged(int idx, ChangeEventArgs e)
+    {
+        if (Enum.TryParse<UserRole>(e.Value?.ToString(), out var role))
+        {
+            _roleMap[idx].Role = role;
+        }
+    }
+
+    private void OnMapMatchByCnChanged(int idx, ChangeEventArgs e)
+    {
+        var on = e.Value is bool b && b || string.Equals(e.Value?.ToString(), "true", StringComparison.OrdinalIgnoreCase);
+        _roleMap[idx].MatchByCn = on;
+    }
+
     private async Task SaveGroupAsync(string groupKey)
     {
         if (!_canEdit)
@@ -152,20 +352,46 @@
         var defs = SettingRegistry.All.Where(x => x.GroupKey == groupKey).ToList();
         var hasError = false;
 
-        foreach (var def in defs)
-        {
-            _errors[def.Key] = null;
-            var value = _values.GetValueOrDefault(def.Key) ?? def.DefaultValue;
-            try
+            if (groupKey == "ad")
             {
-                SettingsService.Validate(def, value);
+                _values[SettingRegistry.AdGroupRoleMapKey] = AdGroupRoleMap.Serialize(_roleMap);
+                if (OperatingSystem.IsLinux())
+                {
+                    _values[SettingRegistry.AdValidateCertificateKey] = "true";
+                }
             }
-            catch (ArgumentOutOfRangeException ex)
+
+            foreach (var def in defs)
             {
-                _errors[def.Key] = ex.Message;
-                hasError = true;
+                _errors[def.Key] = null;
+                if (def.ValueType == SettingValueType.Secret)
+                {
+                    if (!_secretEditing.GetValueOrDefault(def.Key))
+                    {
+                        continue;
+                    }
+
+                    var draft = _secretDraft.GetValueOrDefault(def.Key) ?? string.Empty;
+                    if (string.IsNullOrEmpty(draft))
+                    {
+                        _errors[def.Key] = "Укажите новый пароль или нажмите «Отмена».";
+                        hasError = true;
+                    }
+
+                    continue;
+                }
+
+                var value = _values.GetValueOrDefault(def.Key) ?? def.DefaultValue;
+                try
+                {
+                    SettingsService.Validate(def, value);
+                }
+                catch (ArgumentOutOfRangeException ex)
+                {
+                    _errors[def.Key] = ex.Message;
+                    hasError = true;
+                }
             }
-        }
 
         if (hasError)
         {
@@ -177,14 +403,42 @@
         {
             foreach (var def in defs)
             {
+                if (def.ValueType == SettingValueType.Secret)
+                {
+                    if (!_secretEditing.GetValueOrDefault(def.Key))
+                    {
+                        continue;
+                    }
+
+                    var draft = _secretDraft.GetValueOrDefault(def.Key) ?? string.Empty;
+                    await SettingsSvc.SetAsync(def.Key, draft, _actorLogin, _actorRole);
+                    _secretSet[def.Key] = true;
+                    _secretEditing[def.Key] = false;
+                    _secretDraft[def.Key] = string.Empty;
+                    continue;
+                }
+
                 var value = _values.GetValueOrDefault(def.Key) ?? def.DefaultValue;
                 await SettingsSvc.SetAsync(def.Key, value, _actorLogin, _actorRole);
                 _values[def.Key] = await SettingsSvc.GetStringAsync(def.Key);
             }
 
+            if (groupKey == "ad")
+            {
+                _roleMap = AdGroupRoleMap.Parse(_values.GetValueOrDefault(SettingRegistry.AdGroupRoleMapKey)).ToList();
+                if (_roleMap.Count == 0)
+                {
+                    _roleMap.Add(new AdGroupRoleMapping());
+                }
+            }
+
             _pageOk = $"Группа «{defs[0].GroupNameRu}» сохранена.";
         }
         catch (PanelAccessException ex)
+        {
+            _pageError = ex.Message;
+        }
+        catch (ArgumentOutOfRangeException ex)
         {
             _pageError = ex.Message;
         }
@@ -201,7 +455,16 @@
         try
         {
             await SettingsSvc.ResetToDefaultAsync(def.Key, _actorLogin, _actorRole);
-            _values[def.Key] = def.DefaultValue;
+            if (def.ValueType == SettingValueType.Secret)
+            {
+                _secretSet[def.Key] = false;
+                _secretEditing[def.Key] = false;
+            }
+            else
+            {
+                _values[def.Key] = def.DefaultValue;
+            }
+
             _errors[def.Key] = null;
             _pageOk = $"Сброшено к умолчанию: {def.DisplayNameRu}.";
         }
@@ -211,11 +474,65 @@
         }
     }
 
+    private async Task TestConnectionAsync()
+    {
+        _busy = true;
+        _testConnMsg = null;
+        try
+        {
+            var r = await AdAuth.TestConnectionAsync(_actorLogin, _actorRole);
+            _testConnOk = r.Succeeded;
+            _testConnMsg = r.MessageRu;
+        }
+        catch (PanelAccessException ex)
+        {
+            _testConnOk = false;
+            _testConnMsg = ex.Message;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task TestLoginAsync()
+    {
+        _busy = true;
+        _testLoginMsg = null;
+        try
+        {
+            var ip = _clientIp ?? "panel-test";
+            var r = await AdAuth.TestLoginAsync(_actorLogin, _actorRole, _testLogin, _testPassword, ip);
+            _testLoginOk = r.Succeeded;
+            _testLoginMsg = r.MessageRu;
+        }
+        catch (PanelAccessException ex)
+        {
+            _testLoginOk = false;
+            _testLoginMsg = ex.Message;
+        }
+        finally
+        {
+            _testPassword = string.Empty;
+            _busy = false;
+        }
+    }
+
     private static string FormatDefault(SettingDefinition def)
     {
         if (def.ValueType == SettingValueType.Boolean)
         {
             return bool.TryParse(def.DefaultValue, out var b) && b ? "вкл" : "выкл";
+        }
+
+        if (def.ValueType == SettingValueType.Secret)
+        {
+            return "не задан";
+        }
+
+        if (string.IsNullOrEmpty(def.DefaultValue))
+        {
+            return "не задано";
         }
 
         return string.IsNullOrEmpty(def.UnitRu) ? def.DefaultValue : $"{def.DefaultValue} {def.UnitRu}";

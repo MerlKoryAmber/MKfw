@@ -2,13 +2,18 @@ using Microsoft.EntityFrameworkCore;
 using MkFw.Contracts.Agent;
 using MkFw.Contracts.Apply;
 using MkFw.Server.Audit;
+using MkFw.Server.Auth;
+using MkFw.Server.Auth.Ad;
 using MkFw.Server.Data;
 using MkFw.Server.Data.Entities;
 using MkFw.Server.Users;
 
 namespace MkFw.Server.Settings;
 
-public sealed class SettingsService(MkFwDbContext db, IAuditService audit) : ISettingsService
+public sealed class SettingsService(
+    MkFwDbContext db,
+    IAuditService audit,
+    ISettingSecretProtector secrets) : ISettingsService
 {
     public async Task<string> GetStringAsync(string key, CancellationToken cancellationToken = default)
     {
@@ -48,19 +53,34 @@ public sealed class SettingsService(MkFwDbContext db, IAuditService audit) : ISe
         UserRole actorRole,
         CancellationToken cancellationToken = default)
     {
-        await ActorGuard.RequireActiveAdminAsync(db, updatedBy, actorRole, cancellationToken).ConfigureAwait(false);
+        await ActorGuard.RequirePermissionAsync(db, updatedBy, actorRole, PanelPermissions.SettingsEdit, cancellationToken)
+            .ConfigureAwait(false);
         var definition = SettingRegistry.GetRequired(key);
         Validate(definition, value);
         await ValidateAgentCertWindowAsync(key, value, cancellationToken).ConfigureAwait(false);
 
-        var before = await GetStringAsync(key, cancellationToken).ConfigureAwait(false);
+        var beforeRaw = await GetStringAsync(key, cancellationToken).ConfigureAwait(false);
+        var storeValue = value;
+        if (definition.ValueType == SettingValueType.Secret)
+        {
+            if (string.IsNullOrEmpty(value))
+            {
+                // пустая строка при «не менять» — вызывающий код не должен так сохранять; сброс — через Reset
+                storeValue = string.Empty;
+            }
+            else
+            {
+                storeValue = secrets.Protect(value);
+            }
+        }
+
         var row = await db.Settings.FirstOrDefaultAsync(x => x.Key == key, cancellationToken).ConfigureAwait(false);
         if (row is null)
         {
             row = new Setting
             {
                 Key = key,
-                Value = value,
+                Value = storeValue,
                 UpdatedAtUtc = DateTimeOffset.UtcNow,
                 UpdatedBy = updatedBy,
             };
@@ -68,16 +88,32 @@ public sealed class SettingsService(MkFwDbContext db, IAuditService audit) : ISe
         }
         else
         {
-            row.Value = value;
+            row.Value = storeValue;
             row.UpdatedAtUtc = DateTimeOffset.UtcNow;
             row.UpdatedBy = updatedBy;
         }
 
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
 
-        if (!string.Equals(before, value, StringComparison.Ordinal))
+        if (definition.ValueType == SettingValueType.Secret)
         {
-            await audit.WriteAsync(updatedBy, AuditActions.SettingChange, key, before: before, after: value, cancellationToken: cancellationToken)
+            var beforeSet = !string.IsNullOrEmpty(beforeRaw);
+            var afterSet = !string.IsNullOrEmpty(storeValue);
+            if (beforeSet != afterSet || (beforeSet && afterSet && !string.Equals(beforeRaw, storeValue, StringComparison.Ordinal)))
+            {
+                await audit.WriteAsync(
+                        updatedBy,
+                        AuditActions.SettingChange,
+                        key,
+                        before: beforeSet ? "задан" : "не задан",
+                        after: afterSet ? "задан" : "не задан",
+                        cancellationToken: cancellationToken)
+                    .ConfigureAwait(false);
+            }
+        }
+        else if (!string.Equals(beforeRaw, storeValue, StringComparison.Ordinal))
+        {
+            await audit.WriteAsync(updatedBy, AuditActions.SettingChange, key, before: beforeRaw, after: storeValue, cancellationToken: cancellationToken)
                 .ConfigureAwait(false);
         }
     }
@@ -91,6 +127,8 @@ public sealed class SettingsService(MkFwDbContext db, IAuditService audit) : ISe
         var definition = SettingRegistry.GetRequired(key);
         await SetAsync(key, definition.DefaultValue, updatedBy, actorRole, cancellationToken).ConfigureAwait(false);
     }
+
+    public bool IsSecretSet(string storedValue) => !string.IsNullOrEmpty(storedValue);
 
     internal static void Validate(SettingDefinition definition, string value)
     {
@@ -126,8 +164,11 @@ public sealed class SettingsService(MkFwDbContext db, IAuditService audit) : ISe
 
                 break;
 
+            case SettingValueType.Secret:
+                // пустой — очистка; иначе любая непустая строка
+                break;
+
             case SettingValueType.String:
-                // адрес для агентов вставляется в команды установки — только хост[:порт] (аудит 1b M1)
                 if (definition.Key == SettingRegistry.AgentPublicAddressKey
                     && !string.IsNullOrWhiteSpace(value)
                     && !AgentServerAddress.IsValid(value))
@@ -150,6 +191,20 @@ public sealed class SettingsService(MkFwDbContext db, IAuditService audit) : ISe
                     {
                         throw new ArgumentOutOfRangeException(null,
                             $"Настройка «{definition.DisplayNameRu}»: {portErr ?? "укажите хотя бы один порт (например 22,9090)."}");
+                    }
+                }
+
+                if (definition.Key == SettingRegistry.AdGroupRoleMapKey)
+                {
+                    _ = AdGroupRoleMap.Parse(value);
+                }
+
+                if (definition.Key == SettingRegistry.AdUserFilterKey)
+                {
+                    var filterErr = AdUserFilterValidator.Validate(value);
+                    if (filterErr is not null)
+                    {
+                        throw new ArgumentOutOfRangeException(null, filterErr);
                     }
                 }
 
