@@ -154,8 +154,10 @@ else
         var state = await AuthState.GetAuthenticationStateAsync();
         _actor = state.User.Identity?.Name ?? "";
         _actorRole = PanelClaims.GetRole(state.User) ?? UserRole.ReadOnly;
-        _canApply = PanelPermissions.Has(_actorRole, PanelPermissions.ApplyRequest);
         await ReloadAsync();
+        _canApply = _isUpdate
+            ? PanelPermissions.Has(_actorRole, PanelPermissions.AgentUpdateStart)
+            : PanelPermissions.Has(_actorRole, PanelPermissions.ApplyRequest);
         // Смена Id после старта опроса (навигация) — перезапуск без пререндера.
         if (_pollStarted && _polledId != Id)
         {

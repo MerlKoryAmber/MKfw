@@ -272,11 +272,15 @@ public sealed class Worker(
 
         // Опрос прошёл: незавершённое самообновление сверяем с версией сразу (до применения правил),
         // чтобы сбой apply не оставил новую версию без отметки update-ok и не вызвал откат сторожем.
+        // Пока идёт фоновое скачивание/подготовка — не трогаем Preparing (иначе Failed + снос updates).
         var updater = GetUpdater(opts, dataDir);
-        await RunUpdateStepAsync(
-                () => updater.ReconcileAsync(http, AgentIdentity.GetAgentVersion(), ct),
-                "сверка состояния обновления")
-            .ConfigureAwait(false);
+        if (!IsUpdateBusy)
+        {
+            await RunUpdateStepAsync(
+                    () => updater.ReconcileAsync(http, AgentIdentity.GetAgentVersion(), ct),
+                    "сверка состояния обновления")
+                .ConfigureAwait(false);
+        }
 
         if (poll.AwaitingApproval)
         {

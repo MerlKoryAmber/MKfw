@@ -75,21 +75,8 @@ public sealed class AgentAutoUpdateWorker(
         }
 
         var serverVersion = AgentInstallScripts.ProductVersion();
-        // не создавать повторно выкатку на ту же TargetAgentVersion, если предыдущая отменена/завершена
-        var alreadyTried = await db.Rollouts.AsNoTracking()
-            .AnyAsync(
-                r => r.Kind == RolloutKind.AgentUpdate
-                     && r.TargetAgentVersion == serverVersion
-                     && !active.Contains(r.Status),
-                ct)
-            .ConfigureAwait(false);
-        if (alreadyTried)
-        {
-            logger.LogDebug(
-                "Автообновление: выкатка на {Version} уже была (завершена/отменена) — новую не создаём",
-                serverVersion);
-            return;
-        }
+        // повторная автовыкатка на ту же версию — ок: исключаем только хосты с неуспехом на эту версию;
+        // новые/пропущенные подхватываются следующей проверкой
 
         var rollouts = scope.ServiceProvider.GetRequiredService<RolloutService>();
         var candidates = await rollouts.GetAgentUpdateCandidatesAsync(groupId: null, ct).ConfigureAwait(false);
@@ -111,6 +98,9 @@ public sealed class AgentAutoUpdateWorker(
         eligible = eligible.Where(c => !blockedSet.Contains(c.HostId)).ToList();
         if (eligible.Count == 0)
         {
+            logger.LogDebug(
+                "Автообновление: на {Version} нет кандидатов (все с неуспехом или уже на версии)",
+                serverVersion);
             return;
         }
 

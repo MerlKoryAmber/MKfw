@@ -5,7 +5,7 @@ namespace MkFw.Agent.Update;
 
 /// <summary>
 /// Как агент установлен: Windows → msi только если бинарник из <c>Program Files\MKFW\Agent</c>
-/// или продукт есть в реестре Uninstall; Linux → rpm (<c>rpm -qf</c>) / deb (<c>dpkg -S</c>).
+/// <b>и</b> продукт есть в реестре Uninstall; Linux → rpm (<c>rpm -qf</c>) / deb (<c>dpkg -S</c>).
 /// Не определилось (запуск из каталога сборки, tar) — null: самообновление недоступно.
 /// </summary>
 public static class PackageFormatDetector
@@ -27,7 +27,7 @@ public static class PackageFormatDetector
         if (isWindows ?? OperatingSystem.IsWindows())
         {
             var path = ownBinaryPath ?? Environment.ProcessPath;
-            var check = windowsMsiInstalled ?? IsWindowsMsiInstall;
+            var check = windowsMsiInstalled ?? (p => IsWindowsMsiInstall(p));
             return check(path) ? "msi" : null;
         }
 
@@ -55,34 +55,48 @@ public static class PackageFormatDetector
     }
 
     /// <summary>
-    /// MSI: путь под Program Files\MKFW\Agent либо ключ Uninstall с DisplayName «MK FW Agent».
+    /// MSI: путь под Program Files\MKFW\Agent <b>и</b> ключ Uninstall с DisplayName «MK FW Agent» (оба условия).
     /// </summary>
-    public static bool IsWindowsMsiInstall(string? ownBinaryPath)
+    public static bool IsWindowsMsiInstall(
+        string? ownBinaryPath,
+        Func<string, bool>? hasUninstallProduct = null)
     {
-        if (!string.IsNullOrWhiteSpace(ownBinaryPath))
+        if (!IsUnderMsiInstallDir(ownBinaryPath))
         {
-            try
-            {
-                var full = Path.GetFullPath(ownBinaryPath);
-                var pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
-                if (!string.IsNullOrEmpty(pf))
-                {
-                    var expected = Path.Combine(pf, "MKFW", "Agent");
-                    if (full.StartsWith(expected + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
-                        || full.StartsWith(expected + Path.AltDirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
-                        || string.Equals(Path.GetDirectoryName(full), expected, StringComparison.OrdinalIgnoreCase))
-                    {
-                        return true;
-                    }
-                }
-            }
-            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
-            {
-                // fall through
-            }
+            return false;
         }
 
-        return OperatingSystem.IsWindows() && HasUninstallProduct("MK FW Agent");
+        var checkProduct = hasUninstallProduct
+            ?? (static _ => OperatingSystem.IsWindows() && HasUninstallProduct("MK FW Agent"));
+        return checkProduct("MK FW Agent");
+    }
+
+    /// <summary>Бинарник лежит в каталоге установки MSI (Program Files\MKFW\Agent).</summary>
+    public static bool IsUnderMsiInstallDir(string? ownBinaryPath)
+    {
+        if (string.IsNullOrWhiteSpace(ownBinaryPath))
+        {
+            return false;
+        }
+
+        try
+        {
+            var full = Path.GetFullPath(ownBinaryPath);
+            var pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+            if (string.IsNullOrEmpty(pf))
+            {
+                return false;
+            }
+
+            var expected = Path.Combine(pf, "MKFW", "Agent");
+            return full.StartsWith(expected + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+                   || full.StartsWith(expected + Path.AltDirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+                   || string.Equals(Path.GetDirectoryName(full), expected, StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
     }
 
     [SupportedOSPlatform("windows")]

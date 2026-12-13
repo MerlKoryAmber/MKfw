@@ -108,3 +108,68 @@ Skipped (сырой лог): `WindowsEtwSmokeTests.Etw_sees_outbound_https_as_si
 ### 👀 Требует ручной проверки
 
 Выкладка + обновление Windows/Linux агента; отмена выкатки на Pending-хосте → после выхода на связь `agentUpdate` = null; Оператор не видит «Обновить агентов».
+
+---
+
+## Раунд 3 (14.12.2026 ~02:45 МСК)
+
+**Роль:** Cursor-строитель. **ТЗ:** `docs/cursor/TASK-cursor-agent-selfupdate-round3.md` (п.0a, 0b, 1–14). Версия **0.13.0**. Без push / main / лабы / MSI на рабочей машине / `C:\Code\fw`.
+
+### Сделано по пунктам
+
+| # | Суть | Итог |
+|---|------|------|
+| 0a | `EnumeratePackagesRoots` — symlink `current` → releases | `TryResolveReleasesRoot` + тест junction/realpath |
+| 0b | Относительный URL до Absolute (`file://` на Unix) | `TryResolveDownloadUri` + тест |
+| 1 | certutil без `skip=1` | исполняемый тест; H1 с инъекцией `skip=1` → `sha_mismatch` |
+| 2 | Сторож: wait → claim; без `OnBootSec` | скрипты + таймер; exec: ok в окне → без отката |
+| 3 | Reconcile не трогает Preparing при `_updateBusy` | Worker + lock на state |
+| 4 | `OutcomeDeadline` + `TimeoutStartSec` + wait already_claimed | Decide / unit / скрипты |
+| 5 | Отмена Sent — RequestId для позднего Installed | `CloseOpenHostUpdates(clearRequestId:)` |
+| 6 | Авто — только исключение Failed/RolledBack на версию | `AgentAutoUpdateWorker` + тест |
+| 7 | Continue/Retry/Cancel AgentUpdate → `Agents.Update` | mutations + UI + тест |
+| 8 | ConfirmInstall: код 0 без подтверждения → Fail | `WindowsUpdateInstaller` |
+| 9 | MSI: путь **и** реестр | `PackageFormatDetector` |
+| 10 | `ok_marker` + старая версия → срок → Failed | Decide |
+| 11 | Disarm при активном service → false | не сносит unit/`guard.sh` |
+| 12 | `(echo claimed)>"%STARTED%"` | Windows script |
+| 13 | `retry=manual` вместо ложного автоповтора | keep_task / Linux fail |
+| 14 | Таблица диалога без гориз. прокрутки | CSS + колонки |
+
+### Исполняемые тесты сторожа (сырые числа)
+
+| Набор | Failed | Passed | Skipped | Total |
+|-------|--------|--------|---------|-------|
+| `AgentSelfUpdateGuardExec*` | **0** | **12** | **0** | **12** |
+
+Сценарии: Linux — успех ok, откат, reinstall, sha_mismatch, ok в окне grace; Windows — успех ok, откат+хэш, H1 skip=1, 1618×retry, reinstall. Плюс 0a junction/releases.
+
+### Проверки (сырые числа)
+
+| Проверка | Результат |
+|----------|-----------|
+| `dotnet build` Server/Agent/Tests Release | **0** Warning(s), **0** Error(s) |
+| `dotnet test` Release | Failed: **0**, Passed: **564**, Skipped: **1**, Total: **565**, Duration: **1 m 57 s** |
+| `tools\publish.ps1` | exit **0**; версия **0.13.0** |
+| MSI | **29 936.0** КБ; ICE61 warning only |
+| RPM | **35 114.8** КБ |
+| DEB | **34 246.3** КБ |
+
+Skipped: `WindowsEtwSmokeTests.Etw_sees_outbound_https_as_single_connection_key`.
+
+### Навигация
+
+`tools\graphify.ps1` — снова `uv trampoline failed`; код по SKELETON + `rg`.
+
+### Хвосты раунда 3
+
+1. Живая проверка на win102/vm-188 после выкладки (InvalidRequest / NoRollbackPackage из 0a/0b).
+2. graphify venv в песочнице Cursor.
+
+### ✅ Проверено автоматически
+
+Сборка 0/0; полный test 564/0/1; guard exec 12/0/0; publish 0.13.0 с размерами выше.
+
+### 👀 Требует ручной проверки
+
+Выкладка на стенд + повтор выкатки обновления на win102 и vm-188; окно «Обновление агентов» на 1280×800 без гориз. прокрутки; Оператор не продолжает/не отменяет выкатку AgentUpdate.

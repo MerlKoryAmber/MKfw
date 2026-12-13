@@ -15,6 +15,10 @@ public sealed class WindowsUpdateInstaller(CommandRunner? runner = null, Func<Da
         @"Status\s*:\s*(Running|Выполняется)",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
+    private static readonly Regex LastResultOk = new(
+        @"Last\s+Result\s*:\s*(0|0x0)\b|Последний\s+результат\s*:\s*0\b",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
     private readonly CommandRunner _run = runner ?? UpdateCommands.Default;
     private readonly Func<DateTime> _localNow = localNow ?? (() => DateTime.Now);
 
@@ -76,19 +80,14 @@ public sealed class WindowsUpdateInstaller(CommandRunner? runner = null, Func<Da
                 ct)
             .ConfigureAwait(false);
 
-        // таймаут / ненулевой код /Run ≠ «не запустилась»: проверяем статус задачи и след msiexec/лога
-        if (code != 0)
+        // /Run код 0 ≠ «установка пошла»: проверяем Running / Last Result / лог / msiexec
+        var confirmed = await ConfirmInstallStartedAsync(plan, ct).ConfigureAwait(false);
+        if (!confirmed)
         {
-            var confirmed = await ConfirmInstallStartedAsync(plan, ct).ConfigureAwait(false);
-            if (!confirmed)
-            {
-                return UpdateStepResult.Fail($"schtasks /Run: код {code}. {Tail(stdout, stderr)}");
-            }
-        }
-        else
-        {
-            // даже при 0 — убедиться, что задача/установка пошла (не оставлять «тихий» сбой)
-            _ = await ConfirmInstallStartedAsync(plan, ct).ConfigureAwait(false);
+            return UpdateStepResult.Fail(
+                code == 0
+                    ? "schtasks /Run вернул 0, но установка не подтверждена (нет Running/лога/msiexec)."
+                    : $"schtasks /Run: код {code}. {Tail(stdout, stderr)}");
         }
 
         return UpdateStepResult.Success;
@@ -140,7 +139,7 @@ public sealed class WindowsUpdateInstaller(CommandRunner? runner = null, Func<Da
                     SchtasksTimeout,
                     ct)
                 .ConfigureAwait(false);
-            if (qCode == 0 && StatusRunning.IsMatch(qOut))
+            if (qCode == 0 && (StatusRunning.IsMatch(qOut) || LastResultOk.IsMatch(qOut)))
             {
                 return true;
             }
@@ -148,7 +147,7 @@ public sealed class WindowsUpdateInstaller(CommandRunner? runner = null, Func<Da
             await Task.Delay(500, ct).ConfigureAwait(false);
         }
 
-        // последнее: лог мог появиться в конце окна
+        // последнее: лог / exit могли появиться в конце окна
         return File.Exists(log) || File.Exists(exit);
     }
 

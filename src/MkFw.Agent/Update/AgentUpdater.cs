@@ -45,8 +45,11 @@ public sealed partial class AgentUpdater
     /// <summary>Запас сверх срока сторожа, прежде чем считать установку несостоявшейся.</summary>
     public static readonly TimeSpan InstallResultGrace = TimeSpan.FromMinutes(5);
 
-    /// <summary>Согласовано со сторожем: окно после StartWhenAvailable / OnBootSec.</summary>
+    /// <summary>Согласовано со сторожем: окно после StartWhenAvailable / перезагрузки.</summary>
     public const int DefaultBootGraceMinutes = UpdateGuardScripts.DefaultBootGraceMinutes;
+
+    /// <summary>Запас на шаги отката (msiexec/rpm) сверх дедлайна сторожа и boot-grace.</summary>
+    public static readonly TimeSpan GuardOutcomeAllowance = TimeSpan.FromMinutes(30);
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -67,6 +70,7 @@ public sealed partial class AgentUpdater
     private readonly string _statePath;
     private readonly string _updatesDir;
     private readonly string _okPath;
+    private readonly object _stateLock = new();
 
     public AgentUpdater(
         AgentOptions opts,
@@ -155,7 +159,8 @@ public sealed partial class AgentUpdater
 
     /// <summary>
     /// Адрес пакета: только <c>/api/agent/update/{версия}/{формат}</c> на сервере агента (относительный или того же узла).
-    /// Ничего из сети не попадает в командную строку — пути на диске строятся из проверенных версии и формата.
+    /// Сначала относительная форма (<c>/…</c>) — на Unix <c>Uri.TryCreate("/api/…", Absolute)</c> даёт <c>file:///…</c>.
+    /// Абсолютный — только http/https той же схемы и узла.
     /// </summary>
     public static bool TryResolveDownloadUri(string serverUrl, string? url, string version, string format, out Uri uri)
     {
@@ -170,9 +175,23 @@ public sealed partial class AgentUpdater
 
         var expected = $"/api/agent/update/{version}/{format}";
         url = url.Trim();
+
+        // относительный путь с ведущим «/» — до Uri.TryCreate Absolute (иначе file:// на Unix)
+        if (url.StartsWith('/'))
+        {
+            if (!string.Equals(url, expected, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            uri = new Uri(baseUri, expected.TrimStart('/'));
+            return true;
+        }
+
         if (Uri.TryCreate(url, UriKind.Absolute, out var abs))
         {
-            if (!string.Equals(abs.Scheme, baseUri.Scheme, StringComparison.OrdinalIgnoreCase)
+            if (abs.Scheme is not ("https" or "http")
+                || !string.Equals(abs.Scheme, baseUri.Scheme, StringComparison.OrdinalIgnoreCase)
                 || !string.Equals(abs.Host, baseUri.Host, StringComparison.OrdinalIgnoreCase)
                 || abs.Port != baseUri.Port
                 || !string.IsNullOrEmpty(abs.UserInfo)
@@ -187,8 +206,7 @@ public sealed partial class AgentUpdater
             return true;
         }
 
-        if (!string.Equals(url, expected, StringComparison.Ordinal)
-            && !string.Equals(url, expected.TrimStart('/'), StringComparison.Ordinal))
+        if (!string.Equals(url, expected.TrimStart('/'), StringComparison.Ordinal))
         {
             return false;
         }
@@ -212,7 +230,7 @@ public sealed partial class AgentUpdater
             return;
         }
 
-        var existing = UpdateStateStore.Read(_statePath);
+        var existing = LoadState();
         if (existing is not null && existing.RequestId == update.RequestId)
         {
             _logger.LogDebug("Обновление {RequestId} уже обработано ({Status}) — повтор игнорируется", update.RequestId, existing.Status);
@@ -502,7 +520,21 @@ public sealed partial class AgentUpdater
         }
     }
 
-    private void Save(UpdateState state) => UpdateStateStore.Write(_statePath, state);
+    private void Save(UpdateState state)
+    {
+        lock (_stateLock)
+        {
+            UpdateStateStore.Write(_statePath, state);
+        }
+    }
+
+    private UpdateState? LoadState()
+    {
+        lock (_stateLock)
+        {
+            return UpdateStateStore.Read(_statePath);
+        }
+    }
 
     private static string Trunc(string? value, int max) =>
         string.IsNullOrEmpty(value) ? "" : value.Length <= max ? value : value[..max];

@@ -1,5 +1,19 @@
 # Handoff — MK FW
 
+## 14.12.2026 ~02:45 МСК — самообновление агента раунд 3: РЕАЛИЗОВАНО НО НЕ ПРИНЯТО — ветка `feature/agent-selfupdate`, без push
+
+**Срез:** версия **0.13.0**, Cursor-строитель. ТЗ `docs/cursor/TASK-cursor-agent-selfupdate-round3.md`, отчёт `docs/agent_reports/agent-selfupdate/REPORT.md` (раздел «Раунд 3»).
+
+**Сделано (п.0a, 0b, 1–14):** releases через symlink `current`; относительный URL на Linux; сторож wait→claim, без OnBootSec, certutil без skip=1, 1618 без goto в (); `_updateBusy`+Reconcile; OutcomeDeadline; отмена Sent сохраняет RequestId; авто только exclude Failed; права Continue/Retry/Cancel = Agents.Update; ConfirmInstall строгий; MSI path∧registry; Disarm active→false; retry=manual; UI таблица; **исполняемые тесты скриптов** (`AgentSelfUpdateGuardExecTests`).
+
+**Проверки:** build 0/0; test Failed **0**, Passed **564**, Skipped **1**, Total **565**; guard exec Passed **12** / Skipped **0**; publish 0.13.0 (MSI 29936.0 / RPM 35114.8 / DEB 34246.3 КБ).
+
+**Не делалось:** push, merge в main, лаба, MSI/агент на рабочей машине, `C:\Code\fw`.
+
+**Хвосты:** живая проверка win102/vm-188 после выкладки (чинит 0a/0b); graphify uv trampoline.
+
+**Следующее:** верификация Claude (§26); приёмка владельцем; выкладка на стенд и повтор обновления агентов.
+
 ## 14.12.2026 ~03:10 МСК — самообновление агента раунд 2: РЕАЛИЗОВАНО НО НЕ ПРИНЯТО — ветка `feature/agent-selfupdate`, без push
 
 **Срез:** версия **0.13.0**, Cursor-строитель. ТЗ `docs/cursor/TASK-cursor-agent-selfupdate-round2.md`, отчёт `docs/agent_reports/agent-selfupdate/REPORT.md` (раздел «Раунд 2»).

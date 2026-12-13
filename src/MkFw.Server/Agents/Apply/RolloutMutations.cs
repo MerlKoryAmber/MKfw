@@ -260,9 +260,8 @@ internal static class RolloutMutations
         var db = sp.GetRequiredService<MkFwDbContext>();
         var audit = sp.GetRequiredService<IAuditService>();
 
-        await ActorGuard.RequirePermissionAsync(db, actorLogin, actorRole, PanelPermissions.ApplyRequest, ct)
-            .ConfigureAwait(false);
         var r = await LoadTrackedAsync(db, rolloutId, ct).ConfigureAwait(false);
+        await RequireRolloutActionPermissionAsync(db, actorLogin, actorRole, r.Kind, ct).ConfigureAwait(false);
         r.LastActor = actorLogin.Trim();
 
         if (r.Status == RolloutStatus.WaitingApproval)
@@ -338,9 +337,8 @@ internal static class RolloutMutations
         var db = sp.GetRequiredService<MkFwDbContext>();
         var audit = sp.GetRequiredService<IAuditService>();
 
-        await ActorGuard.RequirePermissionAsync(db, actorLogin, actorRole, PanelPermissions.ApplyRequest, ct)
-            .ConfigureAwait(false);
         var r = await LoadTrackedAsync(db, rolloutId, ct).ConfigureAwait(false);
+        await RequireRolloutActionPermissionAsync(db, actorLogin, actorRole, r.Kind, ct).ConfigureAwait(false);
         if (r.Status != RolloutStatus.Paused)
         {
             throw new InvalidOperationException("Повтор на сбойных — только на паузе.");
@@ -377,32 +375,36 @@ internal static class RolloutMutations
         var db = sp.GetRequiredService<MkFwDbContext>();
         var audit = sp.GetRequiredService<IAuditService>();
 
-        await ActorGuard.RequirePermissionAsync(db, actorLogin, actorRole, PanelPermissions.ApplyRequest, ct)
-            .ConfigureAwait(false);
         var r = await LoadTrackedAsync(db, rolloutId, ct).ConfigureAwait(false);
+        await RequireRolloutActionPermissionAsync(db, actorLogin, actorRole, r.Kind, ct).ConfigureAwait(false);
         if (!RolloutDisplay.ActiveStatuses.Contains(r.Status))
         {
             throw new InvalidOperationException("Выкатка уже завершена.");
         }
 
-        var closeHostIds = new List<Guid?>();
+        var closeQueued = new List<Guid?>();
+        var closeSentKeepRequest = new List<Guid?>();
         foreach (var h in r.Hosts.Where(h => h.Status == RolloutHostStatus.Queued))
         {
             h.Status = RolloutHostStatus.Skipped;
             h.FinishedAtUtc = DateTimeOffset.UtcNow;
             h.Error = "Отменено";
-            closeHostIds.Add(h.HostId);
+            closeQueued.Add(h.HostId);
         }
 
         foreach (var h in r.Hosts.Where(h => h.Status == RolloutHostStatus.Sent))
         {
             h.Error = "Отправлено (отмена после отправки)";
-            closeHostIds.Add(h.HostId);
+            closeSentKeepRequest.Add(h.HostId);
         }
 
         if (r.Kind == RolloutKind.AgentUpdate)
         {
-            await CloseOpenHostUpdatesAsync(db, closeHostIds, "Отменено", ct).ConfigureAwait(false);
+            // Queued: обнулить RequestId; Sent: оставить RequestId — принять поздний Installed/RolledBack
+            await CloseOpenHostUpdatesAsync(db, closeQueued, "Отменено", ct, clearRequestId: true)
+                .ConfigureAwait(false);
+            await CloseOpenHostUpdatesAsync(db, closeSentKeepRequest, "Отменено", ct, clearRequestId: false)
+                .ConfigureAwait(false);
         }
 
         r.Status = RolloutStatus.Cancelled;
@@ -468,12 +470,14 @@ internal static class RolloutMutations
     /// <summary>
     /// Отмена/пропуск/таймаут: закрыть открытый запрос обновления на хосте (Pending/Started),
     /// чтобы poll больше не отдавал AgentUpdate.
+    /// <paramref name="clearRequestId"/> = false — оставить RequestId (поздний Installed/RolledBack по тому же id).
     /// </summary>
     internal static async Task CloseOpenHostUpdatesAsync(
         MkFwDbContext db,
         IEnumerable<Guid?> hostIds,
         string reasonRu,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool clearRequestId = true)
     {
         var ids = hostIds.Where(id => id is not null).Select(id => id!.Value).Distinct().ToList();
         if (ids.Count == 0)
@@ -495,10 +499,26 @@ internal static class RolloutMutations
             host.UpdateReason = reasonRu.StartsWith("Истекло", StringComparison.Ordinal) ? "TimedOut" : "Cancelled";
             host.UpdateDetail = reasonRu;
             host.UpdateFinishedAtUtc = now;
-            host.UpdateRequestId = null;
+            if (clearRequestId)
+            {
+                host.UpdateRequestId = null;
+            }
+
             host.UpdateAllowNoRollback = false;
         }
     }
+
+    /// <summary>Выкатка политики — Apply.Request; обновление агента — Agents.Update.</summary>
+    private static Task RequireRolloutActionPermissionAsync(
+        MkFwDbContext db, string actorLogin, UserRole actorRole, RolloutKind kind, CancellationToken ct) =>
+        ActorGuard.RequirePermissionAsync(
+            db,
+            actorLogin,
+            actorRole,
+            kind == RolloutKind.AgentUpdate
+                ? PanelPermissions.AgentUpdateStart
+                : PanelPermissions.ApplyRequest,
+            ct);
 
     private static async Task<Rollout> LoadTrackedAsync(MkFwDbContext db, Guid id, CancellationToken ct) =>
         await db.Rollouts.Include(r => r.Hosts).FirstOrDefaultAsync(r => r.Id == id, ct).ConfigureAwait(false)

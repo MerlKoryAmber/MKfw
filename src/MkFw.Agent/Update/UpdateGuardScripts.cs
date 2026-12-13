@@ -52,6 +52,9 @@ public static class UpdateGuardScripts
     /// <summary>После StartWhenAvailable / перезагрузки: ещё N минут ждать update-ok, прежде чем откатывать.</summary>
     public const int DefaultBootGraceMinutes = 5;
 
+    /// <summary>Предельное ожидание already_claimed / TimeoutStartSec oneshot (секунды).</summary>
+    public const int GuardWaitDoneSeconds = 30 * 60;
+
     private static readonly Regex SafePathRegex = new(
         @"^[\p{L}\p{N} _\-.:\\/()]+$",
         RegexOptions.CultureInvariant | RegexOptions.Compiled);
@@ -84,8 +87,9 @@ public static class UpdateGuardScripts
     }
 
     /// <summary>
-    /// Сторож: атомарный захват <c>guard.started</c>; нет update-ok → /x нового → /i откатного (повтор 1618);
-    /// сбой /i → переустановка нового; задачу снимать только при успехе; <c>guard.done</c> с кодами.
+    /// Сторож: сначала ждёт boot-grace (проверяя update-ok без захвата); перед откатом атомарно
+    /// <c>guard.started</c>; нет update-ok → /x нового → /i откатного (повтор 1618); сбой /i →
+    /// переустановка нового; задачу снимать только при успехе; <c>guard.done</c> с кодами.
     /// </summary>
     public static string BuildWindowsGuardScript(UpdateScriptContext c)
     {
@@ -107,6 +111,7 @@ public static class UpdateGuardScripts
         var reinstallLog = Path.Combine(c.UpdatesDir, "guard-reinstall.log");
         var grace = Math.Clamp(c.BootGraceMinutes, 0, 60);
         var sha = c.RollbackSha256!.ToLowerInvariant();
+        var waitDoneSec = GuardWaitDoneSeconds;
 
         return Crlf(
             "@echo off",
@@ -123,22 +128,24 @@ public static class UpdateGuardScripts
             "set ROLLBACK_EXIT=",
             "set REINSTALL_EXIT=",
             "set OUTCOME=",
+            $"if exist \"%DONE%\" exit /b 0",
             $"if exist \"%OK%\" goto cleanup_ok",
             $"if exist \"%STARTED%\" goto already_claimed",
-            $"echo claimed>%STARTED%",
-            $"if exist \"%OK%\" (del /q \"%STARTED%\" 2>nul & goto cleanup_ok)",
-            $">>\"%LOG%\" echo guard: claimed, waiting boot-grace {grace} min for update-ok",
+            $">>\"%LOG%\" echo guard: waiting boot-grace {grace} min for update-ok before claim",
             $"set /a GRACE_LEFT={grace} * 60",
             ":grace_loop",
-            $"if exist \"%OK%\" (del /q \"%STARTED%\" 2>nul & goto cleanup_ok)",
+            $"if exist \"%OK%\" goto cleanup_ok",
             "if %GRACE_LEFT% LEQ 0 goto after_grace",
             "timeout /t 30 /nobreak >nul",
             "set /a GRACE_LEFT-=30",
             "goto grace_loop",
             ":after_grace",
+            $"if exist \"%OK%\" goto cleanup_ok",
+            $"if exist \"%STARTED%\" goto already_claimed",
+            $"(echo claimed)>\"%STARTED%\"",
             $"if exist \"%OK%\" (del /q \"%STARTED%\" 2>nul & goto cleanup_ok)",
-            $">>\"%LOG%\" echo guard: update-ok missing after grace, verifying rollback SHA-256",
-            "for /f \"skip=1 tokens=*\" %%H in ('certutil -hashfile \"%OLD%\" SHA256 ^| findstr /r /c:\"^[0-9A-Fa-f]*$\"') do set \"GOT_SHA=%%H\"",
+            $">>\"%LOG%\" echo guard: claimed, verifying rollback SHA-256",
+            "for /f \"tokens=*\" %%H in ('certutil -hashfile \"%OLD%\" SHA256 ^| findstr /r /c:\"^[0-9A-Fa-f][0-9A-Fa-f]*$\"') do set \"GOT_SHA=%%H\"",
             "if /I not \"%GOT_SHA%\"==\"%EXPECT_SHA%\" (",
             $"  >>\"%LOG%\" echo guard: rollback SHA mismatch",
             "  set OUTCOME=sha_mismatch",
@@ -151,10 +158,12 @@ public static class UpdateGuardScripts
             $"start \"\" /wait msiexec /x \"%NEW%\" /qn /norestart /l*v \"{uninstallLog}\"",
             "set UNINSTALL_EXIT=%ERRORLEVEL%",
             $">>\"%LOG%\" echo uninstall exit=%UNINSTALL_EXIT% try=%TRY%",
-            "if %UNINSTALL_EXIT%==1618 if %TRY% LSS " + MsiexecBusyRetries + " (",
-            $"  timeout /t {MsiexecBusyPauseSeconds} /nobreak >nul",
-            "  goto uninstall_retry",
-            ")",
+            // goto внутри (...) в cmd ломает разбор — ветвление без скобок
+            $"if not %UNINSTALL_EXIT%==1618 goto uninstall_done_retries",
+            $"if %TRY% GEQ " + MsiexecBusyRetries + " goto uninstall_done_retries",
+            $"timeout /t {MsiexecBusyPauseSeconds} /nobreak >nul",
+            "goto uninstall_retry",
+            ":uninstall_done_retries",
             "call :is_msi_ok %UNINSTALL_EXIT%",
             "if errorlevel 1 (",
             "  set OUTCOME=uninstall_failed",
@@ -166,10 +175,11 @@ public static class UpdateGuardScripts
             $"start \"\" /wait msiexec /i \"%OLD%\" /qn /norestart /l*v \"{rollbackLog}\"",
             "set ROLLBACK_EXIT=%ERRORLEVEL%",
             $">>\"%LOG%\" echo rollback install exit=%ROLLBACK_EXIT% try=%TRY%",
-            "if %ROLLBACK_EXIT%==1618 if %TRY% LSS " + MsiexecBusyRetries + " (",
-            $"  timeout /t {MsiexecBusyPauseSeconds} /nobreak >nul",
-            "  goto rollback_retry",
-            ")",
+            $"if not %ROLLBACK_EXIT%==1618 goto rollback_done_retries",
+            $"if %TRY% GEQ " + MsiexecBusyRetries + " goto rollback_done_retries",
+            $"timeout /t {MsiexecBusyPauseSeconds} /nobreak >nul",
+            "goto rollback_retry",
+            ":rollback_done_retries",
             "call :is_msi_ok %ROLLBACK_EXIT%",
             "if not errorlevel 1 (",
             "  set OUTCOME=rollback_ok",
@@ -182,10 +192,11 @@ public static class UpdateGuardScripts
             $"start \"\" /wait msiexec /i \"%NEW%\" /qn /norestart /l*v \"{reinstallLog}\"",
             "set REINSTALL_EXIT=%ERRORLEVEL%",
             $">>\"%LOG%\" echo reinstall exit=%REINSTALL_EXIT% try=%TRY%",
-            "if %REINSTALL_EXIT%==1618 if %TRY% LSS " + MsiexecBusyRetries + " (",
-            $"  timeout /t {MsiexecBusyPauseSeconds} /nobreak >nul",
-            "  goto reinstall_retry",
-            ")",
+            $"if not %REINSTALL_EXIT%==1618 goto reinstall_done_retries",
+            $"if %TRY% GEQ " + MsiexecBusyRetries + " goto reinstall_done_retries",
+            $"timeout /t {MsiexecBusyPauseSeconds} /nobreak >nul",
+            "goto reinstall_retry",
+            ":reinstall_done_retries",
             "call :is_msi_ok %REINSTALL_EXIT%",
             "if not errorlevel 1 (",
             "  set OUTCOME=rollback_failed_reinstall_ok",
@@ -198,7 +209,8 @@ public static class UpdateGuardScripts
             $"schtasks /Delete /TN \"{WindowsGuardTaskName}\" /F >nul 2>&1",
             "exit /b 0",
             ":write_done_keep_task",
-            $"((echo outcome=%OUTCOME%) & (echo uninstall_exit=%UNINSTALL_EXIT%) & (echo rollback_exit=%ROLLBACK_EXIT%) & (echo reinstall_exit=%REINSTALL_EXIT%)) >\"%DONE%\"",
+            $">>\"%LOG%\" echo guard: keep task for manual schtasks /Run (no auto-retry trigger)",
+            $"((echo outcome=%OUTCOME%) & (echo uninstall_exit=%UNINSTALL_EXIT%) & (echo rollback_exit=%ROLLBACK_EXIT%) & (echo reinstall_exit=%REINSTALL_EXIT%) & (echo retry=manual)) >\"%DONE%\"",
             "exit /b 1",
             ":cleanup_ok",
             "set OUTCOME=ok_marker",
@@ -207,10 +219,17 @@ public static class UpdateGuardScripts
             "exit /b 0",
             ":already_claimed",
             $">>\"%LOG%\" echo guard: already claimed, waiting for guard.done",
+            $"set /a WAIT_LEFT={waitDoneSec}",
             ":wait_done_loop",
             $"if exist \"%DONE%\" exit /b 0",
             $"if exist \"%OK%\" exit /b 0",
+            "if %WAIT_LEFT% LEQ 0 (",
+            $"  >>\"%LOG%\" echo guard: wait for done timed out",
+            "  set OUTCOME=outcome_unknown",
+            "  goto write_done_keep_task",
+            ")",
             "timeout /t 15 /nobreak >nul",
+            "set /a WAIT_LEFT-=15",
             "goto wait_done_loop",
             ":is_msi_ok",
             "if \"%~1\"==\"0\" exit /b 0",
@@ -280,7 +299,10 @@ public static class UpdateGuardScripts
             "exit \"$RC\"");
     }
 
-    /// <summary>Сторож: захват guard.started, grace, SHA-256, откат; guard.done с кодами; юниты снимает disarm агента.</summary>
+    /// <summary>
+    /// Сторож: сначала boot-grace без захвата; перед откатом атомарно guard.started;
+    /// SHA-256, откат; guard.done с кодами; юниты снимает disarm агента.
+    /// </summary>
     public static string BuildLinuxGuardScript(UpdateScriptContext c)
     {
         if (string.IsNullOrEmpty(c.RollbackPackagePath))
@@ -300,6 +322,7 @@ public static class UpdateGuardScripts
         var sha = c.RollbackSha256!.ToLowerInvariant();
         var rbCmd = LinuxInstallCommand(c.Format, c.RollbackPackagePath, oldPackage: true);
         var newCmd = LinuxInstallCommand(c.Format, c.NewPackagePath, oldPackage: false);
+        var waitDone = GuardWaitDoneSeconds;
 
         return Lf(
             "#!/bin/sh",
@@ -318,23 +341,36 @@ public static class UpdateGuardScripts
             "write_done() {",
             $"  printf 'outcome=%s\\nuninstall_exit=%s\\nrollback_exit=%s\\nreinstall_exit=%s\\n' \"$OUTCOME\" \"$UNINSTALL_EXIT\" \"$ROLLBACK_EXIT\" \"$REINSTALL_EXIT\" >\"$DONE\"",
             "}",
+            "if [ -e \"$DONE\" ]; then exit 0; fi",
             "if [ -e \"$OK\" ]; then OUTCOME=ok_marker; write_done; exit 0; fi",
             "if [ -e \"$STARTED\" ]; then",
             "  echo 'guard: already claimed, waiting for guard.done' >>\"$LOG\"",
-            "  while [ ! -e \"$DONE\" ] && [ ! -e \"$OK\" ]; do sleep 15; done",
+            $"  WAIT_LEFT={waitDone}",
+            "  while [ ! -e \"$DONE\" ] && [ ! -e \"$OK\" ] && [ \"$WAIT_LEFT\" -gt 0 ]; do",
+            "    sleep 15",
+            "    WAIT_LEFT=$((WAIT_LEFT - 15))",
+            "  done",
+            "  if [ -e \"$DONE\" ] || [ -e \"$OK\" ]; then exit 0; fi",
+            "  echo 'guard: wait for done timed out' >>\"$LOG\"",
+            "  OUTCOME=outcome_unknown",
+            "  write_done",
+            "  exit 1",
+            "fi",
+            $"echo 'guard: waiting boot-grace {grace} min for update-ok before claim' >>\"$LOG\"",
+            $"GRACE_LEFT={grace * 60}",
+            "while [ \"$GRACE_LEFT\" -gt 0 ]; do",
+            "  if [ -e \"$OK\" ]; then OUTCOME=ok_marker; write_done; exit 0; fi",
+            "  sleep 30",
+            "  GRACE_LEFT=$((GRACE_LEFT - 30))",
+            "done",
+            "if [ -e \"$OK\" ]; then OUTCOME=ok_marker; write_done; exit 0; fi",
+            "if [ -e \"$STARTED\" ]; then",
+            "  echo 'guard: already claimed after grace' >>\"$LOG\"",
             "  exit 0",
             "fi",
             "echo claimed >\"$STARTED\" || exit 1",
             "if [ -e \"$OK\" ]; then rm -f \"$STARTED\"; OUTCOME=ok_marker; write_done; exit 0; fi",
-            $"echo 'guard: claimed, waiting boot-grace {grace} min for update-ok' >>\"$LOG\"",
-            $"GRACE_LEFT={grace * 60}",
-            "while [ \"$GRACE_LEFT\" -gt 0 ]; do",
-            "  if [ -e \"$OK\" ]; then rm -f \"$STARTED\"; OUTCOME=ok_marker; write_done; exit 0; fi",
-            "  sleep 30",
-            "  GRACE_LEFT=$((GRACE_LEFT - 30))",
-            "done",
-            "if [ -e \"$OK\" ]; then rm -f \"$STARTED\"; OUTCOME=ok_marker; write_done; exit 0; fi",
-            "echo 'guard: verifying rollback SHA-256' >>\"$LOG\"",
+            "echo 'guard: claimed, verifying rollback SHA-256' >>\"$LOG\"",
             "GOT_SHA=$(sha256sum \"$OLD\" | awk '{print $1}')",
             "if [ \"$GOT_SHA\" != \"$EXPECT_SHA\" ]; then",
             "  echo 'guard: rollback SHA mismatch' >>\"$LOG\"",
@@ -363,7 +399,8 @@ public static class UpdateGuardScripts
             "  exit 0",
             "fi",
             "OUTCOME=rollback_failed_reinstall_failed",
-            "write_done",
+            "echo 'guard: rollback failed; timer already fired — no auto-retry (retry=manual)' >>\"$LOG\"",
+            "printf 'outcome=%s\\nuninstall_exit=%s\\nrollback_exit=%s\\nreinstall_exit=%s\\nretry=manual\\n' \"$OUTCOME\" \"$UNINSTALL_EXIT\" \"$ROLLBACK_EXIT\" \"$REINSTALL_EXIT\" >\"$DONE\"",
             "exit 1");
     }
 
@@ -375,23 +412,26 @@ public static class UpdateGuardScripts
         "",
         "[Service]",
         "Type=oneshot",
+        $"TimeoutStartSec={GuardWaitDoneSeconds}",
         $"ExecStart=/bin/sh {scriptPath}",
         "",
         "[Install]",
         "WantedBy=multi-user.target");
 
-    /// <summary>Таймер сторожа: срабатывание через N минут после активации (+ OnBootSec при опоздании).</summary>
+    /// <summary>
+    /// Таймер сторожа: только OnActiveSec от момента постановки + Persistent
+    /// (без OnBootSec — иначе на хосте с аптаймом &gt; N мин срабатывает сразу при enable --now).
+    /// </summary>
     public static string BuildLinuxGuardTimerUnit(int guardMinutes, int bootGraceMinutes)
     {
+        _ = bootGraceMinutes; // boot-grace теперь внутри скрипта, не в таймере
         var onActive = Math.Max(1, guardMinutes);
-        var onBoot = Math.Max(1, bootGraceMinutes);
         return Lf(
             "[Unit]",
             "Description=MK FW agent self-update guard timer",
             "",
             "[Timer]",
             $"OnActiveSec={onActive.ToString(CultureInfo.InvariantCulture)}min",
-            $"OnBootSec={onBoot.ToString(CultureInfo.InvariantCulture)}min",
             "AccuracySec=30s",
             "Persistent=true",
             "Unit=" + LinuxGuardUnit + ".service",

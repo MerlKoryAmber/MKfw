@@ -9,7 +9,7 @@
 @if (_visible)
 {
     <div class="modal-backdrop" @onclick="Close">
-        <div class="modal-card panel-card" style="max-width:760px;max-height:90vh;overflow:auto;" @onclick:stopPropagation="true">
+        <div class="modal-card panel-card agent-update-dialog" style="max-width:720px;max-height:90vh;overflow:auto;" @onclick:stopPropagation="true">
             <h2 class="modal-title">Обновление агентов</h2>
             <p class="field-hint">
                 Целевая версия — версия этого сервера: <strong>@_targetVersion</strong>. Отметьте пробные хосты (минимум 1).
@@ -32,32 +32,32 @@
             }
             else
             {
-                <div class="table-wrap">
-                    <table class="data-table">
+                <div class="table-wrap agent-update-hosts">
+                    <table class="data-table agent-update-table">
                         <thead>
                             <tr>
-                                <th>Пробный</th>
-                                <th>Хост</th>
-                                <th>ОС</th>
-                                <th>Версия агента</th>
-                                <th>Связь</th>
-                                <th>Примечание</th>
+                                <th class="col-pilot">Пробный</th>
+                                <th class="col-host">Хост</th>
+                                <th class="col-os">ОС</th>
+                                <th class="col-ver">Версия</th>
+                                <th class="col-link">Связь</th>
+                                <th class="col-note">Примечание</th>
                             </tr>
                         </thead>
                         <tbody>
                         @foreach (var c in Eligible)
                         {
                             <tr>
-                                <td>
+                                <td class="col-pilot">
                                     <label class="field-check">
                                         <input type="checkbox" checked="@_pilotIds.Contains(c.HostId)" @onchange="e => TogglePilot(c.HostId, e.Value)" />
                                     </label>
                                 </td>
-                                <td>@c.Hostname</td>
-                                <td>@(c.OsFamily == OsFamily.Windows ? "Windows" : "Linux")</td>
-                                <td>@c.AgentVersion</td>
-                                <td>@(c.Online ? "В сети" : "Не в сети")</td>
-                                <td>@c.NoteRu</td>
+                                <td class="col-host">@c.Hostname</td>
+                                <td class="col-os">@(c.OsFamily == OsFamily.Windows ? "Win" : "Linux")</td>
+                                <td class="col-ver">@c.AgentVersion</td>
+                                <td class="col-link">@(c.Online ? "Онлайн" : "Офлайн")</td>
+                                <td class="col-note">@c.NoteRu</td>
                             </tr>
                         }
                         </tbody>

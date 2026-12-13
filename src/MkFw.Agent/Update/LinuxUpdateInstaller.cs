@@ -106,8 +106,9 @@ public sealed class LinuxUpdateInstaller(CommandRunner? runner = null) : IUpdate
             .ConfigureAwait(false);
         if (activeCode == 0)
         {
-            // откат идёт — unit-файлы пока не трогаем; таймер уже снят
-            return true;
+            // откат идёт — unit-файлы и guard.sh не трогаем (иначе ExecStart на удалённый скрипт);
+            // false → ProcessTerminalAsync не чистит updates, повторит disarm на следующем опросе
+            return false;
         }
 
         await _run("systemctl", ["stop", UpdateGuardScripts.LinuxGuardUnit + ".service"], SystemdTimeout, ct)

@@ -35,6 +35,15 @@ public sealed partial class AgentUpdater
         @"(?i)\b(token|password|secret)\b(\s*[=:]\s*)\S+",
         RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
+    /// <summary>
+    /// Предельный срок ожидания итога: дедлайн сторожа + InstallResultGrace + boot-grace + запас на откат.
+    /// </summary>
+    public static DateTimeOffset OutcomeDeadline(UpdateState state) =>
+        (state.GuardDeadlineUtc ?? state.StartedAtUtc.AddMinutes(state.GuardMinutes))
+        + InstallResultGrace
+        + TimeSpan.FromMinutes(DefaultBootGraceMinutes)
+        + GuardOutcomeAllowance;
+
     /// <summary>Чистая логика: сверка состояния установки с текущей версией (для автотестов).</summary>
     public static ReconcileAction Decide(
         UpdateState state,
@@ -45,12 +54,14 @@ public sealed partial class AgentUpdater
         GuardDoneInfo? guardInfo = null,
         bool guardStarted = false)
     {
+        var pastDeadline = now > OutcomeDeadline(state);
+
         if (AgentVersion.Compare(currentVersion, state.ToVersion) == 0 && AgentVersion.IsValid(currentVersion))
         {
             // сторож уже захватил решение — не считаем успех, пока не будет guard.done / снятия
             if (guardStarted && !guardDone)
             {
-                return ReconcileAction.Wait;
+                return pastDeadline ? ReconcileAction.InstallFailed : ReconcileAction.Wait;
             }
 
             return ReconcileAction.Succeeded;
@@ -75,8 +86,8 @@ public sealed partial class AgentUpdater
 
             if (guardInfo.OkMarker)
             {
-                // сторож увидел update-ok; версия всё ещё старая — ждём/сбой по сроку
-                return ReconcileAction.Wait;
+                // сторож увидел update-ok; версия всё ещё старая — ждать до срока, иначе Failed
+                return pastDeadline ? ReconcileAction.InstallFailed : ReconcileAction.Wait;
             }
 
             return guardInfo.RollbackSucceeded ? ReconcileAction.RolledBack : ReconcileAction.InstallFailed;
@@ -87,11 +98,7 @@ public sealed partial class AgentUpdater
             return ReconcileAction.InstallFailed;
         }
 
-        // срок = дедлайн сторожа + grace + boot-grace (StartWhenAvailable / OnBootSec)
-        var deadline = (state.GuardDeadlineUtc ?? state.StartedAtUtc.AddMinutes(state.GuardMinutes))
-                       + InstallResultGrace
-                       + TimeSpan.FromMinutes(DefaultBootGraceMinutes);
-        return now > deadline ? ReconcileAction.InstallFailed : ReconcileAction.Wait;
+        return pastDeadline ? ReconcileAction.InstallFailed : ReconcileAction.Wait;
     }
 
     /// <summary>
@@ -100,7 +107,7 @@ public sealed partial class AgentUpdater
     /// </summary>
     public async Task ReconcileAsync(HttpClient http, string currentVersion, CancellationToken ct)
     {
-        var state = UpdateStateStore.Read(_statePath);
+        var state = LoadState();
         if (state is null)
         {
             return;
@@ -109,6 +116,7 @@ public sealed partial class AgentUpdater
         if (state.Status == UpdateStatus.Preparing)
         {
             // подготовка выполняется внутри HandleAsync; если мы здесь — процесс перезапускали
+            // (при живой фоновой задаче Worker не вызывает Reconcile — см. _updateBusy)
             await FinishAsync(http, state, UpdateStatus.Failed, UpdateReason.Interrupted,
                 "Подготовка обновления прервана перезапуском агента.", ct).ConfigureAwait(false);
             return;
@@ -178,8 +186,11 @@ public sealed partial class AgentUpdater
 
             case ReconcileAction.InstallFailed:
                 _logger.LogWarning("Обновление {From} → {To} не удалось", state.FromVersion, state.ToVersion);
-                await FinishAsync(http, state, UpdateStatus.Failed, UpdateReason.InstallFailed,
-                    BuildDetail(guardInfo), ct).ConfigureAwait(false);
+                var failDetail = guardStarted && !guardDone
+                    ? "Итог неизвестен: сторож не завершился в срок."
+                    : BuildDetail(guardInfo);
+                await FinishAsync(http, state, UpdateStatus.Failed, UpdateReason.InstallFailed, failDetail, ct)
+                    .ConfigureAwait(false);
                 return;
 
             default:

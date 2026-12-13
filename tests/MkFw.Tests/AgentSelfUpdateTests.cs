@@ -251,14 +251,18 @@ public sealed class AgentSelfUpdateTests
         Assert.Contains("write_done_keep_task", guard, StringComparison.Ordinal);
         Assert.DoesNotContain("MKFW_KEEP_DATA", guard, StringComparison.Ordinal);
 
-        var claim = guard.IndexOf("echo claimed>", StringComparison.Ordinal);
+        Assert.Contains("(echo claimed)>\"%STARTED%\"", guard, StringComparison.Ordinal);
+        Assert.DoesNotContain("skip=1", guard, StringComparison.Ordinal);
+        Assert.Contains("retry=manual", guard, StringComparison.Ordinal);
+        var wait = guard.IndexOf("waiting boot-grace", StringComparison.Ordinal);
+        var claim = guard.IndexOf("(echo claimed)>", StringComparison.Ordinal);
         var sha = guard.IndexOf("certutil -hashfile", StringComparison.Ordinal);
         var uninstall = guard.IndexOf("msiexec /x \"%NEW%\"", StringComparison.Ordinal);
         var rollback = guard.IndexOf("msiexec /i \"%OLD%\"", StringComparison.Ordinal);
         var reinstall = guard.IndexOf("msiexec /i \"%NEW%\"", StringComparison.Ordinal);
         var deleteTask = guard.IndexOf($"schtasks /Delete /TN \"{UpdateGuardScripts.WindowsGuardTaskName}\"", StringComparison.Ordinal);
-        Assert.True(claim >= 0 && sha > claim && uninstall > sha && rollback > uninstall && reinstall > rollback,
-            $"порядок: claim={claim} sha={sha} /x={uninstall} /i old={rollback} /i new={reinstall}");
+        Assert.True(wait >= 0 && claim > wait && sha > claim && uninstall > sha && rollback > uninstall && reinstall > rollback,
+            $"порядок: wait={wait} claim={claim} sha={sha} /x={uninstall} /i old={rollback} /i new={reinstall}");
         Assert.True(deleteTask > 0, "снятие задачи только в ветках успеха");
         var keepStart = guard.IndexOf(":write_done_keep_task", StringComparison.Ordinal);
         var keepEnd = guard.IndexOf(":cleanup_ok", StringComparison.Ordinal);
@@ -300,8 +304,9 @@ public sealed class AgentSelfUpdateTests
         Assert.Contains("ExecStart=/bin/sh /var/lib/mkfw-agent/updates/guard.sh", unit, StringComparison.Ordinal);
         var timer = UpdateGuardScripts.BuildLinuxGuardTimerUnit(10, 5);
         Assert.Contains("OnActiveSec=10min", timer, StringComparison.Ordinal);
-        Assert.Contains("OnBootSec=5min", timer, StringComparison.Ordinal);
+        Assert.DoesNotContain("OnBootSec", timer, StringComparison.Ordinal);
         Assert.Contains("Persistent=true", timer, StringComparison.Ordinal);
+        Assert.Contains("TimeoutStartSec=", unit, StringComparison.Ordinal);
         Assert.Equal("/etc/systemd/system/mkfw-agent-update-guard.service", UpdateGuardScripts.LinuxGuardUnitPath);
         Assert.Equal("/etc/systemd/system/mkfw-agent-update-guard.timer", UpdateGuardScripts.LinuxGuardTimerPath);
     }
@@ -418,7 +423,8 @@ public sealed class AgentSelfUpdateTests
 
                 return Task.FromResult((args.Contains("is-active") ? 1 : 0, "", ""));
             };
-            Assert.True(await new LinuxUpdateInstaller(disarmRunner).DisarmGuardAsync(default));
+            // сервис активен — disarm = false (не удалять unit/guard.sh), таймер снят
+            Assert.False(await new LinuxUpdateInstaller(disarmRunner).DisarmGuardAsync(default));
             Assert.Contains(calls, c => c.Contains("stop " + UpdateGuardScripts.LinuxGuardUnit + ".timer", StringComparison.Ordinal));
             Assert.DoesNotContain(calls, c => c.Contains("stop " + UpdateGuardScripts.LinuxGuardUnit + ".service", StringComparison.Ordinal)
                                               && !c.Contains("is-active", StringComparison.Ordinal));

@@ -400,6 +400,28 @@ a:hover { color: var(--ir-accent-hover); }
   overflow-x: auto;
 }
 
+/* Окно «Обновление агентов»: таблица без гориз. прокрутки на ~1280×800 */
+.agent-update-dialog .agent-update-hosts {
+  overflow-x: hidden;
+}
+.agent-update-table {
+  table-layout: fixed;
+  width: 100%;
+  font-size: 12px;
+}
+.agent-update-table th,
+.agent-update-table td {
+  padding: 6px 6px;
+  word-wrap: break-word;
+  overflow-wrap: anywhere;
+}
+.agent-update-table .col-pilot { width: 52px; }
+.agent-update-table .col-host { width: 22%; }
+.agent-update-table .col-os { width: 52px; }
+.agent-update-table .col-ver { width: 72px; }
+.agent-update-table .col-link { width: 64px; }
+.agent-update-table .col-note { width: auto; }
+
 .data-table {
   width: 100%;
   border-collapse: collapse;

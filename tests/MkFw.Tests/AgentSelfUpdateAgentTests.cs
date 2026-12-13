@@ -394,13 +394,49 @@ public sealed class AgentSelfUpdateAgentTests : IDisposable
     public void Decide_итога_нет_ждём_до_срока_сторожа_плюс_запас_и_boot_grace_потом_сбой()
     {
         var s = State();
-        var deadline = T0.AddMinutes(10) + AgentUpdater.InstallResultGrace
-                       + TimeSpan.FromMinutes(AgentUpdater.DefaultBootGraceMinutes);
+        var deadline = AgentUpdater.OutcomeDeadline(s);
         Assert.Equal(ReconcileAction.Wait, AgentUpdater.Decide(s, Current, T0.AddMinutes(3), false, null));
         Assert.Equal(ReconcileAction.Wait, AgentUpdater.Decide(s, Current, deadline, false, null));
         Assert.Equal(
             ReconcileAction.InstallFailed,
             AgentUpdater.Decide(s, Current, deadline + TimeSpan.FromSeconds(1), false, null));
+    }
+
+    [Fact]
+    public void Decide_ok_marker_при_старой_версии_после_срока_Failed()
+    {
+        var s = State();
+        var info = new GuardDoneInfo("ok_marker", null, null, null);
+        Assert.Equal(
+            ReconcileAction.Wait,
+            AgentUpdater.Decide(s, Current, T0.AddMinutes(1), true, null, info));
+        Assert.Equal(
+            ReconcileAction.InstallFailed,
+            AgentUpdater.Decide(s, Current, AgentUpdater.OutcomeDeadline(s).AddSeconds(1), true, null, info));
+    }
+
+    [Fact]
+    public void Decide_guard_started_на_новой_версии_после_срока_Failed()
+    {
+        var s = State();
+        Assert.Equal(
+            ReconcileAction.Wait,
+            AgentUpdater.Decide(s, Target, T0.AddMinutes(1), false, null, null, guardStarted: true));
+        Assert.Equal(
+            ReconcileAction.InstallFailed,
+            AgentUpdater.Decide(s, Target, AgentUpdater.OutcomeDeadline(s).AddSeconds(1), false, null, null, guardStarted: true));
+    }
+
+    [Fact]
+    public void TryResolveDownloadUri_относительный_до_Absolute_file_схемы()
+    {
+        // как на Unix: Absolute от "/api/…" даёт file:///api/… — такой абсолютный отвергаем;
+        // относительный с ведущим / — принимаем
+        Assert.False(AgentUpdater.TryResolveDownloadUri(
+            Server, "file:///api/agent/update/0.13.1/rpm", Target, "rpm", out _));
+        Assert.True(AgentUpdater.TryResolveDownloadUri(
+            Server, "/api/agent/update/0.13.1/rpm", Target, "rpm", out var rel));
+        Assert.Equal(Uri.UriSchemeHttps, rel.Scheme);
     }
 
     [Fact]

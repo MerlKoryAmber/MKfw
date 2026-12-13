@@ -79,27 +79,21 @@ public sealed partial class AgentUpdatePackageService
     /// <summary>
     /// Каталоги agents/packages: текущий релиз + соседние /opt/mkfw/releases/&lt;x.y.z&gt;/agents/packages.
     /// Dev (нет структуры releases) — только текущий PackagesRoot.
+    /// <paramref name="baseDirectory"/> — для тестов; иначе <see cref="AppContext.BaseDirectory"/>
+    /// (symlink <c>current</c> разрешается до каталога релиза).
     /// </summary>
-    public static IEnumerable<string> EnumeratePackagesRoots()
+    public static IEnumerable<string> EnumeratePackagesRoots(string? baseDirectory = null)
     {
         var current = AgentInstallScripts.PackagesRoot();
         yield return current;
 
-        var baseDir = Path.GetFullPath(AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
-        var releaseDir = Directory.GetParent(baseDir);
-        var releasesRoot = releaseDir?.Parent;
-        if (releaseDir is null || releasesRoot is null)
+        var releasesRoot = TryResolveReleasesRoot(baseDirectory ?? AppContext.BaseDirectory);
+        if (releasesRoot is null)
         {
             yield break;
         }
 
-        if (!string.Equals(releasesRoot.Name, "releases", StringComparison.OrdinalIgnoreCase)
-            && !LooksLikeReleasesLayout(releasesRoot.FullName))
-        {
-            yield break;
-        }
-
-        foreach (var dir in Directory.EnumerateDirectories(releasesRoot.FullName))
+        foreach (var dir in Directory.EnumerateDirectories(releasesRoot))
         {
             var name = Path.GetFileName(dir);
             if (!AgentVersion.IsValid(name))
@@ -113,6 +107,62 @@ public sealed partial class AgentUpdatePackageService
             {
                 yield return packages;
             }
+        }
+    }
+
+    /// <summary>
+    /// Каталог <c>releases</c>: родитель каталога релиза после разрешения symlink
+    /// (<c>/opt/mkfw/current</c> → <c>/opt/mkfw/releases/0.13.1</c> → родитель <c>releases</c>).
+    /// </summary>
+    public static string? TryResolveReleasesRoot(string baseDirectory)
+    {
+        try
+        {
+            var trimmed = baseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            if (string.IsNullOrWhiteSpace(trimmed))
+            {
+                return null;
+            }
+
+            var info = new DirectoryInfo(Path.GetFullPath(trimmed));
+            if (!info.Exists)
+            {
+                return null;
+            }
+
+            // current → releases/<ver>: ResolveLinkTarget на самом каталоге
+            DirectoryInfo releaseDir = info;
+            try
+            {
+                if (info.LinkTarget is not null
+                    && info.ResolveLinkTarget(returnFinalTarget: true) is DirectoryInfo resolved
+                    && resolved.Exists)
+                {
+                    releaseDir = resolved;
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+            {
+                // нет symlink / платформа не умеет — берём как есть
+            }
+
+            var releasesRoot = releaseDir.Parent;
+            if (releasesRoot is null)
+            {
+                return null;
+            }
+
+            if (!string.Equals(releasesRoot.Name, "releases", StringComparison.OrdinalIgnoreCase)
+                && !LooksLikeReleasesLayout(releasesRoot.FullName))
+            {
+                return null;
+            }
+
+            return releasesRoot.FullName;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return null;
         }
     }
 

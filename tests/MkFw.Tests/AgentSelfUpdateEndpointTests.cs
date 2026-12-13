@@ -333,23 +333,28 @@ public sealed class AgentSelfUpdateEndpointTests : IClassFixture<MkFwWebApplicat
     }
 
     [Fact]
-    public void PackageFormatDetector_Windows_msi_только_из_ProgramFiles_или_реестра()
+    public void PackageFormatDetector_Windows_msi_только_путь_И_реестр()
     {
+        var pfPath = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "MKFW", "Agent", "mkfw-agent.exe");
+        var other = Path.Combine(Path.GetTempPath(), "mkfw-agent.exe");
+
+        Assert.True(PackageFormatDetector.IsUnderMsiInstallDir(pfPath));
+        Assert.False(PackageFormatDetector.IsUnderMsiInstallDir(other));
+        // И: путь MSI + продукт в реестре
+        Assert.True(PackageFormatDetector.IsWindowsMsiInstall(pfPath, _ => true));
+        Assert.False(PackageFormatDetector.IsWindowsMsiInstall(pfPath, _ => false));
+        Assert.False(PackageFormatDetector.IsWindowsMsiInstall(other, _ => true));
+
+        // Detect: windowsMsiInstalled подменяет проверку целиком (как в проде IsWindowsMsiInstall)
         Assert.Equal("msi", PackageFormatDetector.Detect(
-            ownBinaryPath: Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "MKFW", "Agent", "mkfw-agent.exe"),
-            isWindows: true,
-            windowsMsiInstalled: null));
-        // без подмены IsWindowsMsiInstall путь вне Program Files → null (реестр на CI может быть пуст)
+            ownBinaryPath: pfPath, isWindows: true, windowsMsiInstalled: p => IsWindowsMsiInstallWired(p, true)));
         Assert.Null(PackageFormatDetector.Detect(
-            ownBinaryPath: Path.Combine(Path.GetTempPath(), "mkfw-agent.exe"),
-            isWindows: true,
-            windowsMsiInstalled: _ => false));
-        Assert.Equal("msi", PackageFormatDetector.Detect(
-            ownBinaryPath: Path.Combine(Path.GetTempPath(), "mkfw-agent.exe"),
-            isWindows: true,
-            windowsMsiInstalled: _ => true));
+            ownBinaryPath: other, isWindows: true, windowsMsiInstalled: p => IsWindowsMsiInstallWired(p, true)));
     }
+
+    private static bool IsWindowsMsiInstallWired(string? path, bool registryOk) =>
+        PackageFormatDetector.IsWindowsMsiInstall(path, _ => registryOk);
 
     // ───────── helpers ─────────
 
