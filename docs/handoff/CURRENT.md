@@ -1,5 +1,15 @@
 # Handoff — MK FW
 
+## 13.12.2026 ~15:50 МСК — пользователи в настройках + сертификат панели: РЕАЛИЗОВАНО НО НЕ ПРИНЯТО — ветка, без push
+
+**Срез:** Cursor-строитель, ветка `feature/settings-users-cert`, версия **0.11.0**, `dist/0.11.0/`. ТЗ `docs/cursor/TASK-cursor-settings-users-cert.md`, отчёт `docs/agent_reports/settings-users-cert/REPORT.md`. Стенд/лаба/main/push — не трогали.
+
+**Сделано:** меню «Пользователи» убрано; вкладка Settings → Пользователи (`UsersPanel`); `/users` → `/settings?tab=users`; вкладка «Сертификат панели» (PFX/PEM, `.file-pick`, hot-swap Kestrel, Data Protection пароля, audit); приоритет uploaded > install > builtin.
+
+**Хвосты:** graphify через `tools\graphify.ps1` — **нет** (python tool не установлен; fallback на `graphify.exe` → `uv trampoline failed to canonicalize script path`); верификация — Claude Code (§26); живая загрузка сертификата на стенде — владелец.
+
+**Не делать:** коммит уже на ветке по ТЗ; push/мерж/деплой без команды.
+
 ## 13.12.2026 ~15:40 МСК — этап 5d (карта связей): РЕАЛИЗОВАНО НО НЕ ПРИНЯТО — влит в main
 
 **Срез:** 0.10.1 на стенде (сервер; агенты 0.9.0 — код агента не менялся). ТЗ `docs/cursor/TASK-cursor-stage5d-*.md` (2 раунда), отчёт `docs/agent_reports/stage5d/REPORT.md`. Образец UI — `docs/design/map-demo-5d.html` (одобрен владельцем).

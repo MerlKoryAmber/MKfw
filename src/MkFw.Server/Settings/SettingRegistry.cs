@@ -53,6 +53,9 @@ public static class SettingRegistry
     public const string AdDomainAdminsAreAdminsKey = "ad.domain_admins_are_admins";
     public const string AdGroupRoleMapKey = "ad.group_role_map";
 
+    public const string PanelCertMetaKey = "panel.cert.meta";
+    public const string PanelCertPfxPasswordKey = "panel.cert.pfx_password";
+
     public const int AgentPollIntervalSecondsDefault = 300;
     public const string AgentPublicAddressDefault = "";
     public const int AgentEnrollTokenTtlMinutesDefault = 60;
@@ -753,6 +756,34 @@ public static class SettingRegistry
         CustomUi = true,
     };
 
+    public static readonly SettingDefinition PanelCertMeta = new()
+    {
+        Key = PanelCertMetaKey,
+        GroupKey = "panel_cert",
+        GroupNameRu = "Сертификат панели",
+        GroupOrder = 16,
+        Order = 10,
+        DisplayNameRu = "Метаданные сертификата панели",
+        DescriptionRu = "Служебная запись: источник, отпечаток, кто загрузил. Правится только через вкладку «Сертификат панели».",
+        ValueType = SettingValueType.String,
+        DefaultValue = "",
+        CustomUi = true,
+    };
+
+    public static readonly SettingDefinition PanelCertPfxPassword = new()
+    {
+        Key = PanelCertPfxPasswordKey,
+        GroupKey = "panel_cert",
+        GroupNameRu = "Сертификат панели",
+        GroupOrder = 16,
+        Order = 20,
+        DisplayNameRu = "Пароль PFX сертификата панели",
+        DescriptionRu = "Хранится только в зашифрованном виде (Data Protection). Не показывается в форме.",
+        ValueType = SettingValueType.Secret,
+        DefaultValue = "",
+        CustomUi = true,
+    };
+
     private static readonly IReadOnlyDictionary<string, SettingDefinition> ByKey =
         new Dictionary<string, SettingDefinition>(StringComparer.Ordinal)
         {
@@ -800,6 +831,8 @@ public static class SettingRegistry
             [AdTimeoutSeconds.Key] = AdTimeoutSeconds,
             [AdDomainAdminsAreAdmins.Key] = AdDomainAdminsAreAdmins,
             [AdGroupRoleMap.Key] = AdGroupRoleMap,
+            [PanelCertMeta.Key] = PanelCertMeta,
+            [PanelCertPfxPassword.Key] = PanelCertPfxPassword,
         };
 
     public static IReadOnlyList<SettingDefinition> All { get; } =

@@ -1,13 +1,8 @@
-@page "/users"
-@attribute [Authorize(Roles = nameof(UserRole.Admin))]
 @using MkFw.Server.Auth
 @using MkFw.Server.Data.Entities
 @using MkFw.Server.Users
 @inject IUserService UserService
 @inject AuthenticationStateProvider AuthState
-@rendermode InteractiveServer
-
-<PageTitle>Пользователи — MK FW</PageTitle>
 
 @if (!string.IsNullOrEmpty(_pageError))
 {

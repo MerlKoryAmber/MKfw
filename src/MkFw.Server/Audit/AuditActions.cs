@@ -56,6 +56,9 @@ public static class AuditActions
     public const string RolloutRetry = "rollout.retry";
     public const string RolloutCancel = "rollout.cancel";
     public const string RolloutComplete = "rollout.complete";
+    public const string PanelCertUpload = "panel.cert.upload";
+    public const string PanelCertRevert = "panel.cert.revert";
+    public const string PanelCertReject = "panel.cert.reject";
 
     private static readonly IReadOnlyDictionary<string, string> DisplayNamesRu =
         new Dictionary<string, string>(StringComparer.Ordinal)
@@ -114,6 +117,9 @@ public static class AuditActions
             [RolloutRetry] = "Повтор выкатки на сбойных",
             [RolloutCancel] = "Отмена выкатки",
             [RolloutComplete] = "Завершение выкатки",
+            [PanelCertUpload] = "Загрузка сертификата панели",
+            [PanelCertRevert] = "Возврат встроенного сертификата панели",
+            [PanelCertReject] = "Отказ проверки сертификата панели",
         };
 
     public static IReadOnlyList<(string Code, string DisplayNameRu)> AllForFilter { get; } =
