@@ -80,7 +80,7 @@ function nodeIcon(n) {
   }
 }
 
-// Подпись карточки: строки по «\n» и « · », длинные — по словам (~22 символа); размер — по строкам.
+// Подпись карточки — одна строка («адрес · N адр.»), очень длинная — по словам (~30 символов); размер — по тексту.
 let measureCtx = null;
 // Ширина текста как у Cytoscape (шрифт по умолчанию Helvetica Neue / Helvetica / sans-serif).
 function textWidth(s, size) {
@@ -90,17 +90,17 @@ function textWidth(s, size) {
 }
 
 function cardBox(label, size) {
-  const lines = String(label || '').replace(/\s*·\s*/g, '\n').split(/\n/).flatMap(part => {
+  const lines = [String(label || '').split(/\s*\n\s*/).filter(Boolean).join(' · ')].flatMap(part => {
     const out = []; let line = '';
     for (const w of part.split(/\s+/).filter(Boolean)) {
-      if (line && (line + ' ' + w).length > 22) { out.push(line); line = w; } else { line = line ? line + ' ' + w : w; }
+      if (line && (line + ' ' + w).length > 30) { out.push(line); line = w; } else { line = line ? line + ' ' + w : w; }
     }
     if (line) out.push(line);
     return out;
   });
   const ls = lines.length ? lines : [''];
   const widest = Math.max(...ls.map(l => textWidth(l, size)));
-  return { text: ls.join('\n'), w: Math.max(70, Math.round(widest + 48)), h: Math.max(32, ls.length * 15 + 16) };
+  return { text: ls.join('\n'), w: Math.max(56, Math.round(widest + 38)), h: ls.length * 14 + 14 };
 }
 
 function toElements(graph) {
@@ -237,7 +237,7 @@ const EXTERNAL_ORDER = { internet: 0, subnet: 1, ambiguous: 2, linklocal: 3, ser
 // если элемента нет в коллекции, — поэтому без indexOf.
 function computePresetPositions(graph) {
   const pos = new Map();
-  const STEP_Y = 120;
+  const STEP_Y = 96;
 
   const externals = graph.nodes()
     .filter(nd => EXTERNAL_KINDS.has(nd.data('kind')))
@@ -373,12 +373,12 @@ export async function init(dotNetRef, containerId) {
         'background-color': '#1c2a3a',
         'border-width': 1.5, 'border-color': '#2f8fd0',
         'background-image': 'data(icon)',
-        'background-width': 16, 'background-height': 16,
-        'background-position-x': 10, 'background-position-y': '50%',
+        'background-width': 14, 'background-height': 14,
+        'background-position-x': 8, 'background-position-y': '50%',
         'background-clip': 'none', 'background-image-containment': 'over',
         'color': '#e8eef5', 'font-size': 12, 'font-weight': 'normal',
         'text-valign': 'center', 'text-halign': 'center',
-        'text-margin-x': 12, 'text-justification': 'left',
+        'text-margin-x': 9, 'text-justification': 'left',
         'text-wrap': 'wrap', 'text-max-width': 1000,
         'text-outline-width': 0
       }},
