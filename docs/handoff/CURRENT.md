@@ -398,6 +398,5 @@
 | Агент | Задача | Ветка | Файлы |
 |-------|--------|-------|-------|
 | Cursor | Самообновление агента (ТЗ `docs/cursor/TASK-cursor-agent-selfupdate.md`, 0.13.0) | `feature/agent-selfupdate`, worktree `C:\Code\fw-selfupdate` | сервер, агент, инсталляторы, панель |
-| Claude | Карта: узлы-карточки (вариант «А»), 0.12.9 на стенде, ждёт мержа | `fix/map-cards` | `src/MkFw.Server/wwwroot/js/map.js` |
 
 **Старт следующего агента:** `tools\rehydrate.ps1` → этот файл → `docs/agent_reports/stage3/REPORT.md` (§ Раунд 3) → ревью/lab188 (не автор кода). Коммит — по команде владельца.
