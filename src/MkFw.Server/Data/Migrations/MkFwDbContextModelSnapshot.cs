@@ -761,6 +761,104 @@ namespace MkFw.Server.Data.Migrations
                     b.ToTable("policy_rules", (string)null);
                 });
 
+            modelBuilder.Entity("MkFw.Server.Data.Entities.Rollout", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT");
+
+                    b.Property<bool>("AfterPilotsApproved")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("BatchSize")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long>("CreatedAtUtc")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("CreatedBy")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("TEXT");
+
+                    b.Property<long?>("FinishedAtUtc")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("PauseReason")
+                        .HasMaxLength(512)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("PolicyHash")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("PolicyId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("PolicyName")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CreatedAtUtc");
+
+                    b.HasIndex("PolicyId");
+
+                    b.HasIndex("Status");
+
+                    b.ToTable("rollouts", (string)null);
+                });
+
+            modelBuilder.Entity("MkFw.Server.Data.Entities.RolloutHost", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Error")
+                        .HasMaxLength(1024)
+                        .HasColumnType("TEXT");
+
+                    b.Property<long?>("FinishedAtUtc")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<Guid>("HostId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<long>("RequestedVersion")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<Guid>("RolloutId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<long?>("SentAtUtc")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("Stage")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("HostId");
+
+                    b.HasIndex("RolloutId", "Stage");
+
+                    b.ToTable("rollout_hosts", (string)null);
+                });
+
             modelBuilder.Entity("MkFw.Server.Data.Entities.Setting", b =>
                 {
                     b.Property<string>("Key")
@@ -1011,6 +1109,25 @@ namespace MkFw.Server.Data.Migrations
                     b.Navigation("ServiceObject");
                 });
 
+            modelBuilder.Entity("MkFw.Server.Data.Entities.RolloutHost", b =>
+                {
+                    b.HasOne("MkFw.Server.Data.Entities.Host", "Host")
+                        .WithMany()
+                        .HasForeignKey("HostId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("MkFw.Server.Data.Entities.Rollout", "Rollout")
+                        .WithMany("Hosts")
+                        .HasForeignKey("RolloutId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Host");
+
+                    b.Navigation("Rollout");
+                });
+
             modelBuilder.Entity("MkFw.Server.Data.Entities.Host", b =>
                 {
                     b.Navigation("Certificates");
@@ -1042,6 +1159,11 @@ namespace MkFw.Server.Data.Migrations
                     b.Navigation("Assignments");
 
                     b.Navigation("Rules");
+                });
+
+            modelBuilder.Entity("MkFw.Server.Data.Entities.Rollout", b =>
+                {
+                    b.Navigation("Hosts");
                 });
 #pragma warning restore 612, 618
         }

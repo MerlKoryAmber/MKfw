@@ -231,8 +231,11 @@ public class Stage5aPoliciesTests : IClassFixture<MkFwWebApplicationFactory>
         Assert.Contains(diffs, d => d.HostId == mon.Id && !d.WillApply && d.ChangeRu.Contains("наблюдение", StringComparison.Ordinal));
         Assert.Contains(diffs, d => d.HostId == enf.Id && d.WillApply && d.Added >= 1);
 
-        var n = await policies.ApplyToAffectedAsync(p.Id, "admin", UserRole.Admin);
-        Assert.Equal(1, n);
+        var rollout = scope.ServiceProvider.GetRequiredService<RolloutService>();
+        var id = await rollout.StartAsync(p.Id, [enf.Id], 20, "admin", UserRole.Admin);
+        var detail = await rollout.GetAsync(id);
+        Assert.NotNull(detail);
+        Assert.Equal(1, detail!.HostTotal);
         enf = await db.Hosts.AsNoTracking().FirstAsync(h => h.Id == enf.Id);
         Assert.Equal(ApplyStatus.Pending, enf.ApplyStatus);
         Assert.True(enf.DesiredVersion >= 1);

@@ -1,0 +1,231 @@
+@page "/rollouts/{Id:guid}"
+@attribute [Authorize]
+@implements IDisposable
+@using System.Globalization
+@using MkFw.Server.Agents.Apply
+@using MkFw.Server.Auth
+@using MkFw.Server.Data.Entities
+@using MkFw.Server.Ui
+@using MkFw.Server.Users
+@inject RolloutService RolloutSvc
+@inject AuthenticationStateProvider AuthState
+@rendermode InteractiveServer
+
+<PageTitle>Выкатка — MK FW</PageTitle>
+
+@if (!string.IsNullOrEmpty(_error))
+{
+    <p class="form-error">@_error</p>
+}
+@if (!string.IsNullOrEmpty(_ok))
+{
+    <p class="form-ok">@_ok</p>
+}
+
+@if (_d is null)
+{
+    <p class="muted">Выкатка не найдена.</p>
+}
+else
+{
+    <div class="panel-card">
+        <div class="form-actions" style="justify-content:space-between;flex-wrap:wrap;gap:8px;">
+            <div>
+                <h2 style="margin:0;">Выкатка «@_d.PolicyName»</h2>
+                <p class="muted" style="margin:4px 0 0;">
+                    @_d.CreatedBy · @FormatMsk(_d.CreatedAtUtc) ·
+                    <a href="@($"/policies")">к политикам</a>
+                </p>
+            </div>
+            <a class="btn btn-secondary btn-sm" href="/rollouts">Все выкатки</a>
+        </div>
+
+        <div class="stat-grid" style="margin-top:12px;">
+            <div class="stat-item"><span class="label">Статус</span><span class="value">@_d.StatusRu</span></div>
+            <div class="stat-item"><span class="label">Прогресс</span><span class="value">Применено @_d.HostApplied из @_d.HostTotal@(FailLabel())</span></div>
+            <div class="stat-item"><span class="label">Порция</span><span class="value">@_d.BatchSize</span></div>
+        </div>
+        @if (!string.IsNullOrEmpty(_d.PauseReason))
+        {
+            <p class="form-error" style="margin-top:8px;">@_d.PauseReason</p>
+        }
+
+        @if (_canApply)
+        {
+            <div class="form-actions" style="margin-top:12px;flex-wrap:wrap;">
+                @if (_d.Status is RolloutStatus.WaitingApproval or RolloutStatus.Paused)
+                {
+                    <button type="button" class="btn btn-primary" @onclick="ContinueAsync">Продолжить</button>
+                }
+                @if (_d.Status == RolloutStatus.Paused)
+                {
+                    <button type="button" class="btn btn-secondary" @onclick="RetryAsync">Повторить на сбойных</button>
+                }
+                @if (_d.Status is RolloutStatus.Running or RolloutStatus.WaitingApproval or RolloutStatus.Paused)
+                {
+                    <button type="button" class="btn btn-danger" @onclick="AskCancelAsync">Отменить</button>
+                }
+            </div>
+        }
+
+        @{
+            var stages = _d.Hosts.GroupBy(h => h.Stage).OrderBy(g => g.Key);
+        }
+        @foreach (var stage in stages)
+        {
+            <h3 style="margin-top:20px;">@RolloutDisplay.StageRu(stage.Key)</h3>
+            <div class="table-wrap">
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th>Хост</th>
+                            <th>Статус</th>
+                            <th>Версия</th>
+                            <th>Отправлено</th>
+                            <th>Итог</th>
+                            <th>Ошибка</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                    @foreach (var h in stage)
+                    {
+                        <tr>
+                            <td><a href="@($"/hosts/{h.HostId}")">@h.Hostname</a></td>
+                            <td>@h.StatusRu</td>
+                            <td>@(h.RequestedVersion > 0 ? h.RequestedVersion.ToString() : "—")</td>
+                            <td>@FormatMsk(h.SentAtUtc)</td>
+                            <td>@FormatMsk(h.FinishedAtUtc)</td>
+                            <td>@(h.Error ?? "—")</td>
+                        </tr>
+                    }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </div>
+}
+
+<ConfirmDialog @ref="_confirm" Completed="() => { }" />
+
+@code {
+    [Parameter] public Guid Id { get; set; }
+
+    private static readonly TimeZoneInfo Msk =
+        TimeZoneInfo.FindSystemTimeZoneById(
+            OperatingSystem.IsWindows() ? "Russian Standard Time" : "Europe/Moscow");
+
+    private RolloutDetail? _d;
+    private bool _canApply;
+    private string _actor = "";
+    private UserRole _actorRole = UserRole.ReadOnly;
+    private string? _error;
+    private string? _ok;
+    private ConfirmDialog? _confirm;
+    private CancellationTokenSource? _pollCts;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        var state = await AuthState.GetAuthenticationStateAsync();
+        _actor = state.User.Identity?.Name ?? "";
+        _actorRole = PanelClaims.GetRole(state.User) ?? UserRole.ReadOnly;
+        _canApply = PanelPermissions.Has(_actorRole, PanelPermissions.ApplyRequest);
+        await ReloadAsync();
+        RestartPoll();
+    }
+
+    public void Dispose() => _pollCts?.Cancel();
+
+    private void RestartPoll()
+    {
+        _pollCts?.Cancel();
+        _pollCts = new CancellationTokenSource();
+        _ = PollLoopAsync(_pollCts.Token);
+    }
+
+    private async Task PollLoopAsync(CancellationToken ct)
+    {
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(3), ct);
+                await InvokeAsync(ReloadAsync);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // stop
+        }
+    }
+
+    private async Task ReloadAsync()
+    {
+        _d = await RolloutSvc.GetAsync(Id);
+        if (_d is not null
+            && _d.Status is RolloutStatus.Completed or RolloutStatus.Cancelled)
+        {
+            _pollCts?.Cancel();
+        }
+    }
+
+    private string FailLabel()
+    {
+        if (_d is null) return "";
+        var parts = new List<string>();
+        if (_d.HostFailed > 0) parts.Add($"сбоев {_d.HostFailed}");
+        if (_d.HostTimedOut > 0) parts.Add($"таймаутов {_d.HostTimedOut}");
+        return parts.Count == 0 ? "" : ", " + string.Join(", ", parts);
+    }
+
+    private async Task ContinueAsync()
+    {
+        _error = null;
+        try
+        {
+            await RolloutSvc.ContinueAsync(Id, _actor, _actorRole);
+            _ok = "Продолжение запрошено.";
+            await ReloadAsync();
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+    }
+
+    private async Task RetryAsync()
+    {
+        _error = null;
+        try
+        {
+            await RolloutSvc.RetryFailedAsync(Id, _actor, _actorRole);
+            _ok = "Повтор на сбойных запрошен.";
+            await ReloadAsync();
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+    }
+
+    private async Task AskCancelAsync()
+    {
+        if (_confirm is null) return;
+        await _confirm.ShowAsync(
+            "Отменить выкатку? Уже применившие хосты не откатываются; остальные будут пропущены.",
+            async () =>
+            {
+                await RolloutSvc.CancelAsync(Id, _actor, _actorRole);
+                _ok = "Выкатка отменена.";
+                await ReloadAsync();
+            },
+            title: "Отмена выкатки",
+            confirmText: "Отменить");
+    }
+
+    private static string FormatMsk(DateTimeOffset? utc)
+    {
+        if (utc is null) return "—";
+        var msk = TimeZoneInfo.ConvertTime(utc.Value, Msk);
+        return msk.ToString("dd.MM.yyyy HH:mm:ss", CultureInfo.GetCultureInfo("ru-RU")) + " МСК";
+    }
+}

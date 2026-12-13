@@ -30,4 +30,8 @@ public static class RuPlural
     public static string PlusRules(int n) => $"+{Rules(n)}";
 
     public static string ApplyOnHosts(int n) => $"Применить на {Hosts(n)}";
+
+    public static string RollOutOnHosts(int n) => $"Выкатить на {Hosts(n)}…";
+
+    public static string Batches(int n) => Format(n, "порция", "порции", "порций");
 }
