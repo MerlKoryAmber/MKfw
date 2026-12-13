@@ -28,6 +28,7 @@
     <ProjectReference Include="..\..\src\MkFw.Server\MkFw.Server.csproj" />
     <ProjectReference Include="..\..\src\MkFw.Agent\MkFw.Agent.csproj" />
     <ProjectReference Include="..\..\src\MkFw.Contracts\MkFw.Contracts.csproj" />
+    <ProjectReference Include="..\..\src\MkFw.MsiPatch\MkFw.MsiPatch.csproj" />
   </ItemGroup>
 
 </Project>
