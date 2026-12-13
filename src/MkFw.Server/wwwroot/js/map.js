@@ -81,7 +81,15 @@ function nodeIcon(n) {
 }
 
 // Подпись карточки: строки по «\n» и « · », длинные — по словам (~22 символа); размер — по строкам.
-function cardBox(label) {
+let measureCtx = null;
+// Ширина текста как у Cytoscape (шрифт по умолчанию Helvetica Neue / Helvetica / sans-serif).
+function textWidth(s, size) {
+  if (!measureCtx) measureCtx = document.createElement('canvas').getContext('2d');
+  measureCtx.font = size + 'px "Helvetica Neue", Helvetica, sans-serif';
+  return measureCtx.measureText(s).width;
+}
+
+function cardBox(label, size) {
   const lines = String(label || '').replace(/\s*·\s*/g, '\n').split(/\n/).flatMap(part => {
     const out = []; let line = '';
     for (const w of part.split(/\s+/).filter(Boolean)) {
@@ -91,8 +99,8 @@ function cardBox(label) {
     return out;
   });
   const ls = lines.length ? lines : [''];
-  const longest = Math.max(...ls.map(l => l.length));
-  return { text: ls.join('\n'), w: Math.max(70, Math.round(longest * 7.2 + 46)), h: Math.max(32, ls.length * 15 + 16) };
+  const widest = Math.max(...ls.map(l => textWidth(l, size)));
+  return { text: ls.join('\n'), w: Math.max(70, Math.round(widest + 48)), h: Math.max(32, ls.length * 15 + 16) };
 }
 
 function toElements(graph) {
@@ -114,7 +122,7 @@ function toElements(graph) {
       nowUnavailable: !!n.nowUnavailable,
       ambiguousHosts: n.ambiguousHosts || [],
       connCount: 0,
-      ...(() => { const b = cardBox(n.label); return { cardLabel: b.text, cardW: b.w, cardH: b.h }; })(),
+      ...(() => { const b = cardBox(n.label, n.kind === 'host' || n.kind === 'group' ? 12 : 11); return { cardLabel: b.text, cardW: b.w, cardH: b.h }; })(),
       icon: nodeIcon(n)
     },
     classes: n.kind + (n.kind === 'group' && !n.parentId && (n.hostCount || 0) > 0 ? ' collapsed' : '')
