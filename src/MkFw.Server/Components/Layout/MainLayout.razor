@@ -29,7 +29,6 @@
             <NavLink class="nav-item" href="/network-stats">Статистика сети</NavLink>
             <NavLink class="nav-item" href="/audit">Журнал</NavLink>
             <AuthorizeView Roles="@nameof(UserRole.Admin)">
-                <NavLink class="nav-item" href="/users">Пользователи</NavLink>
                 <NavLink class="nav-item" href="/settings">Настройки</NavLink>
             </AuthorizeView>
         </nav>
@@ -91,7 +90,7 @@
             "objects" => "Объекты",
             "network-stats" => "Статистика сети",
             "audit" => "Журнал",
-            "users" => "Пользователи",
+            "users" => "Настройки",
             "settings" => "Настройки",
             "change-password" => "Смена пароля",
             "access-denied" => "Доступ запрещён",

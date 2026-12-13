@@ -18,6 +18,7 @@
     private string _message = string.Empty;
     private string _confirmText = "Подтвердить";
     private Func<Task>? _onConfirm;
+    private Func<Task>? _onCancel;
 
     /// <summary>
     /// Колбэк страницы-владельца: вызывается после действия, чтобы Blazor перерисовал страницу
@@ -27,12 +28,18 @@
     [Parameter]
     public EventCallback Completed { get; set; }
 
-    public Task ShowAsync(string message, Func<Task> onConfirm, string title = "Подтверждение", string confirmText = "Подтвердить")
+    public Task ShowAsync(
+        string message,
+        Func<Task> onConfirm,
+        string title = "Подтверждение",
+        string confirmText = "Подтвердить",
+        Func<Task>? onCancel = null)
     {
         _message = message;
         _title = title;
         _confirmText = confirmText;
         _onConfirm = onConfirm;
+        _onCancel = onCancel;
         _visible = true;
         return InvokeAsync(StateHasChanged);
     }
@@ -42,6 +49,7 @@
         _visible = false;
         var action = _onConfirm;
         _onConfirm = null;
+        _onCancel = null;
         if (action is not null)
         {
             await action();
@@ -50,10 +58,17 @@
         await Completed.InvokeAsync();
     }
 
-    private Task OnCancelAsync()
+    private async Task OnCancelAsync()
     {
         _visible = false;
+        var cancel = _onCancel;
         _onConfirm = null;
-        return InvokeAsync(StateHasChanged);
+        _onCancel = null;
+        if (cancel is not null)
+        {
+            await cancel();
+        }
+
+        await InvokeAsync(StateHasChanged);
     }
 }

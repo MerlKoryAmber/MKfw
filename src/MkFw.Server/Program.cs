@@ -1,3 +1,4 @@
+using System.Net.Security;
 using System.Reflection;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Authentication.Cookies;
@@ -46,14 +47,40 @@ builder.Services.AddDataProtection()
 var pki = PkiBootstrap.Ensure(mkfwOptions.DataDir);
 builder.Services.AddSingleton(pki);
 
-PanelCertificateLoader? panelCert = null;
+// Сертификат панели: приоритет после старта БД — загруженный > install > встроенный.
+// До миграции — install (если задан) или встроенный; битый install не валит старт.
+var panelCertProvider = new PanelCertificateProvider(pki.ServerCertificate);
+string? panelInstallBootstrapError = null;
 if (!string.IsNullOrWhiteSpace(mkfwOptions.PanelCertificatePath))
 {
-    panelCert = PanelCertificateLoader.Load(
-        mkfwOptions.PanelCertificatePath,
-        mkfwOptions.PanelCertificateKeyPath
-            ?? throw new InvalidOperationException("Задан MkFw:PanelCertificatePath, но не задан MkFw:PanelCertificateKeyPath."));
+    try
+    {
+        if (string.IsNullOrWhiteSpace(mkfwOptions.PanelCertificateKeyPath))
+        {
+            throw new InvalidOperationException(
+                "Задан MkFw:PanelCertificatePath, но не задан MkFw:PanelCertificateKeyPath.");
+        }
+
+        var installLoaded = PanelCertificateLoader.Load(
+            mkfwOptions.PanelCertificatePath,
+            mkfwOptions.PanelCertificateKeyPath);
+        panelCertProvider.Replace(new PanelCertificateInfo
+        {
+            Certificate = installLoaded.Certificate,
+            Chain = installLoaded.Chain,
+            Source = PanelCertSource.Install,
+        });
+    }
+    catch (Exception ex)
+    {
+        // Самоблокировка панели недопустима — остаёмся на встроенном до LoadStored.
+        panelInstallBootstrapError = ex.Message;
+        panelCertProvider.SetInstallNotLoaded(ex.Message);
+    }
 }
+
+builder.Services.AddSingleton(panelCertProvider);
+builder.Services.AddScoped<IPanelCertificateService, PanelCertificateService>();
 
 var dbPath = Path.GetFullPath(Path.Combine(mkfwOptions.DataDir, "mkfw.db"));
 builder.Services.AddDbContext<MkFwDbContext>(options =>
@@ -172,14 +199,8 @@ if (!isTesting)
     {
         options.ListenAnyIP(mkfwOptions.PanelPort, listen =>
         {
-            listen.UseHttps(https =>
-            {
-                https.ServerCertificate = panelCert?.Certificate ?? pki.ServerCertificate;
-                if (panelCert is not null)
-                {
-                    https.ServerCertificateChain = panelCert.Chain;
-                }
-            });
+            // Селектор + кэш SslStreamCertificateContext — подмена без перезапуска (см. PanelHttpsExtensions).
+            listen.UsePanelCertificateHttps(panelCertProvider);
         });
 
         options.ListenAnyIP(mkfwOptions.AgentPort, listen =>
@@ -202,8 +223,13 @@ var app = builder.Build();
 var logger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("Startup");
 logger.LogInformation("DataDir={DataDir}; PanelPort={PanelPort}; AgentPort={AgentPort}",
     mkfwOptions.DataDir, mkfwOptions.PanelPort, mkfwOptions.AgentPort);
-logger.LogInformation("Сертификат панели: {Source}",
-    panelCert is null ? "внутренний CA MK FW" : $"свой ({panelCert.Certificate.Subject}, выдан {panelCert.Certificate.Issuer})");
+
+if (!string.IsNullOrWhiteSpace(panelInstallBootstrapError))
+{
+    logger.LogWarning(
+        "Сертификат установки панели не загружен при bootstrap — встроенный до LoadStored: {Error}",
+        panelInstallBootstrapError);
+}
 
 using (var scope = app.Services.CreateScope())
 {
@@ -217,7 +243,16 @@ using (var scope = app.Services.CreateScope())
 
     var certCache = scope.ServiceProvider.GetRequiredService<AgentCertStatusCache>();
     certCache.Reload(db);
+
+    var panelCertSvc = scope.ServiceProvider.GetRequiredService<IPanelCertificateService>();
+    await panelCertSvc.LoadStoredAsync();
 }
+
+var panelCertInfo = app.Services.GetRequiredService<PanelCertificateProvider>().Current;
+logger.LogInformation(
+    "Сертификат панели: {Source}; субъект {Subject}",
+    panelCertInfo.SourceDisplayRu,
+    panelCertInfo.Subject);
 
 if (!app.Environment.IsDevelopment() && !isTesting)
 {
@@ -255,6 +290,10 @@ app.MapAgentEndpoints();
 app.MapAgentPackageDownloads();
 
 app.MapRazorPages();
+
+// Старый адрес пользователей → вкладка настроек (закладки и ссылки).
+app.MapGet("/users", () => Results.Redirect("/settings?tab=users"))
+    .RequireAuthorization(policy => policy.RequireRole(nameof(UserRole.Admin)));
 
 app.MapRazorComponents<App>()
     .AddInteractiveServerRenderMode()

@@ -4,6 +4,7 @@
 # Пример: powershell -NoProfile -ExecutionPolicy Bypass -File tools\graphify.ps1 query "что ищу"
 $ErrorActionPreference = 'Stop'
 $candidates = @(
+    (Join-Path $PSScriptRoot '.cache\graphify-venv\Scripts\python.exe'),
     (Join-Path $env:APPDATA 'uv\tools\graphifyy\Scripts\python.exe'),
     (Join-Path $env:APPDATA 'uv\tools\graphify\Scripts\python.exe')
 )
@@ -17,5 +18,5 @@ if ($exe) {
     & $exe.Source @args
     exit $LASTEXITCODE
 }
-Write-Error 'graphify не найден: установите «uv tool install graphifyy» и сообщите человеку.'
+Write-Error 'graphify не найден. Локальная копия для песочницы Cursor: tools\graphify-setup.ps1. Сообщите человеку.'
 exit 1

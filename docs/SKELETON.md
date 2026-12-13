@@ -1,6 +1,6 @@
 # SKELETON — структурная карта MK FW
 
-Актуально: 13.12.2026 МСК · стадия: **этап 5d — карта связей** (влит в main, 0.10.1); этапы 3–5c — в main.
+Актуально: 13.12.2026 МСК · стадия: **0.11.3 — пользователи в настройках + сертификат панели** (влито в main); 5d карта связей — 0.10.1.
 Читать перед задачей, обновлять перед push (§6, `push-docs.mdc`). Код прав — скелет чинить.
 
 ## Файлы и роли
@@ -15,7 +15,7 @@
 | `tools/publish.ps1` | Агенты → **MSI/RPM/DEB** (+ `.sha256`) → `server-linux-x64/agents/{rid,packages}/` |
 | `tools/.cache/` | Кэш nFPM (вне git) |
 | `global.json` | SDK 10.0.405, `rollForward: latestFeature` |
-| `Directory.Build.props` | `net10.0`, Nullable, анализаторы, **Version 0.10.0** |
+| `Directory.Build.props` | `net10.0`, Nullable, анализаторы, **Version 0.11.0** |
 | `dotnet-tools.json` | `dotnet-ef` 10.0.16, **`wix` 5.0.2** |
 | `MkFw.sln` | Решение: Contracts / Server / Agent / Tests |
 | `src/MkFw.Contracts` | DTO агента + **`Apply/`** (компилятор, CIDR/порты, **`NftRulesetBuilder`**) |
@@ -108,6 +108,8 @@ SQLite `DataDir/mkfw.db`, WAL. Миграции: … `AddHostRules`, `AddHostDes
 
 Конфиг до старта (`MkFw`): `PanelPort`, `AgentPort`, `PanelCertificatePath`/`KeyPath`, `DataDir`, `DevPasswordlessLogin`.
 
+**Сертификат панели (8443):** `Pki/PanelCertificateProvider` (singleton: текущий cert, причина «upload не применён», причина «install не загружен», `MutateGate`, очередь Dispose) + `PanelCertificateService` (scoped; загрузка PFX/PEM, проверки, hot-swap); Kestrel — `TlsHandshakeCallbackOptions`. Приоритет: uploaded (`pki/panel-upload.*` + `panel.cert.meta` / `panel.cert.pfx_password`) → install (`PanelCertificatePath`) → builtin. Битый install не валит старт (лог + журнал + builtin + строка на вкладке; кнопка «Вернуть…» → «встроенный»). UI — вкладка `/settings?tab=panel_cert` (`PanelCertificatePanel`). Агенты 8444 — всегда `PkiBootstrap.ServerCertificate`.
+
 ## Панель (этап 3)
 
 | Путь | Назначение |
@@ -118,8 +120,8 @@ SQLite `DataDir/mkfw.db`, WAL. Миграции: … `AddHostRules`, `AddHostDes
 | `/map` | **Карта связей** (Cytoscape; «Сейчас/Станет», черновики правил) |
 | `/tokens` | Токены |
 | `/network-stats` | Связи всех хостов |
-| `/settings` | Только Admin; группы вкл. «Вход через AD» |
-| `/users` | Только Admin; источник Локальная/AD |
+| `/settings` | Только Admin; вкладки групп + **«Пользователи»** (`UsersPanel`) + **«Сертификат панели»** |
+| `/users` | Редирект → `/settings?tab=users` (Admin) |
 | `/audit` | Фильтры, CSV; право `Audit.Read` |
 
 ## Чеклист обновления скелета

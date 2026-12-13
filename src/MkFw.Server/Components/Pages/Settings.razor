@@ -13,18 +13,27 @@
 
 <PageTitle>Настройки — MK FW</PageTitle>
 
-@* Вкладки по группам реестра: новая группа в реестре — новая вкладка автоматически. *@
+@* Вкладки: группы реестра + «Пользователи» перед AD. *@
 <div class="tabs" role="tablist">
-    @foreach (var g in SettingRegistry.Groups)
+    @foreach (var tab in TabList)
     {
-        var tabKey = g.First().GroupKey;
         <button type="button" role="tab"
-                class="tab @(tabKey == ActiveGroup ? "active" : "")"
-                aria-selected="@(tabKey == ActiveGroup ? "true" : "false")"
-                @onclick="() => SelectTab(tabKey)">@g.First().GroupNameRu</button>
+                class="tab @(tab.Key == ActiveGroup ? "active" : "")"
+                aria-selected="@(tab.Key == ActiveGroup ? "true" : "false")"
+                @onclick="() => SelectTab(tab.Key)">@tab.NameRu</button>
     }
 </div>
 
+@if (ActiveGroup == "users")
+{
+    <UsersPanel />
+}
+else if (ActiveGroup == "panel_cert")
+{
+    <PanelCertificatePanel />
+}
+else
+{
 @foreach (var group in SettingRegistry.Groups.Where(g => g.First().GroupKey == ActiveGroup))
 {
     var sample = group.First();
@@ -197,6 +206,7 @@
         }
     </div>
 }
+}
 
 @code {
     private readonly Dictionary<string, string> _values = new(StringComparer.Ordinal);
@@ -226,9 +236,44 @@
 
     [Inject] private NavigationManager Nav { get; set; } = default!;
 
-    private string ActiveGroup =>
-        _activeGroup
-        ?? (SettingRegistry.Groups.Any(g => g.First().GroupKey == TabFromQuery) ? TabFromQuery! : SettingRegistry.Groups.First().First().GroupKey);
+    private static IReadOnlyList<(string Key, string NameRu)> TabList
+    {
+        get
+        {
+            var list = new List<(string, string)>();
+            foreach (var g in SettingRegistry.Groups)
+            {
+                var key = g.First().GroupKey;
+                if (key == "ad")
+                {
+                    list.Add(("users", "Пользователи"));
+                }
+
+                list.Add((key, g.First().GroupNameRu));
+            }
+
+            return list;
+        }
+    }
+
+    private string ActiveGroup
+    {
+        get
+        {
+            if (_activeGroup is not null)
+            {
+                return _activeGroup;
+            }
+
+            if (!string.IsNullOrEmpty(TabFromQuery)
+                && TabList.Any(t => t.Key == TabFromQuery))
+            {
+                return TabFromQuery!;
+            }
+
+            return TabList[0].Key;
+        }
+    }
 
     private void SelectTab(string groupKey)
     {

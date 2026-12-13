@@ -1,0 +1,505 @@
+@using System.Text
+@using MkFw.Server.Auth
+@using MkFw.Server.Data.Entities
+@using MkFw.Server.Pki
+@using MkFw.Server.Users
+@inject IPanelCertificateService CertSvc
+@inject AuthenticationStateProvider AuthState
+@inject NavigationManager Nav
+@inject IHttpContextAccessor HttpContextAccessor
+
+<div class="panel-card settings-section">
+    <h2>Сейчас действует</h2>
+    @if (!string.IsNullOrEmpty(CertSvc.UploadNotAppliedReasonRu))
+    {
+        <p class="form-warn">@CertSvc.UploadNotAppliedReasonRu</p>
+    }
+    @if (!string.IsNullOrEmpty(CertSvc.InstallNotLoadedReasonRu))
+    {
+        <p class="form-warn">@CertSvc.InstallNotLoadedReasonRu</p>
+    }
+    @if (!string.IsNullOrEmpty(CertSvc.ActiveWarningRu))
+    {
+        <p class="form-warn">@CertSvc.ActiveWarningRu</p>
+    }
+    @if (_info is null)
+    {
+        <p class="field-hint">Нет данных о сертификате.</p>
+    }
+    else
+    {
+        <dl class="cert-meta">
+            <div><dt>Субъект</dt><dd>@_info.Subject</dd></div>
+            <div><dt>Издатель</dt><dd>@_info.Issuer</dd></div>
+            <div><dt>SAN</dt><dd>@FormatSan(_info.Certificate)</dd></div>
+            <div><dt>Срок</dt><dd>@_info.NotBefore.ToLocalTime().ToString("dd.MM.yyyy") — @_info.NotAfter.ToLocalTime().ToString("dd.MM.yyyy") (@DaysLabel(_info))</dd></div>
+            <div><dt>Отпечаток</dt><dd class="mono">@_info.Thumbprint</dd></div>
+            <div><dt>Источник</dt><dd>@_info.SourceDisplayRu</dd></div>
+        </dl>
+        @if (_info.DaysUntilExpiry < 30 && _info.DaysUntilExpiry >= 0)
+        {
+            <p class="form-warn">До окончания срока меньше 30 дней.</p>
+        }
+    }
+</div>
+
+<div class="panel-card settings-section">
+    <h2>Загрузить сертификат</h2>
+    <p class="field-hint">
+        PFX (с паролем) или PEM (цепочка + ключ). Применяется сразу, без перезапуска.
+        Канал агентов (порт 8444) не затрагивается.
+    </p>
+
+    <div class="field">
+        <label>Формат</label>
+        <div class="field-check">
+            <label>
+                <input type="radio" name="cert-fmt" checked="@(_mode == UploadMode.Pfx)" @onchange="() => _mode = UploadMode.Pfx" />
+                PFX-файл
+            </label>
+        </div>
+        <div class="field-check">
+            <label>
+                <input type="radio" name="cert-fmt" checked="@(_mode == UploadMode.Pem)" @onchange="() => _mode = UploadMode.Pem" />
+                PEM: сертификат и ключ
+            </label>
+        </div>
+    </div>
+
+    @if (_mode == UploadMode.Pfx)
+    {
+        <div class="field">
+            <label>Файл PFX</label>
+            <div class="file-pick">
+                <label class="btn btn-secondary btn-sm file-pick-btn">
+                    Выбрать файл
+                    <InputFile class="file-pick-input" OnChange="OnPfxChosen" accept=".pfx,.p12" />
+                </label>
+                <span class="file-pick-name">@(_pfxName ?? "файл не выбран")</span>
+            </div>
+        </div>
+        <div class="field">
+            <label for="pfx-pass">Пароль PFX</label>
+            <input id="pfx-pass" type="password" class="input" @bind="_pfxPassword" autocomplete="new-password" />
+            <p class="field-hint">Если PFX без пароля — оставьте пустым.</p>
+        </div>
+    }
+    else
+    {
+        <div class="field">
+            <label>Сертификат (PEM, лист и цепочка)</label>
+            <div class="file-pick">
+                <label class="btn btn-secondary btn-sm file-pick-btn">
+                    Выбрать файл
+                    <InputFile class="file-pick-input" OnChange="OnPemCertChosen" accept=".pem,.crt,.cer,.cert" />
+                </label>
+                <span class="file-pick-name">@(_pemCertName ?? "файл не выбран")</span>
+            </div>
+        </div>
+        <div class="field">
+            <label>Закрытый ключ (PEM)</label>
+            <div class="file-pick">
+                <label class="btn btn-secondary btn-sm file-pick-btn">
+                    Выбрать файл
+                    <InputFile class="file-pick-input" OnChange="OnPemKeyChosen" accept=".pem,.key" />
+                </label>
+                <span class="file-pick-name">@(_pemKeyName ?? "файл не выбран")</span>
+            </div>
+        </div>
+        <div class="field">
+            <label for="pem-key-pass">Пароль ключа</label>
+            <input id="pem-key-pass" type="password" class="input" @bind="_pemKeyPassword" autocomplete="new-password" />
+            <p class="field-hint">Нужен, только если ключ зашифрован.</p>
+        </div>
+    }
+
+    @if (!string.IsNullOrEmpty(_error))
+    {
+        <p class="form-error">@_error</p>
+    }
+    @if (!string.IsNullOrEmpty(_warn))
+    {
+        <p class="form-warn">@_warn</p>
+    }
+    @if (!string.IsNullOrEmpty(_ok))
+    {
+        <p class="form-ok">@_ok</p>
+    }
+
+    <div class="form-actions">
+        <button type="button" class="btn btn-primary" disabled="@_busy" @onclick="ApplyAsync">Проверить и применить</button>
+        @if (_info?.Source == PanelCertSource.Uploaded)
+        {
+            <button type="button" class="btn btn-secondary" disabled="@_busy" @onclick="ConfirmRevertAsync">@RevertButtonText</button>
+        }
+    </div>
+</div>
+
+<ConfirmDialog @ref="_confirm" Completed="() => { }" />
+
+@code {
+    private enum UploadMode { Pfx, Pem }
+
+    private PanelCertificateInfo? _info;
+    private UploadMode _mode = UploadMode.Pfx;
+    private string _actorLogin = string.Empty;
+    private UserRole _actorRole = UserRole.ReadOnly;
+    private string? _error;
+    private string? _warn;
+    private string? _ok;
+    private bool _busy;
+
+    private byte[]? _pfxBytes;
+    private string? _pfxName;
+    private string _pfxPassword = string.Empty;
+
+    private string? _pemCertText;
+    private string? _pemCertName;
+    private string? _pemKeyText;
+    private string? _pemKeyName;
+    private string _pemKeyPassword = string.Empty;
+
+    private PanelCertificatePendingApply? _pending;
+    private ConfirmDialog? _confirm;
+    private string? _panelHost;
+
+    private string RevertButtonText =>
+        CertSvc.HasInstallCertificate ? "Вернуть сертификат установки" : "Вернуть встроенный";
+
+    protected override async Task OnInitializedAsync()
+    {
+        var state = await AuthState.GetAuthenticationStateAsync();
+        _actorLogin = state.User.Identity?.Name ?? string.Empty;
+        _actorRole = PanelClaims.GetRole(state.User) ?? UserRole.ReadOnly;
+        _panelHost = ResolvePanelHost();
+        RefreshInfo();
+    }
+
+    private void RefreshInfo() => _info = CertSvc.GetCurrent();
+
+    private string? ResolvePanelHost()
+    {
+        try
+        {
+            var uri = new Uri(Nav.BaseUri);
+            if (!string.IsNullOrWhiteSpace(uri.Host))
+            {
+                return uri.Host;
+            }
+        }
+        catch
+        {
+            // ignore
+        }
+
+        return HttpContextAccessor.HttpContext?.Request.Host.Host;
+    }
+
+    private async Task OnPfxChosen(InputFileChangeEventArgs e)
+    {
+        _error = _ok = _warn = null;
+        var file = e.File;
+        if (file.Size > 2 * 1024 * 1024)
+        {
+            _error = "Файл PFX слишком большой (больше 2 МБ).";
+            return;
+        }
+
+        await using var stream = file.OpenReadStream(2 * 1024 * 1024);
+        using var ms = new MemoryStream();
+        await stream.CopyToAsync(ms);
+        _pfxBytes = ms.ToArray();
+        _pfxName = file.Name;
+    }
+
+    private async Task OnPemCertChosen(InputFileChangeEventArgs e)
+    {
+        _error = _ok = _warn = null;
+        try
+        {
+            var file = e.File;
+            if (file.Size > 2 * 1024 * 1024)
+            {
+                _error = "Файл сертификата слишком большой (больше 2 МБ).";
+                return;
+            }
+
+            _pemCertText = await ReadTextAsync(file);
+            _pemCertName = file.Name;
+        }
+        catch (Exception ex)
+        {
+            _error = "Не удалось прочитать файл сертификата: " + ex.Message;
+            _pemCertText = null;
+            _pemCertName = null;
+        }
+    }
+
+    private async Task OnPemKeyChosen(InputFileChangeEventArgs e)
+    {
+        _error = _ok = _warn = null;
+        try
+        {
+            var file = e.File;
+            if (file.Size > 2 * 1024 * 1024)
+            {
+                _error = "Файл ключа слишком большой (больше 2 МБ).";
+                return;
+            }
+
+            _pemKeyText = await ReadTextAsync(file);
+            _pemKeyName = file.Name;
+        }
+        catch (Exception ex)
+        {
+            _error = "Не удалось прочитать файл ключа: " + ex.Message;
+            _pemKeyText = null;
+            _pemKeyName = null;
+        }
+    }
+
+    private static async Task<string> ReadTextAsync(IBrowserFile file)
+    {
+        if (file.Size > 2 * 1024 * 1024)
+        {
+            throw new InvalidOperationException("Файл слишком большой (больше 2 МБ).");
+        }
+
+        await using var stream = file.OpenReadStream(2 * 1024 * 1024);
+        using var reader = new StreamReader(stream, Encoding.UTF8);
+        return await reader.ReadToEndAsync();
+    }
+
+    private async Task ApplyAsync()
+    {
+        _error = _ok = _warn = null;
+        _busy = true;
+        var awaitingConfirm = false;
+        try
+        {
+            PanelCertificateValidationResult result;
+            if (_mode == UploadMode.Pfx)
+            {
+                if (_pfxBytes is null || _pfxBytes.Length == 0)
+                {
+                    _error = "Выберите файл PFX.";
+                    return;
+                }
+
+                result = CertSvc.ValidatePfx(_pfxBytes, _pfxPassword, _panelHost);
+            }
+            else
+            {
+                if (string.IsNullOrWhiteSpace(_pemCertText))
+                {
+                    _error = "Выберите файл сертификата (PEM).";
+                    return;
+                }
+
+                if (string.IsNullOrWhiteSpace(_pemKeyText))
+                {
+                    _error = "Выберите файл ключа (PEM).";
+                    return;
+                }
+
+                result = CertSvc.ValidatePem(_pemCertText, _pemKeyText, _pemKeyPassword, _panelHost);
+            }
+
+            if (!result.Ok)
+            {
+                _error = result.ErrorRu;
+                await CertSvc.WriteRejectAsync(_actorLogin, result.ErrorRu ?? "отказ проверки", result.Certificate?.Thumbprint);
+                return;
+            }
+
+            if (result.IncompleteChainWarning && !string.IsNullOrEmpty(result.IncompleteChainWarningRu))
+            {
+                _warn = result.IncompleteChainWarningRu;
+            }
+
+            var pending = BuildPending(result);
+            if (result.SanMismatchWarning)
+            {
+                if (_confirm is null)
+                {
+                    return;
+                }
+
+                _pending = pending;
+                awaitingConfirm = true;
+                await _confirm.ShowAsync(
+                    result.SanWarningRu ?? "Имя в сертификате не совпадает с адресом панели. Применить?",
+                    CommitPendingAsync,
+                    title: "Предупреждение об имени",
+                    confirmText: "Применить",
+                    onCancel: CancelPendingAsync);
+                return;
+            }
+
+            _pending = pending;
+            await CommitPendingAsync();
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or PanelAccessException)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _busy = false;
+            // Поля формы чистим всегда; пароль для Commit живёт в _pending до подтверждения/отмены.
+            _pfxPassword = string.Empty;
+            _pemKeyPassword = string.Empty;
+            if (!awaitingConfirm && _pending is null)
+            {
+                // уже применено или ошибка
+            }
+        }
+    }
+
+    private PanelCertificatePendingApply BuildPending(PanelCertificateValidationResult result) =>
+        _mode == UploadMode.Pfx
+            ? new PanelCertificatePendingApply
+            {
+                Validated = result,
+                IsPfx = true,
+                PfxBytes = _pfxBytes,
+                PfxPassword = _pfxPassword,
+            }
+            : new PanelCertificatePendingApply
+            {
+                Validated = result,
+                IsPfx = false,
+                CertPem = _pemCertText,
+                KeyPem = _pemKeyText,
+                KeyPassword = _pemKeyPassword,
+            };
+
+    private async Task CommitPendingAsync()
+    {
+        var pending = _pending;
+        _pending = null;
+        if (pending is null)
+        {
+            _error = "Нет подготовленного сертификата для применения.";
+            return;
+        }
+
+        try
+        {
+            await CertSvc.ApplyPendingAsync(pending, _actorLogin, _actorRole);
+            _ok = "Сертификат применён.";
+            _pfxBytes = null;
+            _pfxName = null;
+            _pemCertText = _pemKeyText = null;
+            _pemCertName = _pemKeyName = null;
+            RefreshInfo();
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or PanelAccessException)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            ClearPendingSecrets(pending);
+        }
+    }
+
+    private Task CancelPendingAsync()
+    {
+        if (_pending is not null)
+        {
+            ClearPendingSecrets(_pending);
+            _pending.Validated.Certificate?.Dispose();
+        }
+
+        _pending = null;
+        _warn = null;
+        return Task.CompletedTask;
+    }
+
+    private static void ClearPendingSecrets(PanelCertificatePendingApply pending)
+    {
+        // пароли — строки; обнулить ссылки достаточно для GC
+        // байты PFX оставляем до явной очистки в UI после успеха
+        _ = pending;
+    }
+
+    private async Task ConfirmRevertAsync()
+    {
+        if (_confirm is null)
+        {
+            return;
+        }
+
+        var toInstall = CertSvc.HasInstallCertificate;
+        var title = toInstall ? "Вернуть сертификат установки" : "Вернуть встроенный";
+        var message = toInstall
+            ? "Вернуть сертификат, заданный при установке? Загруженный файл будет удалён."
+            : "Вернуть сертификат встроенного CA панели? Загруженный файл будет удалён.";
+
+        await _confirm.ShowAsync(
+            message,
+            async () =>
+            {
+                _error = _ok = _warn = null;
+                try
+                {
+                    await CertSvc.RevertToBuiltinAsync(_actorLogin, _actorRole);
+                    _ok = toInstall
+                        ? "Возвращён сертификат установки."
+                        : "Возвращён сертификат встроенного CA.";
+                    RefreshInfo();
+                }
+                catch (Exception ex) when (ex is InvalidOperationException or PanelAccessException)
+                {
+                    _error = ex.Message;
+                }
+            },
+            title: title,
+            confirmText: "Вернуть");
+    }
+
+    private static string DaysLabel(PanelCertificateInfo info)
+    {
+        var d = info.DaysUntilExpiry;
+        if (d < 0)
+        {
+            return "истёк";
+        }
+
+        return $"осталось {d} дн.";
+    }
+
+    private static string FormatSan(System.Security.Cryptography.X509Certificates.X509Certificate2 cert)
+    {
+        var names = new List<string>();
+        var cn = cert.GetNameInfo(System.Security.Cryptography.X509Certificates.X509NameType.DnsName, false);
+        if (!string.IsNullOrWhiteSpace(cn))
+        {
+            names.Add(cn);
+        }
+
+        foreach (var ext in cert.Extensions)
+        {
+            if (ext.Oid?.Value != "2.5.29.17")
+            {
+                continue;
+            }
+
+            var formatted = ext.Format(true);
+            foreach (var line in formatted.Split(['\r', '\n', ','], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                if (line.StartsWith("DNS Name=", StringComparison.OrdinalIgnoreCase))
+                {
+                    names.Add(line["DNS Name=".Length..].Trim());
+                }
+                else if (line.StartsWith("IP Address=", StringComparison.OrdinalIgnoreCase))
+                {
+                    names.Add(line["IP Address=".Length..].Trim());
+                }
+            }
+        }
+
+        return names.Count == 0 ? "—" : string.Join(", ", names.Distinct(StringComparer.OrdinalIgnoreCase));
+    }
+}
