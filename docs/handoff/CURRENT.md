@@ -1,5 +1,17 @@
 # Handoff — MK FW
 
+## 13.12.2026 ~22:55 МСК — этап 1c раунд 5: РЕАЛИЗОВАНО НО НЕ ПРИНЯТО — ветка `feature/stage1c-enroll`, без push
+
+**Срез:** версия **0.12.4**, `dist/0.12.4/` (оставлен ещё `0.12.3`). Cursor-строитель. ТЗ `docs/cursor/TASK-cursor-stage1c-round5.md`, отчёт `docs/agent_reports/stage1c/REPORT.md` (раздел «Раунд 5»).
+
+**Сделано:** renew pending отзывает прежний cert заявки; UUID v5 PackageCode/ProductCode + AllowSameVersionUpgrades; LastPolledAtUtc; Reject+ревизия; гонка renew/принять; кэш prune/фон/пересборка; автоотклонение заявок.
+
+**Проверки:** build 0/0; test Failed 0, Passed 363, Skipped 1; publish 0.12.4 (MSI 29896.0 КБ, RPM 35200.8 КБ, DEB 34206.4 КБ); dist 0.12.3+0.12.4.
+
+**Не делалось:** push, merge в main, лаба, msiexec на рабочей машине.
+
+**Следующее:** верификация Claude (§26); приёмка владельцем.
+
 ## 13.12.2026 ~22:10 МСК — этап 1c раунд 4: РЕАЛИЗОВАНО НО НЕ ПРИНЯТО — ветка `feature/stage1c-enroll`, без push
 
 **Срез:** версия **0.12.3**, `dist/0.12.3/` (оставлен ещё `0.12.2`). Cursor-строитель. ТЗ `docs/cursor/TASK-cursor-stage1c-round4.md`, отчёт `docs/agent_reports/stage1c/REPORT.md` (раздел «Раунд 4»).

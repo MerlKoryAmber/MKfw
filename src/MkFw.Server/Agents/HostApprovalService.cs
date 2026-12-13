@@ -89,6 +89,8 @@ public sealed class HostApprovalService(
         var revokedThumbs = new List<string>();
         var activateThumbs = new List<(string Thumb, Guid HostId)>();
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
         foreach (var chosen in certs)
         {
             var host = chosen.Host;
@@ -129,8 +131,6 @@ public sealed class HostApprovalService(
                 .ConfigureAwait(false);
         }
 
-        try
-        {
             await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         }
         catch (DbUpdateConcurrencyException)
@@ -191,7 +191,14 @@ public sealed class HostApprovalService(
     {
         await ActorGuard.RequirePermissionAsync(db, actorLogin, actorRole, PanelPermissions.HostsEdit, cancellationToken)
             .ConfigureAwait(false);
+        await RejectCoreAsync(hostIds, actorLogin, cancellationToken).ConfigureAwait(false);
+    }
 
+    private async Task RejectCoreAsync(
+        IReadOnlyCollection<Guid> hostIds,
+        string actorLogin,
+        CancellationToken cancellationToken)
+    {
         if (hostIds.Count == 0)
         {
             return;
@@ -206,6 +213,8 @@ public sealed class HostApprovalService(
 
         var dropThumbs = new List<string>();
         var dropHosts = new List<Guid>();
+        try
+        {
         foreach (var host in hosts)
         {
             var pendingCerts = host.Certificates.Where(c => c.RevokedAtUtc is null && c.IsPendingReplacement).ToList();
@@ -217,6 +226,7 @@ public sealed class HostApprovalService(
                     dropThumbs.Add(c.Thumbprint);
                 }
 
+                host.ApprovalRevision++;
                 await audit.WriteAsync(
                         actorLogin,
                         AuditActions.HostReject,
@@ -233,6 +243,7 @@ public sealed class HostApprovalService(
             }
 
             host.ApprovalState = ApprovalState.Rejected;
+            host.ApprovalRevision++;
             host.IsRevoked = true;
             host.RevokedAtUtc = now;
             host.RevokedBy = actorLogin.Trim();
@@ -252,7 +263,13 @@ public sealed class HostApprovalService(
                 .ConfigureAwait(false);
         }
 
-        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            throw new InvalidOperationException("Заявку изменили параллельно. Обновите список и повторите.");
+        }
+
         foreach (var t in dropThumbs)
         {
             certCache.Remove(t);
@@ -262,5 +279,37 @@ public sealed class HostApprovalService(
         {
             certCache.RemoveHost(id);
         }
+    }
+
+    public async Task<int> RejectExpiredApplicationsAsync(
+        int olderThanDays,
+        CancellationToken cancellationToken = default)
+    {
+        if (olderThanDays <= 0)
+        {
+            return 0;
+        }
+
+        var cutoff = DateTimeOffset.UtcNow.AddDays(-olderThanDays);
+        var ids = await db.Hosts
+            .Where(h =>
+                (h.ApprovalState == ApprovalState.Pending && !h.IsRevoked
+                    && h.Certificates.Any(c => c.RevokedAtUtc == null
+                                               && c.RequestedAtUtc != null
+                                               && c.RequestedAtUtc < cutoff))
+                || h.Certificates.Any(c => c.RevokedAtUtc == null
+                                           && c.IsPendingReplacement
+                                           && c.RequestedAtUtc != null
+                                           && c.RequestedAtUtc < cutoff))
+            .Select(h => h.Id)
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+        if (ids.Count == 0)
+        {
+            return 0;
+        }
+
+        await RejectCoreAsync(ids, "system", cancellationToken).ConfigureAwait(false);
+        return ids.Count;
     }
 }

@@ -171,9 +171,10 @@ builder.Services.AddSingleton<MkFw.Server.Agents.Apply.ConnectionMapHostContextC
 builder.Services.AddScoped<MkFw.Server.Agents.Apply.ConnectionMapService>();
 builder.Services.AddHostedService<LastSeenFlushWorker>();
 builder.Services.AddHostedService<NetStatsRetentionWorker>();
-// В тестах фон выкатки отключён — иначе делит БД с юнит-тестами.
+// В тестах фон выкатки и enroll-обслуживания отключён — иначе делит БД с юнит-тестами.
 if (!builder.Environment.IsEnvironment("Testing"))
 {
+    builder.Services.AddHostedService<EnrollMaintenanceWorker>();
     builder.Services.AddHostedService<MkFw.Server.Agents.Apply.RolloutWorker>();
 }
 

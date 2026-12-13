@@ -235,17 +235,26 @@ public sealed class HostAdminService(
             .Where(c => c.RevokedAtUtc is null
                         && (c.IsPendingReplacement || host.ApprovalState == ApprovalState.Pending))
             .OrderByDescending(c => c.RequestedAtUtc ?? c.IssuedAtUtc)
-            .Select(c => new HostPendingApplication(
-                Thumbprint: c.Thumbprint,
-                RequestedHostname: c.RequestedHostname ?? "",
-                RequestedOsName: c.RequestedOsName ?? "",
-                RequestedOsVersion: c.RequestedOsVersion ?? "",
-                RequestedAgentVersion: c.RequestedAgentVersion ?? "",
-                RequestedIpAddresses: IpAddressesJson.Deserialize(c.RequestedIpAddresses ?? "[]"),
-                RequestedAtUtc: c.RequestedAtUtc ?? c.IssuedAtUtc,
-                TokenName: c.EnrollToken?.Name ?? host.EnrollToken?.Name,
-                IsReplacement: c.IsPendingReplacement,
-                CertThumbprint: c.Thumbprint))
+            .Select(c =>
+            {
+                var lastPoll = c.LastPolledAtUtc;
+                var pollStatus = lastPoll is null || now - lastPoll.Value > offlineAfter
+                    ? HostConnectionStatus.Offline
+                    : HostConnectionStatus.Online;
+                return new HostPendingApplication(
+                    Thumbprint: c.Thumbprint,
+                    RequestedHostname: c.RequestedHostname ?? "",
+                    RequestedOsName: c.RequestedOsName ?? "",
+                    RequestedOsVersion: c.RequestedOsVersion ?? "",
+                    RequestedAgentVersion: c.RequestedAgentVersion ?? "",
+                    RequestedIpAddresses: IpAddressesJson.Deserialize(c.RequestedIpAddresses ?? "[]"),
+                    RequestedAtUtc: c.RequestedAtUtc ?? c.IssuedAtUtc,
+                    TokenName: c.EnrollToken?.Name ?? host.EnrollToken?.Name,
+                    IsReplacement: c.IsPendingReplacement,
+                    CertThumbprint: c.Thumbprint,
+                    LastPolledAtUtc: lastPoll,
+                    PollStatus: pollStatus);
+            })
             .ToList();
         return new HostListItem(
             Id: host.Id,
@@ -348,6 +357,8 @@ public sealed record HostPendingApplication(
     DateTimeOffset RequestedAtUtc,
     string? TokenName,
     bool IsReplacement,
-    string CertThumbprint);
+    string CertThumbprint,
+    DateTimeOffset? LastPolledAtUtc = null,
+    HostConnectionStatus PollStatus = HostConnectionStatus.Offline);
 
 public sealed record HostDashboardStats(int Online, int Offline, int Revoked, int PendingApproval);

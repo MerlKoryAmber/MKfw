@@ -33,12 +33,24 @@ public static class MsiPropertyPatcher
                 templateMsi.CopyTo(fs);
             }
 
+            var version = RequireOptional(properties, "VERSION") ?? "0";
+            var productCode = MsiInstallerCodes.ProductCode(token, server, fp, version);
+            var packageCode = MsiInstallerCodes.PackageCode(token, server, fp, version);
             MsiOle.UpdateStringStreams(work, (pool, data) =>
             {
                 var map = MsiStringPool.PlaceholderMap(server, fp, token);
-                return MsiStringPool.ReplaceExact(pool, data, map, out _);
+                var replaced = MsiStringPool.ReplaceExact(pool, data, map, out _);
+                return MsiStringPool.ReplaceIfPresent(
+                    replaced.Pool,
+                    replaced.Data,
+                    new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        [MsiInstallerCodes.ProductCodePlaceholder] = MsiInstallerCodes.Format(productCode),
+                        [MsiInstallerCodes.ProductCodePlaceholder.Trim('{', '}')] =
+                            productCode.ToString("D").ToUpperInvariant(),
+                    });
             });
-            MsiSummaryInfo.RotatePackageCode(work);
+            MsiSummaryInfo.SetPackageCode(work, packageCode);
 
             using var patched = File.OpenRead(work);
             patched.CopyTo(outputMsi);
@@ -126,6 +138,19 @@ public static class MsiPropertyPatcher
         }
 
         return slug;
+    }
+
+    private static string? RequireOptional(IReadOnlyDictionary<string, string> properties, string name)
+    {
+        foreach (var (key, value) in properties)
+        {
+            if (string.Equals(key, name, StringComparison.OrdinalIgnoreCase))
+            {
+                return string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+            }
+        }
+
+        return null;
     }
 
     private static string Require(IReadOnlyDictionary<string, string> properties, string name)

@@ -13,6 +13,8 @@ public static class SettingRegistry
     public const string AgentLastSeenFlushSecondsKey = "agent.lastseen_flush_seconds";
     public const string AgentMaxConcurrentRequestsKey = "agent.max_concurrent_requests";
     public const string AgentPackageCacheMinutesKey = "agent.package_cache_minutes";
+    public const string AgentPackageCacheCleanupMinutesKey = "agent.package_cache_cleanup_minutes";
+    public const string AgentApprovalAutoRejectDaysKey = "agent.approval_auto_reject_days";
 
     public const string PanelSessionIdleMinutesKey = "panel.session_idle_minutes";
     public const string PanelLoginMaxFailedKey = "panel.login_max_failed";
@@ -67,6 +69,8 @@ public static class SettingRegistry
     public const int AgentLastSeenFlushSecondsDefault = 60;
     public const int AgentMaxConcurrentRequestsDefault = 2000;
     public const int AgentPackageCacheMinutesDefault = 15;
+    public const int AgentPackageCacheCleanupMinutesDefault = 60;
+    public const int AgentApprovalAutoRejectDaysDefault = 0;
 
     public const int PanelSessionIdleMinutesDefault = 30;
     public const int PanelLoginMaxFailedDefault = 5;
@@ -276,6 +280,38 @@ public static class SettingRegistry
         Min = 1,
         Max = 1440,
         DefaultValue = AgentPackageCacheMinutesDefault.ToString(),
+    };
+
+    public static readonly SettingDefinition AgentPackageCacheCleanupMinutes = new()
+    {
+        Key = AgentPackageCacheCleanupMinutesKey,
+        GroupKey = "agents",
+        GroupNameRu = "Агенты",
+        GroupOrder = 20,
+        Order = 116,
+        DisplayNameRu = "Зачистка кэша пакетов",
+        DescriptionRu = "Как часто удалять из кэша пакеты отозванных, истёкших и исчерпанных токенов. Не трогает чужие временные файлы сборки.",
+        ValueType = SettingValueType.Integer,
+        UnitRu = "мин",
+        Min = 5,
+        Max = 1440,
+        DefaultValue = AgentPackageCacheCleanupMinutesDefault.ToString(),
+    };
+
+    public static readonly SettingDefinition AgentApprovalAutoRejectDays = new()
+    {
+        Key = AgentApprovalAutoRejectDaysKey,
+        GroupKey = "agents",
+        GroupNameRu = "Агенты",
+        GroupOrder = 20,
+        Order = 50,
+        DisplayNameRu = "Автоотклонение заявок старше",
+        DescriptionRu = "Заявки на подтверждение хоста старше указанного числа дней отклоняются автоматически. 0 — выключено.",
+        ValueType = SettingValueType.Integer,
+        UnitRu = "дн",
+        Min = 0,
+        Max = 365,
+        DefaultValue = AgentApprovalAutoRejectDaysDefault.ToString(),
     };
 
     public static readonly SettingDefinition PanelSessionIdleMinutes = new()
@@ -798,6 +834,8 @@ public static class SettingRegistry
             [AgentLastSeenFlushSeconds.Key] = AgentLastSeenFlushSeconds,
             [AgentMaxConcurrentRequests.Key] = AgentMaxConcurrentRequests,
             [AgentPackageCacheMinutes.Key] = AgentPackageCacheMinutes,
+            [AgentPackageCacheCleanupMinutes.Key] = AgentPackageCacheCleanupMinutes,
+            [AgentApprovalAutoRejectDays.Key] = AgentApprovalAutoRejectDays,
             [PanelSessionIdleMinutes.Key] = PanelSessionIdleMinutes,
             [PanelLoginMaxFailed.Key] = PanelLoginMaxFailed,
             [PanelLoginLockoutMinutes.Key] = PanelLoginLockoutMinutes,

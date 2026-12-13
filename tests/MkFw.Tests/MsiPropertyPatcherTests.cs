@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Security.Cryptography;
 using System.Text;
 using MkFw.Contracts.Agent;
 using MkFw.MsiPatch;
@@ -32,6 +33,7 @@ public sealed class MsiPropertyPatcherTests
             ["SERVER"] = "mkfw.example.lan:8444",
             ["CA_FINGERPRINT"] = new string('a', 64),
             ["TOKEN"] = "enroll_raw_token_stage1c",
+            ["VERSION"] = "0.12.4",
         };
 
         using var output = new MemoryStream();
@@ -49,7 +51,13 @@ public sealed class MsiPropertyPatcherTests
         {
             if (s is MsiEnrollPlaceholders.Server
                 or MsiEnrollPlaceholders.CaFingerprint
-                or MsiEnrollPlaceholders.Token)
+                or MsiEnrollPlaceholders.Token
+                or MsiInstallerCodes.ProductCodePlaceholder)
+            {
+                continue;
+            }
+
+            if (string.Equals(s.Trim('{', '}'), MsiInstallerCodes.ProductCodePlaceholder.Trim('{', '}'), StringComparison.OrdinalIgnoreCase))
             {
                 continue;
             }
@@ -71,14 +79,39 @@ public sealed class MsiPropertyPatcherTests
             Assert.Equal(bytes, afterStreams[name]);
         }
 
+        var bytes1 = output.ToArray();
         var code1 = MsiSummaryInfo.TryReadPackageCode(CopyToTemp(output));
         using var output2 = new MemoryStream();
         input.Position = 0;
         MsiPropertyPatcher.Patch(input, output2, props);
+        var bytes2 = output2.ToArray();
         var code2 = MsiSummaryInfo.TryReadPackageCode(CopyToTemp(output2));
         Assert.NotNull(code1);
         Assert.NotNull(code2);
-        Assert.NotEqual(code1, code2);
+        Assert.Equal(code1, code2);
+        Assert.Equal(Convert.ToHexString(SHA256.HashData(bytes1)), Convert.ToHexString(SHA256.HashData(bytes2)));
+        Assert.Equal(
+            MsiInstallerCodes.PackageCode(props["TOKEN"], props["SERVER"], props["CA_FINGERPRINT"], props["VERSION"]),
+            code1);
+        Assert.Contains(MsiInstallerCodes.Format(
+            MsiInstallerCodes.ProductCode(props["TOKEN"], props["SERVER"], props["CA_FINGERPRINT"], props["VERSION"])), after);
+        Assert.Contains(after, s => s.Contains("D4E5F6A7", StringComparison.OrdinalIgnoreCase));
+
+        var propsB = new Dictionary<string, string>(props, StringComparer.Ordinal) { ["TOKEN"] = "enroll_raw_token_other" };
+        using var outputB = new MemoryStream();
+        input.Position = 0;
+        MsiPropertyPatcher.Patch(input, outputB, propsB);
+        var codeB = MsiSummaryInfo.TryReadPackageCode(CopyToTemp(outputB));
+        Assert.NotEqual(code1, codeB);
+        outputB.Position = 0;
+        var afterB = MsiPropertyPatcher.ReadAllStrings(outputB);
+        var productA = MsiInstallerCodes.Format(
+            MsiInstallerCodes.ProductCode(props["TOKEN"], props["SERVER"], props["CA_FINGERPRINT"], props["VERSION"]));
+        var productB = MsiInstallerCodes.Format(
+            MsiInstallerCodes.ProductCode(propsB["TOKEN"], propsB["SERVER"], propsB["CA_FINGERPRINT"], propsB["VERSION"]));
+        Assert.NotEqual(productA, productB);
+        Assert.Contains(productB, afterB);
+        Assert.Contains(afterB, s => s.Contains("D4E5F6A7", StringComparison.OrdinalIgnoreCase));
     }
 
     [SkippableFact]

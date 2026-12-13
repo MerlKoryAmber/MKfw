@@ -182,3 +182,56 @@
 ### Хвосты раунда 4
 
 - Нет. Лаба и msiexec — вне ТЗ.
+
+## Раунд 5 (13.12.2026 ~22:55 МСК)
+
+ТЗ: `docs/cursor/TASK-cursor-stage1c-round5.md`. Ветка `feature/stage1c-enroll`. Версия **0.12.4**.
+
+### Первые прогоны (сырые числа)
+
+| Прогон | Failed | Passed | Skipped | Total | Что упало |
+|--------|--------|--------|---------|-------|-----------|
+| `Stage1cRound5` + WiX до ловли concurrency в `audit.WriteAsync` | **1** | **8** | **1** | 10 | `Reject_увеличивает_ревизию_Approve_со_старой_отклонён`: ожидали `InvalidOperationException`, фактически `DbUpdateConcurrencyException` из `AuditService.WriteAsync` (SaveChanges внутри журнала). WiX: Skip 1 мс — `Package/@Id` в WiX v5 не существует (`WIX0004`). |
+| WiX после `ProductCode=` , без пропуска заглушки ProductCode в `before` | **1** | 0 | 0 | 1 | `Assert.Contains` заглушки `{A1B2C3D4-…}` в `after` (её уже заменили). |
+| WiX UpgradeCode как точная строка пула | **1** | 0 | 0 | 1 | в пуле нет `"D4E5F6A7-B8C9-0123-DEF0-456789ABCDEF"` без скобок. |
+| После правок catch вокруг audit + заглушка ProductCode | **0** | 9+1 WiX | 0 | — | |
+| Полный `dotnet test` Release | **0** | **363** | **1** | **364** | Duration **1 m 16 s** |
+
+### Выбор MSI (п.2)
+
+PackageCode и ProductCode — UUID v5 (SHA-1, RFC 4122) от `token + address + CA fingerprint + version` (разные имена `package|` / `product|`). UpgradeCode шаблона агента `A3B7C1D2-E4F5-6789-ABCD-0123456789EF` не патчится. В `Package.wxs`: `ProductCode` заглушка + `MajorUpgrade AllowSameVersionUpgrades="yes"` — установка пакета другого токена той же версии идёт как major upgrade, без 1638. Повтор того же токена: одинаковый sha (фикстура). `wix msi validate`: **WIX1076 ICE61** («Maximum version is not less than the current product») — следствие same-version upgrade; публикация не падала.
+
+### Что сделано (п.1–7)
+
+1. `PollService.RenewAsync`: отзывает текущий сертификат, копия снимка заявки, `ApprovalRevision++`, транзакция; UI — одна строка на заявку.
+2. Детерминированные коды MSI (см. выше).
+3. `LastPolledAtUtc` на сертификате; poll pending пишет его, не `LastSeen`; вкладка «Ожидают» — «Последний опрос заявки» и «На связи» по нему.
+4. `RejectAsync` / reject replacement — `ApprovalRevision++`; stale Approve → «Заявку изменили параллельно».
+5. Гонка renew↔принять: concurrency token; после — один активный cert.
+6. `TryReadFreshAsync` (нет файла / гонка Exists→Read → пересборка); prune не удаляет `.tmp`; `EnrollMaintenanceWorker` (не в Testing) + `agent.package_cache_cleanup_minutes` (60).
+7. `agent.approval_auto_reject_days` (0=выкл), форма в «Агенты»; `RejectExpiredApplicationsAsync`.
+
+### Проверки (сырые числа)
+
+| Проверка | Результат |
+|----------|-----------|
+| `dotnet build` Release | **0** ошибок, **0** предупреждений |
+| `dotnet test` Release | **Failed: 0**, **Passed: 363**, **Skipped: 1** (Etw smoke), **Total: 364**, Duration **1 m 16 s** |
+| `tools/publish.ps1` | Версия **0.12.4**; MSI **29 896.0 КБ**; RPM **35 200.8 КБ**; DEB **34 206.4 КБ**; server **378.7 МБ**; wix validate **WIX1076 ICE61** |
+| `dist/` | Оставлены **0.12.3**, **0.12.4** (удалён **0.12.2**) |
+
+### ✅ Проверено автоматически
+
+- Сборка 0/0; полный тест 363+1 skip.
+- `Stage1cRound5Tests`: одна заявка после renew; UUID v5 коды; prune `.tmp`; чтение после удаления; poll заявки не LastSeen; Reject/ревизия; гонка; автоотклонение; purge невалидных токенов.
+- WiX-фикстура: два патча одного токена — одинаковый sha и PackageCode; другой токен — другой PackageCode/ProductCode.
+
+### 👀 Требует ручной проверки
+
+- Живая установка MSI токена B поверх A той же версии (1638 не должно быть); повторное скачивание A — тот же sha. msiexec на рабочей машине Cursor не вызывал.
+- UI «Ожидают»: одна строка; «На связи» по опросу заявки; настройка автоотклонения.
+
+### Хвосты раунда 5
+
+- `Hosts.razor` **521** строк (ориентир §23 450–500) — таблица pending вынесена в `TableRows`, дальше не дробил.
+- WIX1076 ICE61 на same-version MajorUpgrade — ожидаемо от AllowSameVersionUpgrades.

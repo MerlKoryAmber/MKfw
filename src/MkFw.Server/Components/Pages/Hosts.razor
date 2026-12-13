@@ -99,7 +99,7 @@
                     <th>IP</th>
                     <th>Режим</th>
                     <th>Состояние</th>
-                    <th>Последний контакт</th>
+                    <th>@( _listMode == "pending" ? "Последний опрос заявки" : "Последний контакт")</th>
                 </tr>
             </thead>
             <tbody>
@@ -107,21 +107,19 @@
             {
                 <tr><td colspan="9" class="muted">Хостов пока нет. Добавьте через токен регистрации.</td></tr>
             }
-            @foreach (var h in Filtered)
+            @foreach (var row in TableRows)
             {
+                var h = row.Host;
+                var app = row.App;
                 <tr class="@(HostId == h.Id ? "row-selected" : null)" @onclick="() => Open(h.Id)" style="cursor:pointer;">
                     @if (_isAdmin)
                     {
                         <td @onclick:stopPropagation="true">
-                            @if (_listMode == "pending")
+                            @if (_listMode == "pending" && app is not null)
                             {
-                                var app = (h.PendingApplications ?? []).FirstOrDefault();
-                                if (app is not null)
-                                {
-                                    <input type="checkbox" checked="@_checkedThumbs.Contains(app.Thumbprint)" @onchange="e => ToggleThumb(app.Thumbprint, (bool)(e.Value ?? false))" />
-                                }
+                                <input type="checkbox" checked="@_checkedThumbs.Contains(app.Thumbprint)" @onchange="e => ToggleThumb(app.Thumbprint, (bool)(e.Value ?? false))" />
                             }
-                            else
+                            else if (_listMode != "pending")
                             {
                                 <input type="checkbox" checked="@_checked.Contains(h.Id)" @onchange="e => ToggleSel(h.Id, (bool)(e.Value ?? false))" />
                             }
@@ -134,32 +132,22 @@
                             <div class="muted">повторная регистрация существующего хоста @(string.IsNullOrEmpty(h.Hostname) ? "—" : h.Hostname)</div>
                         }
                     </td>
-                    @if (_listMode == "pending")
+                    @if (_listMode == "pending" && app is not null)
                     {
-                        var apps = (h.PendingApplications ?? []).ToList();
                         <td>
-                            @foreach (var app in apps)
-                            {
-                                <div>было: @(string.IsNullOrEmpty(h.Hostname) ? "—" : h.Hostname)</div>
-                                <div>в заявке: @(string.IsNullOrEmpty(app.RequestedHostname) ? "—" : app.RequestedHostname)</div>
-                            }
+                            <div>было: @(string.IsNullOrEmpty(h.Hostname) ? "—" : h.Hostname)</div>
+                            <div>в заявке: @(string.IsNullOrEmpty(app.RequestedHostname) ? "—" : app.RequestedHostname)</div>
                         </td>
-                        <td>@(apps.FirstOrDefault()?.TokenName ?? h.EnrollTokenName ?? "—")</td>
+                        <td>@(app.TokenName ?? h.EnrollTokenName ?? "—")</td>
                         <td>
-                            @foreach (var app in apps)
-                            {
-                                <div>было: @(h.IpAddresses.Length == 0 ? "—" : string.Join(", ", h.IpAddresses))</div>
-                                <div>в заявке: @(app.RequestedIpAddresses.Length == 0 ? "—" : string.Join(", ", app.RequestedIpAddresses))</div>
-                            }
+                            <div>было: @(h.IpAddresses.Length == 0 ? "—" : string.Join(", ", h.IpAddresses))</div>
+                            <div>в заявке: @(app.RequestedIpAddresses.Length == 0 ? "—" : string.Join(", ", app.RequestedIpAddresses))</div>
                         </td>
-                        <td>@(apps.Count == 0 ? "—" : FormatMsk(apps[0].RequestedAtUtc))</td>
+                        <td>@FormatMsk(app.RequestedAtUtc)</td>
                         <td @onclick:stopPropagation="true">
                             @if (_isAdmin)
                             {
-                                @foreach (var app in apps)
-                                {
-                                    <button type="button" class="btn btn-sm btn-primary" @onclick="() => ApproveThumbAsync(app.Thumbprint)">Принять</button>
-                                }
+                                <button type="button" class="btn btn-sm btn-primary" @onclick="() => ApproveThumbAsync(app.Thumbprint)">Принять</button>
                                 <button type="button" class="btn btn-sm btn-secondary" @onclick="() => RejectOneAsync(h.Id)">Отклонить</button>
                             }
                         </td>
@@ -169,8 +157,8 @@
                     <td>@(h.Tags is { Count: > 0 } ? string.Join(", ", h.Tags) : "—")</td>
                     <td>@string.Join(", ", h.IpAddresses)</td>
                     <td>@ModeLabel(h.Mode)</td>
-                    <td>@StatusLabel(h)</td>
-                    <td>@FormatMsk(h.LastSeenAtUtc)</td>
+                    <td>@(app is null ? StatusLabel(h) : StatusLabel(app.PollStatus, h.DuplicateSuspected))</td>
+                    <td>@FormatMsk(app is null ? h.LastSeenAtUtc : app.LastPolledAtUtc)</td>
                 </tr>
             }
             </tbody>
@@ -221,6 +209,35 @@
         .Where(h => string.IsNullOrEmpty(_filterGroup) || (h.Groups?.Contains(_filterGroup) ?? false))
         .Where(h => string.IsNullOrEmpty(_filterTag) || (h.Tags?.Any(t => string.Equals(t, _filterTag, StringComparison.OrdinalIgnoreCase)) ?? false))
         .ToList();
+
+    private List<(HostListItem Host, HostPendingApplication? App)> TableRows
+    {
+        get
+        {
+            if (_listMode != "pending")
+            {
+                return Filtered.Select(h => (h, (HostPendingApplication?)null)).ToList();
+            }
+
+            var rows = new List<(HostListItem Host, HostPendingApplication? App)>();
+            foreach (var h in Filtered)
+            {
+                var apps = h.PendingApplications ?? [];
+                if (apps.Count == 0)
+                {
+                    rows.Add((h, null));
+                    continue;
+                }
+
+                foreach (var a in apps)
+                {
+                    rows.Add((h, a));
+                }
+            }
+
+            return rows;
+        }
+    }
 
     protected override async Task OnInitializedAsync()
     {
@@ -474,10 +491,12 @@
         _ => mode.ToString(),
     };
 
-    private static string StatusLabel(HostListItem h) => h.Status switch
+    private static string StatusLabel(HostListItem h) => StatusLabel(h.Status, h.DuplicateSuspected, h.OfflineMinutes);
+
+    private static string StatusLabel(HostConnectionStatus status, bool duplicate, int? offlineMinutes = null) => status switch
     {
-        HostConnectionStatus.Online => h.DuplicateSuspected ? "На связи · возможен клон ВМ" : "На связи",
-        HostConnectionStatus.Offline => h.OfflineMinutes is int m
+        HostConnectionStatus.Online => duplicate ? "На связи · возможен клон ВМ" : "На связи",
+        HostConnectionStatus.Offline => offlineMinutes is int m
             ? $"Нет связи {m} мин"
             : "Нет связи",
         HostConnectionStatus.Revoked => "Отозван",

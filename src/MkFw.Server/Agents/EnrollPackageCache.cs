@@ -24,6 +24,28 @@ public static class EnrollPackageCache
     public static string UniqueTempPath(string cacheDir, string fileKey) =>
         Path.Combine(cacheDir, fileKey + "." + Guid.NewGuid().ToString("N") + ".tmp");
 
+    public static async Task<byte[]?> TryReadFreshAsync(string cacheFile, int ttlMinutes, CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (!File.Exists(cacheFile))
+            {
+                return null;
+            }
+
+            if (DateTime.UtcNow - File.GetLastWriteTimeUtc(cacheFile) >= TimeSpan.FromMinutes(Math.Max(1, ttlMinutes)))
+            {
+                return null;
+            }
+
+            return await File.ReadAllBytesAsync(cacheFile, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException or IOException)
+        {
+            return null;
+        }
+    }
+
     public static void PurgeToken(string dataDir, Guid tokenId)
     {
         var dir = DirectoryPath(dataDir);
@@ -37,6 +59,30 @@ public static class EnrollPackageCache
         {
             var name = Path.GetFileName(file);
             if (name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                TryDelete(file);
+            }
+        }
+    }
+
+    public static void PurgeInvalidTokens(string dataDir, IEnumerable<Guid> validTokenIds)
+    {
+        var dir = DirectoryPath(dataDir);
+        if (!Directory.Exists(dir))
+        {
+            return;
+        }
+
+        var valid = validTokenIds as ISet<Guid> ?? validTokenIds.ToHashSet();
+        foreach (var file in Directory.GetFiles(dir))
+        {
+            var name = Path.GetFileName(file);
+            if (name.Length < 32 || !Guid.TryParseExact(name[..32], "N", out var tokenId))
+            {
+                continue;
+            }
+
+            if (!valid.Contains(tokenId))
             {
                 TryDelete(file);
             }
@@ -57,7 +103,9 @@ public static class EnrollPackageCache
         {
             var name = Path.GetFileName(file);
             var expired = now - File.GetLastWriteTimeUtc(file) >= ttl;
-            var staleVersion = name.StartsWith(tokenPrefix, StringComparison.OrdinalIgnoreCase)
+            var isTmp = name.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase);
+            var staleVersion = !isTmp
+                               && name.StartsWith(tokenPrefix, StringComparison.OrdinalIgnoreCase)
                                && !name.StartsWith(keepKey, StringComparison.OrdinalIgnoreCase);
             if (expired || staleVersion)
             {

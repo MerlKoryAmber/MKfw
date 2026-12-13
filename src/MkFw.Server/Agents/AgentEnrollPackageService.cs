@@ -119,10 +119,11 @@ public sealed class AgentEnrollPackageService(
         var key = EnrollPackageCache.FileKey(tokenId, format, version, address, fp);
         EnrollPackageCache.Prune(cacheDir, tokenId, format, key, ttlMinutes);
         var cacheFile = EnrollPackageCache.CacheFile(cacheDir, key);
-        if (File.Exists(cacheFile)
-            && DateTime.UtcNow - File.GetLastWriteTimeUtc(cacheFile) < TimeSpan.FromMinutes(Math.Max(1, ttlMinutes)))
+        var cached = await EnrollPackageCache.TryReadFreshAsync(cacheFile, ttlMinutes, cancellationToken)
+            .ConfigureAwait(false);
+        if (cached is not null)
         {
-            return await File.ReadAllBytesAsync(cacheFile, cancellationToken).ConfigureAwait(false);
+            return cached;
         }
 
         byte[] bytes;
@@ -176,6 +177,7 @@ public sealed class AgentEnrollPackageService(
                 ["SERVER"] = address,
                 ["CA_FINGERPRINT"] = fp,
                 ["TOKEN"] = token,
+                ["VERSION"] = AgentInstallScripts.ProductVersion(),
             },
             tmpDir);
         return output.ToArray();

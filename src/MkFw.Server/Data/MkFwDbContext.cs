@@ -243,6 +243,10 @@ public sealed class MkFwDbContext(DbContextOptions<MkFwDbContext> options) : DbC
             .HasConversion(
                 v => v.HasValue ? v.Value.UtcTicks : (long?)null,
                 v => v.HasValue ? new DateTimeOffset(v.Value, TimeSpan.Zero) : null);
+        cert.Property(x => x.LastPolledAtUtc)
+            .HasConversion(
+                v => v.HasValue ? v.Value.UtcTicks : (long?)null,
+                v => v.HasValue ? new DateTimeOffset(v.Value, TimeSpan.Zero) : null);
         cert.HasOne(x => x.EnrollToken)
             .WithMany()
             .HasForeignKey(x => x.EnrollTokenId)

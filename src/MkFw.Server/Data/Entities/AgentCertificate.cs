@@ -38,6 +38,9 @@ public sealed class AgentCertificate
 
     public DateTimeOffset? RequestedAtUtc { get; set; }
 
+    /// <summary>Последний poll этой заявки (не LastSeen хоста).</summary>
+    public DateTimeOffset? LastPolledAtUtc { get; set; }
+
     public Guid? EnrollTokenId { get; set; }
 
     public EnrollToken? EnrollToken { get; set; }

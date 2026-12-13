@@ -1,6 +1,6 @@
 # SKELETON — структурная карта MK FW
 
-Актуально: 13.12.2026 МСК · стадия: **0.12.3 — этап 1c раунд 4** (ветка `feature/stage1c-enroll`, без push); карта связей 0.11.13 в main.
+Актуально: 13.12.2026 МСК · стадия: **0.12.4 — этап 1c раунд 5** (ветка `feature/stage1c-enroll`, без push); карта связей 0.11.13 в main.
 Читать перед задачей, обновлять перед push (§6, `push-docs.mdc`). Код прав — скелет чинить.
 
 ## Файлы и роли
@@ -15,11 +15,11 @@
 | `tools/publish.ps1` | Агенты → **MSI/RPM/DEB** (+ `.sha256` без BOM) → `server-linux-x64/agents/{rid,packages}/` + `installer/linux/` + `tools/nfpm` |
 | `tools/.cache/` | Кэш nFPM (вне git) |
 | `global.json` | SDK 10.0.405, `rollForward: latestFeature` |
-| `Directory.Build.props` | `net10.0`, Nullable, анализаторы, **Version 0.12.3** |
+| `Directory.Build.props` | `net10.0`, Nullable, анализаторы, **Version 0.12.4** |
 | `dotnet-tools.json` | `dotnet-ef` 10.0.16, **`wix` 5.0.2** |
 | `MkFw.sln` | Решение: Contracts / Server / Agent / Tests |
 | `src/MkFw.Contracts` | DTO агента + **`Apply/`** (компилятор, CIDR/порты, **`NftRulesetBuilder`**) |
-| `src/MkFw.MsiPatch` | Правка MSI через OpenMcdf: **кодировка имён потоков MSI** (U+3800/U+4800/U+4840) + `_StringPool`/`_StringData`; заглушки `__MKFW_*__` |
+| `src/MkFw.MsiPatch` | Правка MSI через OpenMcdf: **кодировка имён потоков MSI** (U+3800/U+4800/U+4840) + `_StringPool`/`_StringData`; заглушки `__MKFW_*__`; **UUID v5 PackageCode/ProductCode** |
 | `tests/fixtures/msi/enroll-fixture.wxs` | Мини-MSI WiX для тестов патча (собирается при `dotnet test`) |
 | `src/MkFw.Server` | ASP.NET Core 10 + Blazor Server: панель :8443, канал агентов :8444, PKI, EF+SQLite |
 | `src/MkFw.Server/Auth` | Cookie-аутентификация, revalidation, `PanelPermissions`, force password change |
@@ -79,7 +79,7 @@
 
 ## Модель данных
 
-SQLite `DataDir/mkfw.db`, WAL. Миграции: … `AddHostApprovalStage1c`, `AddCertPendingReplacement`, **`AddEnrollmentApplicationStage1c`** (снимок заявки на сертификате, `Host.ApprovalRevision`, FK `hosts.EnrollTokenId`).
+SQLite `DataDir/mkfw.db`, WAL. Миграции: … `AddEnrollmentApplicationStage1c`, **`AddCertLastPolledStage1c`** (`AgentCertificate.LastPolledAtUtc`).
 
 | Сущность | Поля | Назначение |
 |----------|------|------------|
@@ -89,7 +89,7 @@ SQLite `DataDir/mkfw.db`, WAL. Миграции: … `AddHostApprovalStage1c`, `
 | `Host` | … + `ApprovalState`, `EnrollTokenId`, **`ApprovalRevision`**; `InboundDefault`, `DesiredVersion`/`Hash`, `AppliedVersion`, `ApplyStatus`; `Mode`: MonitorOnly / **Enforce** | Хост; личность с заявки — только после «Принять» |
 | `HostRule` | HostId, Order, Direction, Action, Protocol, Ports, RemoteAddresses, Comment, Enabled, audit | Правила хоста для применения |
 | `HostDesiredState` | HostId, Version, Hash, RulesJson, ConfirmWindowSeconds | Замороженный набор на момент «Применить» |
-| `AgentCertificate` | … + `IsPendingReplacement` + **снимок заявки** (имя/ОС/IP/время/токен) | Заявка отдельно от хоста; poll pending не пишет LastSeen |
+| `AgentCertificate` | … + снимок заявки + **`LastPolledAtUtc`** | Заявка отдельно от хоста; poll pending пишет опрос заявки, не LastSeen |
 | `EnrollToken` | … | Токены регистрации |
 | `HostState` | … + **`InterfacesJson`**, **`ContainerPortsJson`** | Последний снимок |
 | `NetConnection` | … | Агрегированные связи |
@@ -100,6 +100,8 @@ SQLite `DataDir/mkfw.db`, WAL. Миграции: … `AddHostApprovalStage1c`, `
 
 | Ключ | Дефолт |
 |------|--------|
+| `agent.approval_auto_reject_days` | 0 (выкл) |
+| `agent.package_cache_cleanup_minutes` | 60 |
 | `agent.*` / `panel.*` / `audit.*` / `netstats.*` | как раньше |
 | `ad.enabled` / `ad.domain` / `ad.servers` / `ad.port` / `ad.*` | выкл; домен; КД списком; порт 636; SSL да; фильтр пользователя **вшит**; `ad.domain_admins_are_admins`=выкл; `ad.group_role_map` = `[{groupSid,groupName,groupPath,role}]` |
 | `ad.bind_password` | секрет (Data Protection), в UI «задан/не задан» |

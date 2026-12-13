@@ -68,6 +68,10 @@ public sealed class PollService(
         var now = DateTimeOffset.UtcNow;
         var awaiting = host.ApprovalState != ApprovalState.Approved || pendingReplacement;
         var superseded = new List<string>();
+        if (awaiting)
+        {
+            currentCert.LastPolledAtUtc = now;
+        }
 
         if (!awaiting)
         {
@@ -266,6 +270,8 @@ public sealed class PollService(
         }
 
         var issued = issuer.IssueFromCsr(request.CsrPem, host.Id, lifetime);
+        var dropOld = new List<string>();
+        await using var tx = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
         db.AgentCertificates.Add(new AgentCertificate
         {
             Thumbprint = issued.Thumbprint,
@@ -283,9 +289,31 @@ public sealed class PollService(
             RequestedAgentVersion = current.RequestedAgentVersion,
             RequestedIpAddresses = current.RequestedIpAddresses,
             RequestedAtUtc = current.RequestedAtUtc,
+            LastPolledAtUtc = current.LastPolledAtUtc,
             EnrollTokenId = current.EnrollTokenId,
         });
-        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        current.RevokedAtUtc = now;
+        dropOld.Add(current.Thumbprint);
+        host.ApprovalRevision++;
+
+        try
+        {
+            await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            throw new AgentProtocolException("Заявку изменили параллельно. Повторите продление.")
+            {
+                StatusCode = StatusCodes.Status409Conflict,
+            };
+        }
+
+        await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
+        foreach (var t in dropOld)
+        {
+            certCache.Remove(t);
+        }
+
         certCache.Upsert(issued.Thumbprint, host.Id, pendingReplacement);
 
         await audit.WriteAsync(

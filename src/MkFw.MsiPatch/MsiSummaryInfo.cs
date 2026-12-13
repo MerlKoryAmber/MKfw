@@ -4,7 +4,7 @@ using OpenMcdf;
 
 namespace MkFw.MsiPatch;
 
-/// <summary>PackageCode в SummaryInformation — новый GUID на каждый патч (кэш Windows Installer).</summary>
+/// <summary>PackageCode в SummaryInformation — детерминированный GUID (кэш Windows Installer).</summary>
 public static class MsiSummaryInfo
 {
     public const int PidRevNumber = 9;
@@ -12,17 +12,18 @@ public static class MsiSummaryInfo
     private const ushort VtLpWstr = 31;
     private const string SummaryName = "\u0005SummaryInformation";
 
-    public static Guid RotatePackageCode(string msiPath)
+    public static Guid SetPackageCode(string msiPath, Guid packageCode)
     {
         using var root = RootStorage.Open(msiPath, FileMode.Open, FileAccess.ReadWrite);
         using var stream = OpenSummary(root);
         var data = ReadAll(stream);
-        var next = Guid.NewGuid();
-        var updated = ReplacePackageCode(data, next);
+        var updated = ReplacePackageCode(data, packageCode);
         WriteAll(stream, updated);
         root.Flush();
-        return next;
+        return packageCode;
     }
+
+    public static Guid RotatePackageCode(string msiPath) => SetPackageCode(msiPath, Guid.NewGuid());
 
     public static Guid? TryReadPackageCode(string msiPath)
     {

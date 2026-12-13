@@ -2,13 +2,15 @@
 <!-- Минимальный MSI (WiX v5) для тестов патча свойств. Не агент. -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package Name="MK FW Enroll Fixture"
+           ProductCode="a1b2c3d4-e5f6-4789-8bcd-111111111111"
            Manufacturer="MKIdea"
            Version="$(var.ProductVersion)"
            UpgradeCode="D4E5F6A7-B8C9-0123-DEF0-456789ABCDEF"
            Scope="perMachine"
            Compressed="yes"
            Codepage="65001">
-    <MajorUpgrade DowngradeErrorMessage="A newer fixture is already installed." />
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer fixture is already installed." />
     <MediaTemplate EmbedCab="yes" />
     <Property Id="TOKEN" Value="__MKFW_TOKEN__" Hidden="yes" Secure="yes" />
     <Property Id="SERVER" Value="__MKFW_SERVER__" Secure="yes" />

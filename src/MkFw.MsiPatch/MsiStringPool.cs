@@ -61,6 +61,37 @@ public static class MsiStringPool
         return Serialize(pool, entries, codepage);
     }
 
+    public static (byte[] Pool, byte[] Data) ReplaceIfPresent(
+        byte[] pool,
+        byte[] data,
+        IReadOnlyDictionary<string, string> replacements)
+    {
+        ArgumentNullException.ThrowIfNull(pool);
+        ArgumentNullException.ThrowIfNull(data);
+        ArgumentNullException.ThrowIfNull(replacements);
+        var entries = Parse(pool, data, out var codepage).ToList();
+        var enc = EncodingFor(codepage);
+        var map = new Dictionary<string, string>(replacements, StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < entries.Count; i++)
+        {
+            var e = entries[i];
+            if (e.IsHole)
+            {
+                continue;
+            }
+
+            var text = enc.GetString(e.Bytes);
+            if (!map.TryGetValue(text, out var next))
+            {
+                continue;
+            }
+
+            entries[i] = e with { Bytes = enc.GetBytes(next ?? string.Empty) };
+        }
+
+        return Serialize(pool, entries, codepage);
+    }
+
     public static Dictionary<string, string> PlaceholderMap(string server, string caFingerprint, string token) =>
         new(StringComparer.Ordinal)
         {

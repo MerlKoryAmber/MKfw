@@ -4,6 +4,7 @@
      xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
 
   <Package Name="MK FW Agent"
+           ProductCode="a1b2c3d4-e5f6-4789-8bcd-111111111111"
            Manufacturer="MKIdea"
            Version="$(var.ProductVersion)"
            UpgradeCode="A3B7C1D2-E4F5-6789-ABCD-0123456789EF"
@@ -11,7 +12,8 @@
            Compressed="yes"
            Codepage="65001">
 
-    <MajorUpgrade DowngradeErrorMessage="A newer version of MK FW Agent is already installed."
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of MK FW Agent is already installed."
                   Schedule="afterInstallInitialize" />
 
     <MediaTemplate EmbedCab="yes" />

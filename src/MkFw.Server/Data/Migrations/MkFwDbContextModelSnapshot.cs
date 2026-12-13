@@ -35,6 +35,9 @@ namespace MkFw.Server.Data.Migrations
                     b.Property<long>("IssuedAtUtc")
                         .HasColumnType("INTEGER");
 
+                    b.Property<long?>("LastPolledAtUtc")
+                        .HasColumnType("INTEGER");
+
                     b.Property<long>("NotAfterUtc")
                         .HasColumnType("INTEGER");
 
