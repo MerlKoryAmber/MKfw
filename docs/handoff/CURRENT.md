@@ -198,7 +198,7 @@
 
 | Агент | Задача | Ветка | Файлы |
 |-------|--------|-------|-------|
-| — | Свободно (5c влит в main) | — | — |
+| Cursor | Этап 5d — карта связей (ТЗ `docs/cursor/TASK-cursor-stage5d-map.md`) | `feature/stage5d-map` | Agents/Apply (карта), Pages/Map, wwwroot/lib, wwwroot/js/map.js |
 | Claude | Ревью раунда 3, выкладка 0.5.1, lab188 (docker-порты + снятие) | `feature/stage3-apply-linux` | не автор |
 
 **Старт следующего агента:** `tools\rehydrate.ps1` → этот файл → `docs/agent_reports/stage3/REPORT.md` (§ Раунд 3) → ревью/lab188 (не автор кода). Коммит — по команде владельца.
