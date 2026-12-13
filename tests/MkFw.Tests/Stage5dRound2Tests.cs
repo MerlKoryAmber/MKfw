@@ -422,10 +422,34 @@ public class Stage5dRound2Tests : IClassFixture<MkFwWebApplicationFactory>
         Assert.True(
             SqlCommandCount < 80,
             $"SQL-запросов на граф 200 хостов={SqlCommandCount}, ожидалось <80 (не линейно)");
-        Assert.True(BuildMs200 < 60_000, $"Build 200 хостов занял {BuildMs200} мс");
-        File.WriteAllText(
-            Path.Combine(Path.GetTempPath(), "mkfw-stage5d-r2-metrics.txt"),
-            $"sql={SqlCommandCount};buildMs={BuildMs200};warmMs={WarmMs200}");
+        Assert.True(
+            BuildMs200 < 60_000,
+            $"Build 200 хостов занял {BuildMs200} мс (sql={SqlCommandCount};warmMs={WarmMs200})");
+        // Метрики — в сообщении assert / статические поля; файл в %TEMP% не пишем.
+    }
+
+    [Fact]
+    public void Broadcast_only_limited_and_known_own_subnet()
+    {
+        Assert.True(ConnectionMapEndpoint.IsServiceAddress(IPAddress.Parse("255.255.255.255")));
+        Assert.True(ConnectionMapEndpoint.TryGetIpv4DirectedBroadcast("192.168.1.10/24", out var bc));
+        Assert.Equal("192.168.1.255", bc.ToString());
+
+        var empty = new Dictionary<string, IReadOnlyList<Guid>>(StringComparer.OrdinalIgnoreCase);
+        // Любой x.x.x.255 без известной подсети — не служебный (приватный /24).
+        var cls = ConnectionMapEndpoint.ClassifyRemote("10.1.2.255", empty, out _, out _);
+        Assert.Equal(RemoteClass.Private, cls);
+
+        var known = ConnectionMapEndpoint.CollectKnownBroadcasts(["192.168.1.0/24"]);
+        Assert.Contains("192.168.1.255", known);
+        cls = ConnectionMapEndpoint.ClassifyRemote(
+            "192.168.1.255", empty, out _, out _, known);
+        Assert.Equal(RemoteClass.Service, cls);
+
+        var id = ConnectionMapEndpoint.ResolveRemoteNodeId(
+            "10.50.50.255", empty, null, out _, out var kind, out _);
+        Assert.Equal("net:10.50.50.255", id);
+        Assert.Equal("subnet", kind);
     }
 
     private sealed class CountingMapFactory(CountingInterceptor interceptor) : MkFwWebApplicationFactory

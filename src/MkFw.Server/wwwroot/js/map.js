@@ -1,11 +1,18 @@
 /**
  * Blazor ↔ Cytoscape для /map (этап 5d).
- * Загрузка lib: cytoscape → layout-base → cose-base → cytoscape-fcose.
+ * Вид узлов/связей — как docs/design/map-demo-5d.html (одобрен владельцем).
  */
 let cy = null;
 let dotNet = null;
 let viewMode = 'now';
 let libsReady = false;
+let labelThrottle = false;
+let labelsZoomMode = false;
+// Масштаб после подгонки: подписи при многих связях — только если пользователь приблизил в 1.5 раза.
+let baseZoom = 1;
+let resizeObs = null;
+
+const EXTERNAL_KINDS = new Set(['subnet', 'internet', 'service', 'linklocal', 'ambiguous']);
 
 function loadScript(src) {
   return new Promise((resolve, reject) => {
@@ -35,20 +42,12 @@ async function ensureLibs() {
   libsReady = true;
 }
 
-function stateColor(state, closing, mode) {
-  if (mode === 'will' && closing) return '#e0a030';
-  const s = mode === 'now' ? state.now : state.will;
-  if (s === 'Allowed' || s === 1) return '#3fb67a';
-  if (s === 'Denied' || s === 2) return '#e5534b';
-  return '#b8c7d9';
-}
-
-function edgeLineStyle(closing, mode, state) {
-  const color = stateColor(state, closing, mode);
-  if (mode === 'will' && closing) {
-    return { 'line-color': color, 'target-arrow-color': color, 'line-style': 'dashed', 'width': 3 };
-  }
-  return { 'line-color': color, 'target-arrow-color': color, 'line-style': 'solid', 'width': 2 };
+function edgeStateClass(state, closing) {
+  if (viewMode === 'will' && closing) return 'closing';
+  const s = viewMode === 'now' ? state.now : state.will;
+  if (s === 'Denied' || s === 2) return 'deny';
+  if (s === 'Allowed' || s === 1) return 'ok';
+  return 'none';
 }
 
 function toElements(graph) {
@@ -64,12 +63,14 @@ function toElements(graph) {
       modeRu: n.modeRu,
       groupName: n.groupName,
       hostCount: n.hostCount,
+      memberCount: n.memberCount || 0,
       internetMembers: n.internetMembers || [],
       monitorOnly: !!n.monitorOnly,
       nowUnavailable: !!n.nowUnavailable,
-      ambiguousHosts: n.ambiguousHosts || []
+      ambiguousHosts: n.ambiguousHosts || [],
+      connCount: 0
     },
-    classes: n.kind
+    classes: n.kind + (n.kind === 'group' && !n.parentId && (n.hostCount || 0) > 0 ? ' collapsed' : '')
   }));
   const edges = (graph.edges || []).map(e => ({
     data: {
@@ -79,6 +80,7 @@ function toElements(graph) {
       label: e.label,
       direction: e.direction,
       connCount: e.connCount,
+      cnt: e.connCount,
       closing: e.closing,
       stateNow: e.stateNow,
       stateWill: e.stateWill,
@@ -89,18 +91,50 @@ function toElements(graph) {
   return nodes.concat(edges);
 }
 
-function applyEdgeColors() {
+function applyEdgeStateClasses() {
   if (!cy) return;
   cy.edges().forEach(ed => {
     const d = ed.data();
-    const st = edgeLineStyle(d.closing, viewMode, { now: d.stateNow, will: d.stateWill });
-    ed.style(st);
+    ed.removeClass('ok deny none closing');
+    ed.addClass(edgeStateClass(d, d.closing));
   });
+  refreshLabelThrottleMode();
+}
+
+function refreshLabelThrottleMode() {
+  if (!cy) return;
+  const many = cy.edges().length > 15;
+  const zoom = cy.zoom();
+  const wantZoomLabels = !many || zoom >= baseZoom * 1.5;
+  if (many === labelThrottle && wantZoomLabels === labelsZoomMode) {
+    return;
+  }
+  labelThrottle = many;
+  labelsZoomMode = wantZoomLabels;
+  cy.edges().removeClass('labels-throttled label-on');
+  if (!labelThrottle) {
+    return;
+  }
+  cy.edges().addClass('labels-throttled');
+  if (labelsZoomMode) {
+    cy.edges().addClass('label-on');
+  } else {
+    cy.edges(':selected').addClass('label-on');
+  }
+}
+
+function setEdgeHover(edge, on) {
+  if (!cy || !edge) return;
+  if (labelThrottle && !labelsZoomMode) {
+    if (on) edge.addClass('label-on');
+    else if (!edge.selected()) edge.removeClass('label-on');
+  }
 }
 
 function runLayout(hint) {
   if (!cy) return;
-  const n = cy.nodes().filter(n => n.data('kind') !== 'group' || !n.isParent()).length;
+  const visible = cy.nodes().filter(nd => nd.data('kind') !== 'group' || !nd.isParent());
+  const n = visible.length;
   const useFcose = hint === 'fcose' || n > 40;
   if (useFcose && cy.nodes('[kind = "group"]').length > 0) {
     cy.layout({
@@ -111,15 +145,23 @@ function runLayout(hint) {
       nodeSeparation: 80,
       idealEdgeLength: 120
     }).run();
+  } else if (hint === 'preset' || (!useFcose && n <= 40)) {
+    const pos = computePresetPositions(cy);
+    cy.layout({
+      name: 'preset',
+      animate: false,
+      fit: false,
+      padding: 40,
+      positions: node => pos.get(node.id()) || { x: 0, y: 0 }
+    }).run();
   } else {
-    // Концентрическая раскладка на всю область контейнера (до ~40 узлов).
     cy.layout({
       name: 'concentric',
       animate: false,
       fit: true,
       padding: 40,
       avoidOverlap: true,
-      spacingFactor: 1.25,
+      spacingFactor: 1.35,
       concentric: ele => {
         const k = ele.data('kind');
         if (k === 'host' || k === 'group') return 10;
@@ -127,20 +169,117 @@ function runLayout(hint) {
         return 1;
       },
       levelWidth: () => 1,
-      minNodeSpacing: 36
+      minNodeSpacing: 120
     }).run();
   }
   fitView();
 }
 
+// Порядок внешних узлов в левой колонке (как в образце: интернет сверху, подсети, служебные внизу).
+const EXTERNAL_ORDER = { internet: 0, subnet: 1, ambiguous: 2, linklocal: 3, service: 4 };
+
+// Позиции считаются один раз по id: collection.indexOf() в Cytoscape падает,
+// если элемента нет в коллекции, — поэтому без indexOf.
+function computePresetPositions(graph) {
+  const pos = new Map();
+  const STEP_Y = 120;
+
+  const externals = graph.nodes()
+    .filter(nd => EXTERNAL_KINDS.has(nd.data('kind')))
+    .toArray()
+    .sort((a, b) => (EXTERNAL_ORDER[a.data('kind')] ?? 9) - (EXTERNAL_ORDER[b.data('kind')] ?? 9)
+      || String(a.data('label')).localeCompare(String(b.data('label'))));
+
+  // Хосты (и свёрнутые группы) справа: по рамкам групп — колонка на группу; без группы — зигзаг.
+  const columns = [];
+  // Не длиннее 8 узлов в колонке — иначе при большом числе узлов карта не влезает по высоте.
+  const MAX_COL = 8;
+  const parents = graph.nodes().filter(nd => nd.isParent()).toArray();
+  let groupCols = 0;
+  parents.forEach(p => {
+    const kids = p.children().filter(c => !c.isParent()).toArray();
+    for (let i = 0; i < kids.length; i += MAX_COL) {
+      columns.push(kids.slice(i, i + MAX_COL));
+      groupCols++;
+    }
+  });
+  const loose = graph.nodes()
+    .filter(nd => !EXTERNAL_KINDS.has(nd.data('kind')) && !nd.isParent() && !nd.parent().nonempty())
+    .toArray()
+    .sort((a, b) => String(a.data('label')).localeCompare(String(b.data('label'))));
+
+  const PER_COL = 6;
+  for (let i = 0; i < loose.length; i += PER_COL) {
+    columns.push(loose.slice(i, i + PER_COL));
+  }
+
+  // Внешние — колонками по MAX_COL справа налево от x = 0 (ближняя к хостам колонка — первая).
+  const extCols = [];
+  for (let i = 0; i < externals.length; i += MAX_COL) {
+    extCols.push(externals.slice(i, i + MAX_COL));
+  }
+
+  const tallest = Math.max(...extCols.map(c => c.length), ...columns.map(c => c.length), 1);
+  const midY = (tallest - 1) * STEP_Y / 2;
+
+  extCols.forEach((col, ci) => {
+    col.forEach((nd, i) => {
+      pos.set(nd.id(), { x: -ci * 220, y: midY - (col.length - 1) * STEP_Y / 2 + i * STEP_Y });
+    });
+  });
+
+  let x = 380;
+  columns.forEach((col, ci) => {
+    const zigzag = ci >= groupCols && col.length > 1;
+    col.forEach((nd, i) => {
+      pos.set(nd.id(), {
+        x: x + (zigzag && i % 2 === 1 ? 170 : 0),
+        y: midY - (col.length - 1) * STEP_Y / 2 + i * STEP_Y
+      });
+    });
+    x += zigzag ? 420 : 260;
+  });
+
+  return pos;
+}
+
 function fitView() {
   if (!cy) return;
   cy.resize();
+  const nodeCount = cy.nodes().filter(nd => nd.data('kind') !== 'group' || !nd.isParent()).length;
   cy.fit(cy.elements(), 40);
+  // Не мельчить на широкой области, но только если граф при 0.85 целиком влезает по высоте;
+  // в узкой (открыта панель) — граф должен поместиться целиком.
+  const bb = cy.elements().boundingBox();
+  const fitsAt085 = bb.h * 0.85 + 80 <= cy.height();
+  if (nodeCount > 0 && nodeCount <= 40 && cy.zoom() < 0.85 && cy.width() >= 800 && fitsAt085) {
+    cy.zoom(0.85);
+    cy.center(cy.elements());
+  }
+  baseZoom = cy.zoom();
+  refreshLabelThrottleMode();
 }
 
 function onWindowResize() {
   fitView();
+}
+
+function isModalOrInputFocused() {
+  if (document.querySelector('.modal-backdrop')) return true;
+  const ae = document.activeElement;
+  if (!ae) return false;
+  const tag = ae.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || ae.isContentEditable;
+}
+
+function onKeyDown(ev) {
+  if (ev.key === 'Escape' && dotNet && !isModalOrInputFocused()) {
+    dotNet.invokeMethodAsync('OnEscape');
+  }
+}
+
+function modifierSelect(evt) {
+  return evt.originalEvent && (evt.originalEvent.ctrlKey || evt.originalEvent.metaKey);
 }
 
 export async function init(dotNetRef, containerId) {
@@ -153,62 +292,118 @@ export async function init(dotNetRef, containerId) {
     cy = null;
   }
   window.removeEventListener('resize', onWindowResize);
+  window.removeEventListener('keydown', onKeyDown);
   window.addEventListener('resize', onWindowResize);
+  window.addEventListener('keydown', onKeyDown);
+  // Панель справа сужает контейнер уже после рендера Blazor — подгонка по факту смены размера.
+  if (resizeObs) resizeObs.disconnect();
+  if (typeof ResizeObserver !== 'undefined') {
+    let t = null;
+    resizeObs = new ResizeObserver(() => {
+      clearTimeout(t);
+      t = setTimeout(() => fitView(), 60);
+    });
+    resizeObs.observe(el);
+  }
   cy = cytoscape({
     container: el,
     elements: [],
+    minZoom: 0.35,
+    maxZoom: 2.5,
     style: [
       { selector: 'node', style: {
         'label': 'data(label)',
-        'color': '#f2f6fa',
+        'text-wrap': 'wrap',
+        'text-max-width': 120,
+        'color': '#ffffff',
         'text-outline-color': '#0a0f15',
-        'text-outline-width': 3,
-        'font-size': 13,
+        'text-outline-width': 2,
+        'font-size': 12,
+        'font-weight': 'bold',
         'text-valign': 'bottom',
         'text-margin-y': 4,
-        'background-color': '#3d5a73',
-        'width': 46, 'height': 46
+        'background-color': '#2f6fb0',
+        'border-width': 2,
+        'border-color': '#8cc4ff',
+        'shape': 'round-rectangle',
+        'width': 36, 'height': 36
       }},
       { selector: 'node.host', style: {
-        'background-color': '#4a7a9b', 'shape': 'ellipse', 'font-size': 13, 'font-weight': 'bold'
+        'background-color': '#2f6fb0',
+        'border-color': '#8cc4ff',
+        'shape': 'round-rectangle',
+        'width': 36, 'height': 36,
+        'font-size': 12, 'font-weight': 'bold', 'color': '#ffffff'
+      }},
+      { selector: 'node.host[os = "Windows"]', style: {
+        'background-color': '#5560c8', 'border-color': '#b3b9ff'
       }},
       { selector: 'node.service', style: {
-        'background-color': '#4b5563', 'shape': 'hexagon', 'width': 50, 'height': 44, 'font-size': 12
+        'background-color': '#4b5563', 'border-color': '#9ca3af',
+        'shape': 'hexagon', 'width': 32, 'height': 28, 'font-size': 10, 'color': '#c9d4e0'
       }},
       { selector: 'node.linklocal', style: {
-        'background-color': '#3f6f6a', 'shape': 'round-tag', 'width': 52, 'height': 36, 'font-size': 12
+        'background-color': '#4b5563', 'border-color': '#9ca3af',
+        'shape': 'hexagon', 'width': 32, 'height': 28, 'font-size': 10, 'color': '#c9d4e0'
       }},
       { selector: 'node.ambiguous', style: {
         'background-color': '#8a5a2b', 'shape': 'octagon', 'border-width': 2, 'border-style': 'dashed',
-        'border-color': '#e0a030', 'width': 50, 'height': 50, 'font-size': 12
+        'border-color': '#e0a030', 'width': 36, 'height': 36, 'font-size': 11
       }},
       { selector: 'node.group', style: {
         'background-color': '#d4a24a', 'shape': 'round-rectangle',
         'color': '#111', 'text-outline-width': 0, 'font-weight': 'bold', 'text-valign': 'center',
-        'width': 70, 'height': 44
+        'width': 60, 'height': 40, 'border-width': 0
       }},
       { selector: 'node:parent', style: {
-        'background-opacity': 0.12, 'border-width': 1, 'border-color': '#d4a24a',
+        'background-color': '#16212d', 'background-opacity': 0.6,
+        'border-width': 1, 'border-color': '#3a4d63', 'border-style': 'dashed',
         'label': 'data(label)', 'text-valign': 'top', 'color': '#d4a24a',
-        'text-outline-width': 0
+        'text-outline-width': 0, 'padding': 16, 'shape': 'round-rectangle'
       }},
-      { selector: 'node.subnet', style: { 'background-color': '#5a6a7a', 'shape': 'round-rectangle', 'width': 56, 'height': 32 } },
-      { selector: 'node.internet', style: { 'background-color': '#6b4c9a', 'shape': 'diamond', 'width': 52, 'height': 52 } },
+      { selector: 'node.subnet', style: {
+        'background-color': '#7a5a9e', 'border-color': '#c9a8f0', 'border-width': 2,
+        'shape': 'hexagon', 'width': 38, 'height': 34, 'font-size': 10, 'color': '#c9d4e0'
+      }},
+      { selector: 'node.internet', style: {
+        'background-color': '#1d7f99', 'border-color': '#7fe0ff', 'border-width': 2,
+        'shape': 'ellipse', 'width': 46, 'height': 46, 'font-size': 11, 'color': '#c9d4e0'
+      }},
       { selector: 'edge', style: {
         'curve-style': 'bezier',
         'target-arrow-shape': 'triangle',
-        'arrow-scale': 0.9,
+        'arrow-scale': 0.8,
+        'width': 'mapData(cnt, 1, 20000, 1.5, 6)',
         'label': 'data(label)',
-        'font-size': 9,
-        'color': '#e8eef4',
-        'text-outline-color': '#0a0f15',
-        'text-outline-width': 2,
+        'font-size': 10,
+        'color': '#e6edf5',
         'text-background-color': '#0a0f15',
-        'text-background-opacity': 0.65,
-        'text-background-padding': 2
+        'text-background-opacity': 0.92,
+        'text-background-padding': 3,
+        'text-background-shape': 'roundrectangle',
+        'text-rotation': 'autorotate',
+        'text-outline-width': 0
       }},
-      { selector: 'edge:selected', style: { 'width': 4, 'line-color': '#d4a24a', 'target-arrow-color': '#d4a24a' } },
-      { selector: 'node:selected', style: { 'border-width': 3, 'border-color': '#d4a24a' } }
+      { selector: 'edge.ok', style: {
+        'line-color': '#3fb67a', 'target-arrow-color': '#3fb67a', 'line-style': 'solid'
+      }},
+      { selector: 'edge.deny', style: {
+        'line-color': '#e5534b', 'target-arrow-color': '#e5534b', 'line-style': 'dashed', 'width': 2.5
+      }},
+      { selector: 'edge.none', style: {
+        'line-color': '#b8c7d9', 'target-arrow-color': '#b8c7d9', 'line-style': 'solid', 'opacity': 0.85
+      }},
+      { selector: 'edge.closing', style: {
+        'line-color': '#e0a030', 'target-arrow-color': '#e0a030',
+        'width': 5, 'line-style': 'dashed', 'line-dash-pattern': [8, 4],
+        'underlay-color': '#e0a030', 'underlay-opacity': 0.25, 'underlay-padding': 4
+      }},
+      { selector: 'edge.labels-throttled', style: { 'label': '' }},
+      { selector: 'edge.labels-throttled.label-on', style: { 'label': 'data(label)' }},
+      { selector: 'edge:selected', style: {
+        'underlay-color': '#ffffff', 'underlay-opacity': 0.35, 'underlay-padding': 5
+      }},
+      { selector: 'node:selected', style: { 'border-color': '#ffffff', 'border-width': 3 } }
     ],
     wheelSensitivity: 0.25,
     boxSelectionEnabled: true,
@@ -216,8 +411,8 @@ export async function init(dotNetRef, containerId) {
   });
 
   cy.on('tap', 'node', evt => {
-    const n = evt.target;
-    if (dotNet) {
+  if (dotNet) {
+      const n = evt.target;
       dotNet.invokeMethodAsync('OnNodeClick', JSON.stringify({
         id: n.id(),
         kind: n.data('kind'),
@@ -237,6 +432,10 @@ export async function init(dotNetRef, containerId) {
 
   cy.on('tap', 'edge', evt => {
     const e = evt.target;
+    if (!modifierSelect(evt)) {
+      cy.edges().unselect();
+      e.unselect();
+    }
     if (dotNet) {
       dotNet.invokeMethodAsync('OnEdgeClick', JSON.stringify({
         id: e.id(),
@@ -252,8 +451,20 @@ export async function init(dotNetRef, containerId) {
     }
   });
 
-  cy.on('select unselect', () => {
+  cy.on('tap', evt => {
+    if (evt.target === cy && dotNet) {
+      dotNet.invokeMethodAsync('OnBackgroundClick');
+    }
+  });
+
+  cy.on('select unselect', 'edge', () => {
     if (!dotNet) return;
+    refreshLabelThrottleMode();
+    if (labelThrottle && !labelsZoomMode) {
+      // Подпись — только у выделенных: снятые с выделения подписи не копятся.
+      cy.edges(':unselected').removeClass('label-on');
+      cy.edges(':selected').addClass('label-on');
+    }
     const edges = cy.edges(':selected').map(e => ({
       id: e.id(),
       ports: e.data('ports') || [],
@@ -262,6 +473,10 @@ export async function init(dotNetRef, containerId) {
     }));
     dotNet.invokeMethodAsync('OnSelectionChanged', JSON.stringify(edges));
   });
+
+  cy.on('mouseover', 'edge', ev => setEdgeHover(ev.target, true));
+  cy.on('mouseout', 'edge', ev => setEdgeHover(ev.target, false));
+  cy.on('zoom', () => refreshLabelThrottleMode());
 }
 
 export function setGraph(graphJson, mode) {
@@ -270,21 +485,41 @@ export function setGraph(graphJson, mode) {
   viewMode = mode || 'now';
   cy.elements().remove();
   cy.add(toElements(graph));
-  applyEdgeColors();
-  runLayout(graph.layoutHint || 'concentric');
+  // Новые связи без классов подписей — режим пересчитать заново.
+  labelThrottle = null;
+  labelsZoomMode = null;
+  applyEdgeStateClasses();
+  runLayout(graph.layoutHint || 'preset');
 }
 
 export function setViewMode(mode) {
   viewMode = mode || 'now';
-  applyEdgeColors();
+  applyEdgeStateClasses();
 }
 
 export function clearSelection() {
   if (cy) cy.elements().unselect();
 }
 
+export function fit() {
+  fitView();
+}
+
+// Подгонка вида — только при реальной смене размера (ResizeObserver), чтобы щелчок по узлу/связи
+// при уже открытой панели не сбрасывал масштаб пользователя.
+export function resize() {
+  if (cy) {
+    cy.resize();
+  }
+}
+
 export function dispose() {
+  if (resizeObs) {
+    resizeObs.disconnect();
+    resizeObs = null;
+  }
   window.removeEventListener('resize', onWindowResize);
+  window.removeEventListener('keydown', onKeyDown);
   if (cy) {
     cy.destroy();
     cy = null;

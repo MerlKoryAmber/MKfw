@@ -1,0 +1,19 @@
+<button type="button" class="@(Open ? "map-help-btn on" : "map-help-btn")"
+        title="Как пользоваться" aria-label="Как пользоваться" aria-expanded="@Open"
+        @onclick="OnToggle">?</button>
+
+@if (Open)
+{
+    <div class="map-help-pop" role="dialog" aria-label="Подсказка">
+        <p style="margin:0 0 6px;"><strong>Как пользоваться</strong></p>
+        <p class="muted" style="margin:0;">
+            Щелчок по узлу или связи — боковая панель. Закрытие: крестик, Esc или щелчок по пустому месту.
+            Выделение связей: Ctrl+щелчок или рамкой (Shift). Колесо — масштаб.
+        </p>
+    </div>
+}
+
+@code {
+    [Parameter] public bool Open { get; set; }
+    [Parameter] public EventCallback OnToggle { get; set; }
+}

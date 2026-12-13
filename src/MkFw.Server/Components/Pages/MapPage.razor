@@ -78,52 +78,54 @@
             <span><i class="dash" style="background:#e0a030"></i>закроется</span>
             <span><i style="background:#b8c7d9"></i>как есть</span>
         </span>
+        <MapHelpTip Open="@_helpOpen" OnToggle="() => _helpOpen = !_helpOpen" />
     </div>
 
     <MapStatusBanners Graph="@_graph" View="@_view" Error="@_error" Ok="@_ok" />
 
     <div class="map-wrap">
-        <div id="cy-map" class="map-cy"></div>
-        <aside class="map-side">
+        <div class="map-stage">
+            <div id="cy-map" class="map-cy"></div>
+            @if (_selection.EdgeCount > 0)
+            {
+                <MapSelectionFloat EdgeCount="@_selection.EdgeCount" PortCount="@_selection.PortCount"
+                                   CanCreate="@_canCreate" OnCreate="OpenDraftsAsync" OnClear="ClearSelectionAsync" />
+            }
             @if (_loading)
             {
-                <p class="muted">Загрузка…</p>
+                <p class="muted" style="position:absolute;left:12px;bottom:8px;margin:0;z-index:5;">Загрузка…</p>
             }
-            else if (!string.IsNullOrEmpty(_graph?.EmptyReasonRu) && (_graph.Edges.Count == 0))
+            else if (!string.IsNullOrEmpty(_graph?.EmptyReasonRu) && (_graph.Edges.Count == 0) && _jsBridge.SideHost is null && _jsBridge.SideEdge is null)
             {
-                <h3>Нет данных</h3>
-                <p class="muted">@_graph.EmptyReasonRu</p>
+                <p class="muted" style="position:absolute;left:12px;bottom:8px;margin:0;z-index:5;">@_graph.EmptyReasonRu</p>
             }
-            else if (_sideHost is not null)
-            {
-                <MapHostSidePanel Node="@_sideHost" Graph="@_graph" View="@_view" CanCreate="@_canCreate"
-                                  Selected="@_portSelected" OnToggle="TogglePort"
-                                  OnExpandGroup="ExpandGroupAsync" OnClose="ClearSide" />
-            }
-            else if (_sideEdge is not null)
-            {
-                <MapEdgeSidePanel Edge="@_sideEdge" View="@_view" CanCreate="@_canCreate"
-                                  Selected="@_portSelected" OnToggle="TogglePort" OnClose="ClearSide" />
-            }
-            else
-            {
-                <h3>Как пользоваться</h3>
-                <p class="muted">Щелчок по узлу — связи хоста по портам. Щелчок по связи — порты. Выделение: Ctrl+щелчок или рамкой (Shift). Колесо — масштаб.</p>
-                <hr />
-                <h3>Выделено связей: @_selEdges.Count</h3>
-                <p class="muted">Портов с галочкой: @_portSelected.Count</p>
-            }
-
-            @if (_canCreate)
-            {
-                <p style="margin-top:12px;">
-                    <button type="button" class="btn btn-primary" disabled="@(_portSelected.Count == 0)" @onclick="OpenDraftsAsync">
-                        Создать правила…
-                    </button>
-                </p>
-                <p class="muted">Откроется окно как в «Сводке для правил». Ничего не применяется само.</p>
-            }
-        </aside>
+        </div>
+        @if (_jsBridge.SideHost is not null || _jsBridge.SideEdge is not null)
+        {
+            <aside class="map-side">
+                <button type="button" class="map-side-close" title="Закрыть" aria-label="Закрыть" @onclick="ClearSideAsync">×</button>
+                @if (_jsBridge.SideHost is not null)
+                {
+                    <MapHostSidePanel Node="@_jsBridge.SideHost" Graph="@_graph" View="@_view" CanCreate="@_canCreate"
+                                      Selected="@_selection.PortKeys" OnToggle="TogglePort"
+                                      OnExpandGroup="ExpandGroupAsync" OnClose="ClearSideAsync" />
+                }
+                else if (_jsBridge.SideEdge is not null)
+                {
+                    <MapEdgeSidePanel Edge="@_jsBridge.SideEdge" View="@_view" CanCreate="@_canCreate"
+                                      Selected="@_selection.PortKeys" OnToggle="TogglePort" OnClose="ClearSideAsync" />
+                }
+                @if (_canCreate && _jsBridge.SideHost is null && _jsBridge.SideEdge is not null)
+                {
+                    <p style="margin-top:12px;">
+                        <button type="button" class="btn btn-primary" disabled="@(_selection.PortCount == 0)" @onclick="OpenDraftsAsync">
+                            Создать правила…
+                        </button>
+                    </p>
+                    <p class="muted">Откроется окно как в «Сводке для правил». Ничего не применяется само.</p>
+                }
+            </aside>
+        }
     </div>
 </div>
 
@@ -138,18 +140,13 @@
 @code {
     private const string MultiGroup = "multi";
 
-    private static readonly JsonSerializerOptions JsonOpts = new()
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        PropertyNameCaseInsensitive = true,
-    };
-
     private IJSObjectReference? _module;
     private DotNetObjectReference<MapPage>? _self;
     private CancellationTokenSource? _cts;
     private int _gen;
     private bool _jsReady;
     private bool _loading = true;
+    private bool _helpOpen;
     private string? _error;
     private string? _ok;
     private ConnectionMapGraph? _graph;
@@ -168,10 +165,8 @@
     private string _actor = "";
     private UserRole _actorRole = UserRole.ReadOnly;
     private bool _canCreate;
-    private MapSideNode? _sideHost;
-    private MapSideEdge? _sideEdge;
-    private List<MapSideEdge> _selEdges = [];
-    private readonly HashSet<string> _portSelected = [];
+    private readonly MapSelectionState _selection = new();
+    private MapPageJsBridge _jsBridge = null!;
     private bool _draftsVisible;
     private List<HostRuleDraft> _drafts = [];
     private List<Guid?> _draftHostIds = [];
@@ -179,6 +174,13 @@
 
     protected override async Task OnInitializedAsync()
     {
+        _jsBridge = new MapPageJsBridge(
+            _selection,
+            (h, e) => h is not null || e is not null,
+            () => InvokeAsync(StateHasChanged),
+            () => _module,
+            v => _helpOpen = v,
+            EnrichSideNode);
         var auth = await AuthState.GetAuthenticationStateAsync();
         _actor = auth.User.Identity?.Name ?? "";
         _actorRole = PanelClaims.GetRole(auth.User) ?? UserRole.ReadOnly;
@@ -234,7 +236,7 @@
         });
     }
 
-    /// <summary>Фильтры из ссылки (при входе и при каждой навигации на /map).</summary>
+    /// <summary>Параметры из адреса: <c>?group=</c>, <c>?host=</c>, <c>view=will</c>, <c>diff=1</c>.</summary>
     private void ApplyQueryString()
     {
         var q = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(Nav.ToAbsoluteUri(Nav.Uri).Query);
@@ -264,14 +266,15 @@
     private async Task ReloadAsync()
     {
         _cts?.Cancel();
+        _cts?.Dispose();
         var cts = new CancellationTokenSource();
         _cts = cts;
         var gen = ++_gen;
         _loading = true;
         _error = null;
         _ok = null;
-        _sideHost = null;
-        _sideEdge = null;
+        _jsBridge.SetSide(null, null);
+        _selection.Clear();
         StateHasChanged();
         try
         {
@@ -292,8 +295,8 @@
                 ExpandGroupId = _expandGroupId,
                 OnlyClosing = _onlyDiff,
             };
-            // Свой scope (свой DbContext) на каждый запрос: параллельные перезагрузки не делят контекст.
             ConnectionMapGraph graph;
+            // Свой scope — длинный BuildAsync не держит DbContext страницы; устаревший ответ отбрасывается по _gen.
             await using (var scope = ScopeFactory.CreateAsyncScope())
             {
                 var svc = scope.ServiceProvider.GetRequiredService<ConnectionMapService>();
@@ -302,7 +305,7 @@
 
             if (gen != _gen)
             {
-                return; // устаревший ответ
+                return;
             }
 
             _graph = graph;
@@ -311,10 +314,9 @@
                 _collapse = graph.CollapseApplied;
             }
 
-            _portSelected.Clear();
             if (_jsReady && _module is not null)
             {
-                await _module.InvokeVoidAsync("setGraph", JsonSerializer.Serialize(graph, JsonOpts), _view);
+                await _module.InvokeVoidAsync("setGraph", JsonSerializer.Serialize(graph, MapPageJson.Options), _view);
             }
         }
         catch (OperationCanceledException)
@@ -381,65 +383,54 @@
         await ReloadAsync();
     }
 
-    private string HostFilterLabel() =>
-        _graph?.Nodes.FirstOrDefault(n => n.HostId == _filterHostId)?.Label ?? "выбранный";
-
-    private void ResetHostFilter()
+    private async Task ClearSideAsync()
     {
-        _filterHostId = null;
-        // Убираем ?host= из адреса: LocationChanged перечитает фильтры и перезагрузит граф.
-        Nav.NavigateTo(Nav.GetUriWithQueryParameter("host", (string?)null), replace: true);
+        _jsBridge.SetSide(null, null);
+        if (_module is not null)
+        {
+            await _module.InvokeVoidAsync("fit");
+        }
+
+        await InvokeAsync(StateHasChanged);
     }
 
-    private void ClearSide() => (_sideHost, _sideEdge) = (null, null);
+    private async Task ClearSelectionAsync()
+    {
+        _selection.Clear();
+        if (_module is not null)
+        {
+            await _module.InvokeVoidAsync("clearSelection");
+        }
+
+        await InvokeAsync(StateHasChanged);
+    }
 
     private Task TogglePort((string Key, bool On) a)
     {
-        if (a.On) _portSelected.Add(a.Key); else _portSelected.Remove(a.Key);
+        _selection.TogglePort(a.Key, a.On);
         return Task.CompletedTask;
     }
 
     [JSInvokable]
-    public Task OnNodeClick(string json)
-    {
-        var n = JsonSerializer.Deserialize<MapSideNode>(json, JsonOpts);
-        if (n is not null && _graph?.Nodes.FirstOrDefault(x => x.Id == n.Id) is { } gn)
-        {
-            // Состав панели — из данных сервера, а не из присланного JS.
-            n.MonitorOnly = gn.MonitorOnly;
-            n.NowUnavailable = gn.NowUnavailable;
-            n.AmbiguousHosts = gn.AmbiguousHosts?.ToList() ?? n.AmbiguousHosts;
-        }
-
-        _sideHost = n;
-        _sideEdge = null;
-        return InvokeAsync(StateHasChanged);
-    }
+    public Task OnNodeClick(string json) => _jsBridge.OnNodeClick(json, _graph);
 
     [JSInvokable]
-    public Task OnEdgeClick(string json)
-    {
-        _sideEdge = JsonSerializer.Deserialize<MapSideEdge>(json, JsonOpts);
-        _sideHost = null;
-        return InvokeAsync(StateHasChanged);
-    }
+    public Task OnEdgeClick(string json) => _jsBridge.OnEdgeClick(json);
 
     [JSInvokable]
-    public Task OnSelectionChanged(string json)
-    {
-        _selEdges = JsonSerializer.Deserialize<List<MapSideEdge>>(json, JsonOpts) ?? [];
-        foreach (var p in _selEdges.SelectMany(e => e.Ports ?? []).Where(p => !p.IsOutbound))
-        {
-            _portSelected.Add(p.Key);
-        }
+    public Task OnBackgroundClick() => _jsBridge.OnBackgroundClick();
 
-        return InvokeAsync(StateHasChanged);
-    }
+    [JSInvokable]
+    public Task OnEscape() => _jsBridge.OnEscape();
+
+    [JSInvokable]
+    public Task OnSelectionChanged(string json) => _jsBridge.OnSelectionChanged(json);
 
     private async Task OpenDraftsAsync()
     {
         _error = null;
-        var ports = _graph is null ? [] : MapSvc.ResolvePortKeys(_graph, _portSelected);
+        // Состав портов для черновиков — с сервера по ключам, не из JS.
+        var ports = _graph is null ? [] : MapSvc.ResolvePortKeys(_graph, _selection.PortKeys);
         var (drafts, hostIds) = MapDraftFactory.Build(ports);
 
         if (drafts.Count == 0)
@@ -464,17 +455,30 @@
         _draftsVisible = true;
     }
 
-    private Task OnDraftsSaved(string msg)
+    private async Task OnDraftsSaved(string msg)
     {
         _ok = msg;
-        _portSelected.Clear();
-        return Task.CompletedTask;
+        _selection.Clear();
+        // Плашка и карта согласованы: снять выделение и на карте, иначе следующий Ctrl+щелчок вернёт старые связи.
+        if (_module is not null)
+        {
+            try
+            {
+                await _module.InvokeVoidAsync("clearSelection");
+            }
+            catch (JSDisconnectedException)
+            {
+                // Цикл закрыт — нечего снимать.
+            }
+        }
     }
 
     public async ValueTask DisposeAsync()
     {
         Nav.LocationChanged -= OnLocationChanged;
         _cts?.Cancel();
+        _cts?.Dispose();
+        _cts = null;
         try
         {
             if (_module is not null)

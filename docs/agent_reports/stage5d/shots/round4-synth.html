@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8"/>
+<title>MK FW — карта (синтетика раунд 4)</title>
+<style>
+  :root { --bg:#0a0f15; --panel:#111821; --line:#243041; --text:#e6edf5; --muted:#8b9bb0; --accent:#4da3ff; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.4 system-ui,sans-serif; background:#0b121a; color:var(--text); }
+  .map-page { display:flex; flex-direction:column; height:100vh; }
+  .map-bar { display:flex; flex-wrap:wrap; gap:10px; align-items:center; padding:10px 12px; background:var(--panel); border-bottom:1px solid var(--line); }
+  .map-wrap { flex:1; display:flex; min-height:0; }
+  .map-stage { flex:1; position:relative; min-width:0; }
+  #cy { position:absolute; inset:0; background:#0a0f15; background-image:radial-gradient(#1a2633 1px, transparent 1px); background-size:24px 24px; }
+  .map-legend { display:flex; gap:12px; color:var(--muted); font-size:12px; margin-left:auto; }
+  .map-legend i { width:22px; height:3px; display:inline-block; border-radius:2px; vertical-align:middle; margin-right:4px; }
+  .map-legend i.dash { background:repeating-linear-gradient(90deg,#e0a030 0 6px,transparent 6px 10px)!important; height:3px; }
+  .seg button { background:#16212d; border:1px solid var(--line); color:var(--text); padding:4px 10px; cursor:pointer; }
+  .seg button.on { background:#243041; border-color:var(--accent); }
+  h1 { font-size:14px; margin:0; font-weight:600; }
+</style>
+</head>
+<body>
+<div class="map-page">
+  <div class="map-bar">
+    <h1 id="title">Синтетика · без групп · 25 связей</h1>
+    <span class="seg"><button class="on">Сейчас</button><button>Станет</button></span>
+    <span class="map-legend">
+      <span><i style="background:#3fb67a"></i>разрешено</span>
+      <span><i style="background:#e5534b"></i>запрещено</span>
+      <span><i class="dash"></i>закроется</span>
+      <span><i style="background:#b8c7d9"></i>как есть</span>
+    </span>
+  </div>
+  <div class="map-wrap"><div class="map-stage"><div id="cy"></div></div></div>
+</div>
+<script src="./cytoscape.min.js"></script>
+<script>
+const params = new URLSearchParams(location.search);
+const mode = params.get('mode') || 'panel';
+document.getElementById('title').textContent = mode === 'groups'
+  ? 'Синтетика · с группами (как образец)'
+  : 'Синтетика · без групп · 25 связей';
+
+const EXTERNAL = new Set(['subnet','internet','service','linklocal','ambiguous']);
+
+function buildPanel() {
+  const hosts = [
+    {id:'h1', label:'lab-a', kind:'host', os:'Linux'},
+    {id:'h2', label:'lab-b', kind:'host', os:'Linux'},
+    {id:'h3', label:'lab-c', kind:'host', os:'Windows'},
+  ];
+  const ext = [
+    {id:'inet', label:'Интернет\n4 адр.', kind:'internet'},
+    {id:'svc', label:'Служебные\n2 адр.', kind:'service'},
+    {id:'net16', label:'Офис\n192.168.0.0/24 · 16 адр.', kind:'subnet'},
+    {id:'s1', label:'172.18.0.3', kind:'subnet'},
+    {id:'s2', label:'10.0.0.8', kind:'subnet'},
+    {id:'s3', label:'10.0.0.9', kind:'subnet'},
+  ];
+  const edges = [];
+  let i = 0;
+  const add = (s,t,cnt,label,cls) => edges.push({data:{id:'e'+(i++),source:s,target:t,cnt,label,cls}});
+  for (const h of hosts) {
+    add('inet', h.id, 1200+i*80, 'TCP 443', 'ok');
+    add('net16', h.id, 40+i, 'TCP 22', 'none');
+    add('svc', h.id, 5, 'UDP 137', 'none');
+  }
+  add('s1','h1',12,'TCP 8080','deny');
+  add('s2','h2',8,'TCP 3389','ok');
+  add('s3','h3',6,'TCP 445','deny');
+  add('h1','h2',90,'TCP 5432','none');
+  add('h2','h3',55,'TCP 445','deny');
+  add('net16','h1',30,'TCP 80','ok');
+  add('net16','h2',28,'TCP 80','ok');
+  add('inet','h1',800,'TCP 80','ok');
+  add('inet','h2',700,'TCP 80','ok');
+  add('s1','h2',4,'TCP 9090','none');
+  add('s2','h3',3,'UDP 53','none');
+  add('svc','h3',2,'UDP 138','none');
+  add('h3','inet',15,'TCP 443','none');
+  // pad to 25
+  while (edges.length < 25) {
+    add('net16', hosts[edges.length % 3].id, 2+edges.length, 'TCP '+(2000+edges.length), 'none');
+  }
+  return {hosts, ext, edges, groups:[]};
+}
+
+function buildGroups() {
+  const groups = [
+    {id:'g-web', label:'web'},
+    {id:'g-db', label:'db'},
+    {id:'g-win', label:'Рабочие станции'},
+  ];
+  const hosts = [
+    {id:'web-01',label:'web-01',parent:'g-web',kind:'host',os:'Linux'},
+    {id:'web-02',label:'web-02',parent:'g-web',kind:'host',os:'Linux'},
+    {id:'web-03',label:'web-03',parent:'g-web',kind:'host',os:'Linux'},
+    {id:'db-01',label:'db-01',parent:'g-db',kind:'host',os:'Linux'},
+    {id:'db-02',label:'db-02',parent:'g-db',kind:'host',os:'Linux'},
+    {id:'ws-101',label:'ws-101',parent:'g-win',kind:'host',os:'Windows'},
+    {id:'ws-102',label:'ws-102',parent:'g-win',kind:'host',os:'Windows'},
+  ];
+  const ext = [
+    {id:'inet', label:'Интернет', kind:'internet'},
+    {id:'net-office', label:'Офис\n10.20.0.0/24', kind:'subnet'},
+    {id:'net-vpn', label:'VPN\n10.99.0.0/24', kind:'subnet'},
+  ];
+  const edges = [
+    ['inet','web-01',18240,'TCP 443','ok'],['inet','web-02',17110,'TCP 443','ok'],['inet','web-03',16890,'TCP 443','ok'],
+    ['net-office','web-01',120,'TCP 22','none'],['net-vpn','web-02',44,'TCP 22','none'],
+    ['web-01','db-01',9800,'TCP 5432','none'],['web-02','db-01',9120,'TCP 5432','none'],['web-03','db-02',8700,'TCP 5432','none'],
+    ['net-office','db-01',310,'TCP 5432','deny'],['db-01','db-02',2200,'TCP 5432','none'],
+    ['ws-101','web-01',530,'TCP 8080','deny'],['ws-102','web-01',412,'TCP 8080','deny'],
+    ['net-office','ws-101',75,'TCP 3389','ok'],['net-office','ws-102',60,'TCP 3389','ok'],
+  ].map(([s,t,cnt,label,cls],i)=>({data:{id:'e'+i,source:s,target:t,cnt,label,cls}}));
+  return {hosts, ext, edges, groups};
+}
+
+const data = mode === 'groups' ? buildGroups() : buildPanel();
+const els = [];
+data.groups.forEach(g => els.push({data:{id:g.id,label:g.label,kind:'group'}}));
+data.hosts.forEach(h => els.push({data:{id:h.id,label:h.label,kind:'host',os:h.os,parent:h.parent}, classes:'host'}));
+data.ext.forEach(e => els.push({data:{id:e.id,label:e.label,kind:e.kind}, classes:e.kind}));
+data.edges.forEach(e => els.push({data:e.data, classes:e.data.cls}));
+
+const positions = {};
+data.ext.forEach((e, i) => { positions[e.id] = { x: 40, y: 70 + i * 120 }; });
+data.groups.forEach((g, gi) => { positions[g.id] = { x: 320 + gi * 260, y: 80 }; });
+const hostsByParent = {};
+data.hosts.forEach(h => {
+  const p = h.parent || '_';
+  (hostsByParent[p] ||= []).push(h);
+});
+Object.entries(hostsByParent).forEach(([p, list]) => {
+  list.forEach((h, idx) => {
+    if (p === '_') {
+      positions[h.id] = { x: 360 + (idx % 2) * 160, y: 60 + Math.floor(idx / 2) * 140 };
+    } else {
+      const gi = data.groups.findIndex(g => g.id === p);
+      positions[h.id] = { x: 320 + gi * 280, y: 60 + idx * 130 };
+    }
+  });
+});
+
+const cy = cytoscape({
+  container: document.getElementById('cy'),
+  elements: els,
+  minZoom: 0.35, maxZoom: 2.5,
+  style: [
+    {selector:'node', style:{'label':'data(label)','text-wrap':'wrap','text-max-width':120,'color':'#fff','text-outline-color':'#0a0f15','text-outline-width':2,'font-size':12,'font-weight':'bold','text-valign':'bottom','text-margin-y':4,'background-color':'#2f6fb0','border-width':2,'border-color':'#8cc4ff','shape':'round-rectangle','width':36,'height':36}},
+    {selector:'node.host[os = "Windows"]', style:{'background-color':'#5560c8','border-color':'#b3b9ff'}},
+    {selector:'node.subnet, node.service', style:{'background-color':'#7a5a9e','border-color':'#c9a8f0','shape':'hexagon','width':38,'height':34,'font-size':10,'color':'#c9d4e0'}},
+    {selector:'node.service', style:{'background-color':'#4b5563','border-color':'#9ca3af','width':32,'height':28}},
+    {selector:'node.internet', style:{'background-color':'#1d7f99','border-color':'#7fe0ff','shape':'ellipse','width':46,'height':46,'font-size':11,'color':'#c9d4e0'}},
+    {selector:'node:parent', style:{'background-color':'#16212d','background-opacity':0.6,'border-width':1,'border-color':'#3a4d63','border-style':'dashed','label':'data(label)','text-valign':'top','color':'#d4a24a','text-outline-width':0,'padding':16,'shape':'round-rectangle'}},
+    {selector:'edge', style:{'curve-style':'bezier','target-arrow-shape':'triangle','arrow-scale':0.8,'width':'mapData(cnt,1,20000,1.5,6)','label': (data.edges.length > 15 ? '' : 'data(label)'),'font-size':10,'color':'#e6edf5','text-background-color':'#0a0f15','text-background-opacity':0.92,'text-background-padding':3,'text-background-shape':'roundrectangle','text-rotation':'autorotate'}},
+    {selector:'edge.ok', style:{'line-color':'#3fb67a','target-arrow-color':'#3fb67a'}},
+    {selector:'edge.deny', style:{'line-color':'#e5534b','target-arrow-color':'#e5534b','line-style':'dashed'}},
+    {selector:'edge.none', style:{'line-color':'#b8c7d9','target-arrow-color':'#b8c7d9','opacity':0.85}},
+  ],
+  layout: { name:'preset', fit:false, padding:40, positions: n => positions[n.id()] || {x:200,y:200} },
+  wheelSensitivity: 0.25,
+});
+cy.resize();
+cy.fit(undefined, 40);
+if (cy.zoom() < 0.85) { cy.zoom(0.85); cy.center(); }
+window.__ready = true;
+window.__edgeCount = cy.edges().length;
+window.__zoom = cy.zoom();
+window.__hostW = cy.nodes('.host').first().width();
+</script>
+</body>
+</html>

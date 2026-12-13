@@ -1,0 +1,24 @@
+@* Плавающая плашка выделения на карте (только при N > 0). *@
+
+<div class="map-sel-float">
+    <span>Выделено связей: @EdgeCount · входящих портов для правил: @PortCount</span>
+    @if (PortCount == 0)
+    {
+        <span class="field-hint">Правила создаются для входящих; исходящие — следующий этап.</span>
+    }
+    @if (CanCreate)
+    {
+        <button type="button" class="btn btn-primary btn-sm" disabled="@(PortCount == 0)" @onclick="OnCreate">
+            Создать правила…
+        </button>
+    }
+    <button type="button" class="btn btn-secondary btn-sm" @onclick="OnClear">Снять выделение</button>
+</div>
+
+@code {
+    [Parameter] public int EdgeCount { get; set; }
+    [Parameter] public int PortCount { get; set; }
+    [Parameter] public bool CanCreate { get; set; }
+    [Parameter] public EventCallback OnCreate { get; set; }
+    [Parameter] public EventCallback OnClear { get; set; }
+}

@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using MkFw.Contracts.Apply;
 
 namespace MkFw.Server.Agents.Apply;
 
@@ -71,7 +72,7 @@ public static class ConnectionMapEndpoint
         return ip.IsIPv6LinkLocal;
     }
 
-    /// <summary>loopback / unspecified / multicast / limited broadcast.</summary>
+    /// <summary>loopback / unspecified / multicast / limited broadcast (255.255.255.255).</summary>
     public static bool IsServiceAddress(IPAddress ip)
     {
         ip = UnwrapMapped(ip);
@@ -98,16 +99,67 @@ public static class ConnectionMapEndpoint
         return false;
     }
 
-    public static bool IsSubnetBroadcast(IPAddress ip)
+    /// <summary>
+    /// Направленный broadcast известной подсети хоста (из адресов/маски), не любой x.x.x.255.
+    /// </summary>
+    public static bool IsKnownSubnetBroadcast(IPAddress ip, IReadOnlySet<string>? knownBroadcasts)
     {
-        ip = UnwrapMapped(ip);
-        if (ip.AddressFamily != AddressFamily.InterNetwork)
+        if (knownBroadcasts is null || knownBroadcasts.Count == 0)
         {
             return false;
         }
 
-        var b = ip.GetAddressBytes();
-        return b.Length == 4 && b[3] == 255 && b[0] < 224;
+        ip = UnwrapMapped(ip);
+        return knownBroadcasts.Contains(ip.ToString());
+    }
+
+    /// <summary>Собрать IPv4 directed-broadcast из CIDR своих подсетей (prefix ≤ 30).</summary>
+    public static HashSet<string> CollectKnownBroadcasts(IEnumerable<string> cidrs)
+    {
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var cidr in cidrs)
+        {
+            if (TryGetIpv4DirectedBroadcast(cidr, out var bc))
+            {
+                set.Add(bc.ToString());
+            }
+        }
+
+        return set;
+    }
+
+    public static bool TryGetIpv4DirectedBroadcast(string? cidr, out IPAddress broadcast)
+    {
+        broadcast = IPAddress.None;
+        if (string.IsNullOrWhiteSpace(cidr)
+            || !CidrList.TryNormalize(cidr, out var norm, out _))
+        {
+            return false;
+        }
+
+        var slash = norm.IndexOf('/');
+        if (slash < 0
+            || !IPAddress.TryParse(norm[..slash], out var network)
+            || network.AddressFamily != AddressFamily.InterNetwork
+            || !int.TryParse(norm[(slash + 1)..], out var prefix)
+            || prefix is < 0 or > 30)
+        {
+            return false;
+        }
+
+        var bytes = network.GetAddressBytes();
+        uint addr = (uint)(bytes[0] << 24 | bytes[1] << 16 | bytes[2] << 8 | bytes[3]);
+        var hostMask = prefix == 0 ? 0xFFFFFFFFu : (1u << (32 - prefix)) - 1u;
+        var netMask = ~hostMask;
+        var bc = (addr & netMask) | hostMask;
+        broadcast = new IPAddress(new[]
+        {
+            (byte)(bc >> 24),
+            (byte)(bc >> 16),
+            (byte)(bc >> 8),
+            (byte)bc,
+        });
+        return true;
     }
 
     public static IPAddress UnwrapMapped(IPAddress ip)
@@ -128,7 +180,8 @@ public static class ConnectionMapEndpoint
         string? remoteAddress,
         IReadOnlyDictionary<string, IReadOnlyList<Guid>> ipToHosts,
         out IPAddress? ip,
-        out string? bucketKey)
+        out string? bucketKey,
+        IReadOnlySet<string>? knownBroadcasts = null)
     {
         ip = null;
         bucketKey = null;
@@ -160,7 +213,7 @@ public static class ConnectionMapEndpoint
             return RemoteClass.LinkLocal;
         }
 
-        if (IsServiceAddress(ip) || IsSubnetBroadcast(ip))
+        if (IsServiceAddress(ip) || IsKnownSubnetBroadcast(ip, knownBroadcasts))
         {
             return RemoteClass.Service;
         }
@@ -184,14 +237,16 @@ public static class ConnectionMapEndpoint
         IReadOnlyDictionary<string, Guid> ipToHost,
         out string label,
         out string kind,
-        out string? bucketKey)
+        out string? bucketKey,
+        IReadOnlySet<string>? knownBroadcasts = null)
     {
         // Совместимость со старыми тестами: одиночный Collapse.
         var multi = ipToHost.ToDictionary(
             kv => kv.Key,
             kv => (IReadOnlyList<Guid>)new[] { kv.Value },
             StringComparer.OrdinalIgnoreCase);
-        return ResolveRemoteNodeId(remoteAddress, multi, collapseMap: null, out label, out kind, out bucketKey);
+        return ResolveRemoteNodeId(
+            remoteAddress, multi, collapseMap: null, out label, out kind, out bucketKey, knownBroadcasts);
     }
 
     public static string? ResolveRemoteNodeId(
@@ -200,13 +255,14 @@ public static class ConnectionMapEndpoint
         IReadOnlyDictionary<string, string>? collapseMap,
         out string label,
         out string kind,
-        out string? bucketKey)
+        out string? bucketKey,
+        IReadOnlySet<string>? knownBroadcasts = null)
     {
         label = "";
         kind = "subnet";
         bucketKey = null;
 
-        var cls = ClassifyRemote(remoteAddress, ipToHosts, out var ip, out bucketKey);
+        var cls = ClassifyRemote(remoteAddress, ipToHosts, out var ip, out bucketKey, knownBroadcasts);
         if (cls == RemoteClass.Unparsed || ip is null)
         {
             return null;

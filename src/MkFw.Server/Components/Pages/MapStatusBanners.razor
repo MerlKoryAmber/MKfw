@@ -16,16 +16,23 @@
 {
     <p class="form-ok" style="margin:8px 16px;">@Ok</p>
 }
-@if (Graph?.EdgesTruncated == true)
-{
-    <p class="muted" style="margin:4px 16px;">Показаны самые активные @Graph.Edges.Count из @Graph.TotalEdgesBeforeCap рёбер (лимит @Graph.MaxEdges).</p>
-}
-@if (Graph is { HiddenServiceCount: > 0 } or { UnparsedCount: > 0 })
+@if (Graph is { EdgesTruncated: true } or { UnparsedCount: > 0 })
 {
     <p class="muted" style="margin:4px 16px;font-size:12px;">
-        @if (Graph.HiddenServiceCount > 0) { <text>Скрыто служебных: @Graph.HiddenServiceCount</text> }
-        @if (Graph.HiddenServiceCount > 0 && Graph.UnparsedCount > 0) { <text> · </text> }
-        @if (Graph.UnparsedCount > 0) { <text>Не распознано: @Graph.UnparsedCount</text> }
+        Не показано:
+        @{
+            var parts = new List<string>();
+            if (Graph!.EdgesTruncated)
+            {
+                parts.Add($"{Graph.TotalEdgesBeforeCap - Graph.Edges.Count} связей (предел)");
+            }
+
+            if (Graph.UnparsedCount > 0)
+            {
+                parts.Add($"{Graph.UnparsedCount} нераспознанных адресов");
+            }
+        }
+        @string.Join(", ", parts)
     </p>
 }
 
