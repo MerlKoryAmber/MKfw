@@ -1,0 +1,242 @@
+@using MkFw.Contracts.Apply
+@using MkFw.Server.Agents.Apply
+@using MkFw.Server.Data.Entities
+
+<div style="margin-top:16px;">
+    <h3>Предпросмотр</h3>
+    @if (Preview is null)
+    {
+        <p class="muted">Нет данных.</p>
+    }
+    else if (!Preview.Ok)
+    {
+        <p class="form-error">@Preview.ErrorRu</p>
+    }
+    else
+    {
+        <p class="muted">Хэш: @Preview.Hash · правил: @Preview.Rules.Count</p>
+        <div class="table-wrap">
+            <table class="data-table">
+                <thead>
+                    <tr>
+                        <th>Вид</th>
+                        <th>Приоритет</th>
+                        <th>Действие</th>
+                        <th>Протокол</th>
+                        <th>Порт</th>
+                        <th>Адрес</th>
+                        <th>Откуда</th>
+                    </tr>
+                </thead>
+                <tbody>
+                @foreach (var r in Preview.Rules)
+                {
+                    <tr>
+                        @{
+                            var (kindRu, srcRu) = DescribeCompiled(r);
+                        }
+                        <td>@kindRu</td>
+                        <td>@r.Priority</td>
+                        <td>@(r.Action == "Deny" ? "Запретить" : "Разрешить")</td>
+                        <td>@ProtoPreviewRu(r.Protocol)</td>
+                        <td>@(r.Port ?? "—")</td>
+                        <td>@AddressPreviewRu(r)</td>
+                        <td>@srcRu</td>
+                    </tr>
+                }
+                </tbody>
+            </table>
+        </div>
+        @if (FirewalldWarnings.Count > 0)
+        {
+            <div style="margin-top:12px;">
+                @foreach (var w in FirewalldWarnings)
+                {
+                    <p class="form-error">@w</p>
+                }
+            </div>
+        }
+        @if (ContainerPorts.Count > 0)
+        {
+            <h4 style="margin-top:12px;">Порты контейнеров</h4>
+            <div class="table-wrap">
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th>Соответствие</th>
+                            <th>Протокол</th>
+                            <th>Что станет</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                    @foreach (var c in ContainerPorts)
+                    {
+                        <tr>
+                            <td>@c.Mapping</td>
+                            <td>@c.Protocol</td>
+                            <td>@c.EffectRu</td>
+                        </tr>
+                    }
+                    </tbody>
+                </table>
+            </div>
+        }
+        @if (IsWindows && ProfilesNow.Count > 0)
+        {
+            <h4 style="margin-top:12px;">Профили Windows</h4>
+            <div class="table-wrap">
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th>Профиль</th>
+                            <th>Сейчас</th>
+                            <th>Станет</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                    @for (var i = 0; i < ProfilesNow.Count; i++)
+                    {
+                        var now = ProfilesNow[i];
+                        var after = i < ProfilesAfter.Count ? ProfilesAfter[i] : now;
+                        <tr>
+                            <td>@ProfileRu(now.Name)</td>
+                            <td>@ProfileStateRu(now)</td>
+                            <td>@ProfileStateRu(after)</td>
+                        </tr>
+                    }
+                    </tbody>
+                </table>
+            </div>
+        }
+        @if (IsWindows && WindowsRules.Count > 0)
+        {
+            <h4 style="margin-top:12px;">Правила Windows</h4>
+            <div class="table-wrap">
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th>Имя</th>
+                            <th>Действие</th>
+                            <th>Протокол</th>
+                            <th>Порты</th>
+                            <th>Адреса</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                    @foreach (var wr in WindowsRules)
+                    {
+                        <tr>
+                            <td>@wr.Name</td>
+                            <td>@(wr.Action == "Block" ? "Запретить" : "Разрешить")</td>
+                            <td>@wr.Protocol</td>
+                            <td>@(wr.LocalPorts ?? "—")</td>
+                            <td>@(string.IsNullOrWhiteSpace(wr.RemoteAddresses) || wr.RemoteAddresses == "*" ? "любой" : wr.RemoteAddresses)</td>
+                        </tr>
+                    }
+                    </tbody>
+                </table>
+            </div>
+        }
+        @if (!IsWindows && !string.IsNullOrWhiteSpace(NftText))
+        {
+            <details style="margin-top:12px;">
+                <summary>Текст nft</summary>
+                <pre class="code-block" style="white-space:pre-wrap;max-height:320px;overflow:auto;margin-top:8px;">@NftText</pre>
+            </details>
+        }
+    }
+</div>
+
+@code {
+    [Parameter] public CompileResult? Preview { get; set; }
+    [Parameter] public EffectiveHostConfig? Effective { get; set; }
+    [Parameter] public IReadOnlyList<string> FirewalldWarnings { get; set; } = [];
+    [Parameter] public IReadOnlyList<ContainerPortPreview> ContainerPorts { get; set; } = [];
+    [Parameter] public IReadOnlyList<WindowsProfilePreview> ProfilesNow { get; set; } = [];
+    [Parameter] public IReadOnlyList<WindowsProfilePreview> ProfilesAfter { get; set; } = [];
+    [Parameter] public IReadOnlyList<WindowsFirewallRuleSpec> WindowsRules { get; set; } = [];
+    [Parameter] public string? NftText { get; set; }
+    [Parameter] public bool IsWindows { get; set; }
+
+    private (string KindRu, string SourceRu) DescribeCompiled(CompiledFirewallRule r)
+    {
+        if (r.Kind is "management" or "server") return (KindRu(r.Kind), "всегда");
+        if (r.Kind == "inbound-default")
+            return (KindRu(r.Kind), Effective?.InboundDefaultSourceRu ?? "—");
+        if (r.Kind != "host" || Effective is null)
+            return (KindRu(r.Kind), "—");
+
+        var matches = Effective.Rules
+            .Where(er => MatchesEffective(er, r))
+            .Select(er => er.SourceRu)
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        if (matches.Count == 0)
+            return ("Правило", "—");
+
+        var allPolicy = matches.All(s => s.StartsWith("Политика", StringComparison.Ordinal));
+        var allHost = matches.All(s => s.StartsWith("Карточка", StringComparison.Ordinal));
+        var kind = allPolicy ? "Правило политики" : allHost ? "Правило хоста" : "Правило";
+        return (kind, string.Join("; ", matches));
+    }
+
+    private static bool MatchesEffective(EffectiveRule er, CompiledFirewallRule r)
+    {
+        if (!string.Equals(er.Draft.Action.ToString(), r.Action, StringComparison.OrdinalIgnoreCase))
+            return false;
+        var draftProto = er.Draft.Protocol.ToString();
+        if (!string.Equals(draftProto, r.Protocol, StringComparison.OrdinalIgnoreCase)
+            && er.Draft.Protocol != RuleProtocol.Any
+            && !string.Equals(r.Protocol, "Any", StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (string.IsNullOrWhiteSpace(r.Port))
+            return string.IsNullOrWhiteSpace(er.Draft.Ports);
+        if (string.IsNullOrWhiteSpace(er.Draft.Ports))
+            return true;
+        if (string.Equals(er.Draft.Ports.Trim(), r.Port.Trim(), StringComparison.Ordinal))
+            return true;
+        return PortList.TryParse(er.Draft.Ports, out var tokens, out _)
+               && PortSet.FromTokens(tokens).Contains(int.TryParse(r.Port, out var p) ? p : -1);
+    }
+
+    private static string ProtoPreviewRu(string? protocol) => protocol switch
+    {
+        "Udp" or "UDP" or "udp" => "UDP",
+        "Icmp" or "ICMP" or "icmp" => "ICMP",
+        "Any" or "ANY" or "any" => "Любой",
+        "Tcp" or "TCP" or "tcp" => "TCP",
+        _ => protocol ?? "—",
+    };
+
+    private static string AddressPreviewRu(CompiledFirewallRule r)
+    {
+        var family = string.Equals(r.Family, "ipv6", StringComparison.OrdinalIgnoreCase) ? "IPv6" : "IPv4";
+        var addr = string.IsNullOrWhiteSpace(r.RemoteAddress) ? "любой" : r.RemoteAddress;
+        return $"{family}: {addr}";
+    }
+
+    private static string KindRu(string kind) => kind switch
+    {
+        "management" => "Адреса управления",
+        "server" => "Сервер управления",
+        "host" => "Правило хоста",
+        "inbound-default" => "Входящие по умолчанию",
+        _ => kind,
+    };
+
+    private static string ProfileRu(string name) => name switch
+    {
+        "Domain" => "Домен",
+        "Private" => "Частный",
+        "Public" => "Общий",
+        _ => name,
+    };
+
+    private static string ProfileStateRu(WindowsProfilePreview p)
+    {
+        var on = p.Enabled ? "вкл" : "выкл";
+        var inn = string.Equals(p.DefaultInbound, "Block", StringComparison.OrdinalIgnoreCase) ? "вход запрещён" : "вход разрешён";
+        var outb = string.Equals(p.DefaultOutbound, "Block", StringComparison.OrdinalIgnoreCase) ? "выход запрещён" : "выход разрешён";
+        return $"{on}, {inn}, {outb}";
+    }
+}

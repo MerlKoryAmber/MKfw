@@ -1,0 +1,362 @@
+@using MkFw.Contracts.Apply
+@using MkFw.Server.Agents.Apply
+@using MkFw.Server.Data.Entities
+@using MkFw.Server.Ui
+@using MkFw.Server.Users
+@inject ConnectionSummaryService Summary
+@inject HostApplyService Apply
+@inject PolicyService Policies
+@inject NetObjectService Objects
+
+<p class="field-hint" style="margin-bottom:12px;">
+    Сначала включите «Запретить из своей подсети» — строки «будет закрыто» покажут, что нужно разрешить.
+</p>
+
+<div class="field" style="margin-bottom:12px;">
+    <span class="label">Период</span>
+    <div class="field-check" style="display:flex;gap:12px;flex-wrap:wrap;margin-top:6px;">
+        <label><input type="radio" name="sum-period-@ScopeKey" checked="@(_period == SummaryPeriod.Hours24)" @onchange="() => SetPeriodAsync(SummaryPeriod.Hours24)" /> 24 часа</label>
+        <label><input type="radio" name="sum-period-@ScopeKey" checked="@(_period == SummaryPeriod.Days7)" @onchange="() => SetPeriodAsync(SummaryPeriod.Days7)" /> 7 дней</label>
+        <label><input type="radio" name="sum-period-@ScopeKey" checked="@(_period == SummaryPeriod.Days30)" @onchange="() => SetPeriodAsync(SummaryPeriod.Days30)" /> 30 дней</label>
+    </div>
+    @if (_data is not null)
+    {
+        <p class="field-hint">Входящие по умолчанию: @_data.InboundSourceRu</p>
+    }
+</div>
+
+@if (!string.IsNullOrEmpty(_error))
+{
+    <p class="form-error">@_error</p>
+}
+@if (!string.IsNullOrEmpty(_ok))
+{
+    <p class="form-ok">@_ok</p>
+}
+
+@if (_loading)
+{
+    <p class="muted">Загрузка…</p>
+}
+else if (_data is not null)
+{
+    <h3>Входящие</h3>
+    <div class="table-wrap">
+        <table class="data-table">
+            <thead>
+                <tr>
+                    @if (IsAdmin) { <th></th> }
+                    <th>Протокол</th>
+                    <th>Порт</th>
+                    <th>Источники</th>
+                    <th>Соединений</th>
+                    <th>Последний раз</th>
+                    <th>Процесс</th>
+                    <th>Отметка</th>
+                </tr>
+            </thead>
+            <tbody>
+            @if (_data.Inbound.Count == 0)
+            {
+                <tr><td colspan="@(IsAdmin ? 8 : 7)" class="muted">Нет входящих за период.</td></tr>
+            }
+            @foreach (var r in _data.Inbound)
+            {
+                <tr>
+                    @if (IsAdmin)
+                    {
+                        <td><input type="checkbox" checked="@_inSelected.Contains(r.Key)" @onchange="e => ToggleIn(r.Key, (bool)(e.Value ?? false))" /></td>
+                    }
+                    <td>@r.Protocol.ToUpperInvariant()</td>
+                    <td>@r.LocalPort</td>
+                    <td>@r.SourcesDisplay</td>
+                    <td>@r.ConnCount</td>
+                    <td>@FormatMsk(r.LastSeenUtc)</td>
+                    <td class="muted" style="font-size:0.85em;">@r.ProcessHint</td>
+                    <td>@r.MarkRu</td>
+                </tr>
+            }
+            </tbody>
+        </table>
+    </div>
+
+    <h3 style="margin-top:16px;">Исходящие</h3>
+    <div class="table-wrap">
+        <table class="data-table">
+            <thead>
+                <tr>
+                    @if (IsAdmin) { <th></th> }
+                    <th>Куда</th>
+                    <th>Протокол</th>
+                    <th>Порт</th>
+                    <th>Соединений</th>
+                    <th>Последний раз</th>
+                    <th>Процесс</th>
+                    <th>Отметка</th>
+                </tr>
+            </thead>
+            <tbody>
+            @if (_data.Outbound.Count == 0)
+            {
+                <tr><td colspan="@(IsAdmin ? 8 : 7)" class="muted">Нет исходящих за период.</td></tr>
+            }
+            @foreach (var r in _data.Outbound)
+            {
+                <tr>
+                    @if (IsAdmin)
+                    {
+                        <td><input type="checkbox" checked="@_outSelected.Contains(r.Key)" @onchange="e => ToggleOut(r.Key, (bool)(e.Value ?? false))" /></td>
+                    }
+                    <td>@r.RemoteDisplay</td>
+                    <td>@r.Protocol.ToUpperInvariant()</td>
+                    <td>@(r.RemotePort > 0 ? r.RemotePort.ToString() : "—")</td>
+                    <td>@r.ConnCount</td>
+                    <td>@FormatMsk(r.LastSeenUtc)</td>
+                    <td class="muted" style="font-size:0.85em;">@r.ProcessHint</td>
+                    <td>@r.MarkRu</td>
+                </tr>
+            }
+            </tbody>
+        </table>
+    </div>
+
+    @if (IsAdmin && (_inSelected.Count > 0 || _outSelected.Count > 0))
+    {
+        <div class="form-actions" style="margin-top:12px;">
+            <button type="button" class="btn btn-primary" @onclick="OpenDraftsAsync">
+                Создать правила (@(_inSelected.Count + _outSelected.Count))
+            </button>
+        </div>
+    }
+}
+
+@if (_draftsVisible)
+{
+    <div class="modal-backdrop" @onclick="() => _draftsVisible = false">
+        <div class="modal-card modal-card-wide panel-card" @onclick:stopPropagation="true">
+            <h2 class="modal-title">Черновики правил из сводки</h2>
+            <p class="field-hint">Ничего не применяется автоматически — только сохранение в карточку или политику.</p>
+            <div class="field">
+                <span class="label">Куда сохранить</span>
+                <div class="field-check" style="display:flex;flex-direction:column;gap:6px;margin-top:6px;">
+                    @if (HostId is Guid)
+                    {
+                        <label>
+                            <input type="radio" name="draft-target-@ScopeKey" checked="@(_target == "host")" @onchange="SetTargetHost" />
+                            Карточка хоста
+                        </label>
+                    }
+                    <label>
+                        <input type="radio" name="draft-target-@ScopeKey" checked="@(_target == "policy")" @onchange="SetTargetPolicy" />
+                        Политика
+                    </label>
+                </div>
+            </div>
+            @if (_target == "policy")
+            {
+                <div class="field">
+                    <label for="draft-pol-@ScopeKey">Политика</label>
+                    <select id="draft-pol-@ScopeKey" class="input" @bind="_policyId">
+                        <option value="">— выберите —</option>
+                        @foreach (var p in _policies)
+                        {
+                            <option value="@p.Id.ToString("D")">@p.Name</option>
+                        }
+                    </select>
+                </div>
+            }
+            <div class="table-wrap">
+                <table class="data-table">
+                    <thead>
+                        <tr><th>#</th><th>Направление</th><th>Протокол</th><th>Порты</th><th>Адреса</th><th>Комментарий</th></tr>
+                    </thead>
+                    <tbody>
+                    @for (var i = 0; i < _drafts.Count; i++)
+                    {
+                        var d = _drafts[i];
+                        <tr>
+                            <td>@(i + 1)</td>
+                            <td>@(d.Direction == RuleDirection.Out ? "Исх." : "Вх.")</td>
+                            <td>@NetObjectDisplay.ProtoRu(d.Protocol.ToString())</td>
+                            <td>@(string.IsNullOrWhiteSpace(d.Ports) ? "—" : d.Ports)</td>
+                            <td>@(string.IsNullOrWhiteSpace(d.RemoteAddresses) ? "любой" : d.RemoteAddresses)</td>
+                            <td>@(d.Comment ?? "")</td>
+                        </tr>
+                    }
+                    </tbody>
+                </table>
+            </div>
+            @if (!string.IsNullOrEmpty(_draftError))
+            {
+                <p class="form-error">@_draftError</p>
+            }
+            <div class="form-actions">
+                <button type="button" class="btn btn-primary" @onclick="SaveDraftsAsync">Сохранить</button>
+                <button type="button" class="btn btn-secondary" @onclick="() => _draftsVisible = false">Отмена</button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public Guid? HostId { get; set; }
+    [Parameter] public Guid? GroupId { get; set; }
+    [Parameter] public bool IsAdmin { get; set; }
+    [Parameter] public string Actor { get; set; } = "";
+
+    private string ScopeKey => HostId?.ToString("N") ?? GroupId?.ToString("N") ?? "x";
+    private SummaryPeriod _period = SummaryPeriod.Hours24;
+    private ConnectionSummary? _data;
+    private bool _loading;
+    private string? _error;
+    private string? _ok;
+    private readonly HashSet<string> _inSelected = [];
+    private readonly HashSet<string> _outSelected = [];
+    private bool _draftsVisible;
+    private List<HostRuleDraft> _drafts = [];
+    private string _target = "host";
+    private string _policyId = "";
+    private List<PolicyListItem> _policies = [];
+    private string? _draftError;
+
+    protected override async Task OnParametersSetAsync() => await ReloadAsync();
+
+    private async Task SetPeriodAsync(SummaryPeriod p)
+    {
+        _period = p;
+        await ReloadAsync();
+    }
+
+    private async Task ReloadAsync()
+    {
+        _loading = true;
+        _error = null;
+        try
+        {
+            if (HostId is Guid hid)
+            {
+                _data = await Summary.ForHostAsync(hid, _period);
+                _target = "host";
+            }
+            else if (GroupId is Guid gid)
+            {
+                _data = await Summary.ForGroupAsync(gid, _period);
+                _target = "policy";
+            }
+            else
+            {
+                _data = null;
+            }
+
+            _inSelected.Clear();
+            _outSelected.Clear();
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+            _data = null;
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private void SetTargetHost() => _target = "host";
+    private void SetTargetPolicy() => _target = "policy";
+
+    private void ToggleIn(string key, bool on)
+    {
+        if (on) _inSelected.Add(key); else _inSelected.Remove(key);
+    }
+
+    private void ToggleOut(string key, bool on)
+    {
+        if (on) _outSelected.Add(key); else _outSelected.Remove(key);
+    }
+
+    private async Task OpenDraftsAsync()
+    {
+        if (_data is null) return;
+        _drafts = [];
+        foreach (var r in _data.Inbound.Where(x => _inSelected.Contains(x.Key)))
+        {
+            _drafts.Add(ConnectionSummaryService.DraftFromInbound(r));
+        }
+
+        foreach (var r in _data.Outbound.Where(x => _outSelected.Contains(x.Key)))
+        {
+            _drafts.Add(ConnectionSummaryService.DraftFromOutbound(r));
+        }
+
+        _policies = (await Policies.ListAsync()).ToList();
+        _draftError = null;
+        if (HostId is null)
+        {
+            _target = "policy";
+        }
+
+        _draftsVisible = true;
+    }
+
+    private async Task SaveDraftsAsync()
+    {
+        _draftError = null;
+        try
+        {
+            if (_target == "host")
+            {
+                if (HostId is not Guid hid)
+                {
+                    _draftError = "Карточка хоста недоступна в контексте группы — выберите политику.";
+                    return;
+                }
+
+                foreach (var d in _drafts)
+                {
+                    if (d.Direction == RuleDirection.Out)
+                    {
+                        throw new InvalidOperationException(
+                            "Исходящие правила пока недоступны (исходящие — следующий этап). Снимите галочки с исходящих.");
+                    }
+
+                    await Apply.AddRuleAsync(hid, d, Actor, UserRole.Admin);
+                }
+
+                _ok = $"Сохранено в карточку: {RuPlural.Rules(_drafts.Count)}.";
+            }
+            else
+            {
+                if (!Guid.TryParse(_policyId, out var pid))
+                {
+                    _draftError = "Выберите политику.";
+                    return;
+                }
+
+                foreach (var d in _drafts)
+                {
+                    if (d.Direction == RuleDirection.Out)
+                    {
+                        throw new InvalidOperationException(
+                            "Исходящие правила пока недоступны (исходящие — следующий этап). Снимите галочки с исходящих.");
+                    }
+
+                    await Policies.AddRuleAsync(pid, d, Actor, UserRole.Admin);
+                }
+
+                _ok = $"Сохранено в политику: {RuPlural.Rules(_drafts.Count)}.";
+            }
+
+            _draftsVisible = false;
+            _inSelected.Clear();
+            _outSelected.Clear();
+        }
+        catch (Exception ex)
+        {
+            _draftError = ex.Message;
+        }
+    }
+
+    private static string FormatMsk(DateTimeOffset utc) =>
+        utc.ToOffset(TimeSpan.FromHours(3)).ToString("dd.MM.yyyy HH:mm") + " МСК";
+}

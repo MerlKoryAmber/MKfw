@@ -1,0 +1,278 @@
+@page "/objects"
+@attribute [Authorize]
+@using MkFw.Server.Agents.Apply
+@using MkFw.Server.Auth
+@using MkFw.Server.Data.Entities
+@using MkFw.Server.Users
+@inject NetObjectService ObjectSvc
+@inject AuthenticationStateProvider AuthState
+@rendermode InteractiveServer
+
+<PageTitle>Объекты — MK FW</PageTitle>
+
+@if (!string.IsNullOrEmpty(_error)) { <p class="form-error">@_error</p> }
+@if (!string.IsNullOrEmpty(_ok)) { <p class="form-ok">@_ok</p> }
+
+<div class="panel-card">
+    <div class="form-actions" style="justify-content:space-between;margin-bottom:12px;">
+        <h2 style="margin:0;">Объекты</h2>
+        <div>
+            <a class="btn btn-secondary btn-sm" href="/policies">Политики</a>
+            @if (_isAdmin)
+            {
+                <button type="button" class="btn btn-primary btn-sm" @onclick="() => ShowCreate(NetObjectKind.Addresses)">Адресный</button>
+                <button type="button" class="btn btn-primary btn-sm" @onclick="() => ShowCreate(NetObjectKind.Service)">Сервис</button>
+            }
+        </div>
+    </div>
+    <div class="table-wrap">
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th>Имя</th>
+                    <th>Тип</th>
+                    <th>Значение</th>
+                    <th></th>
+                </tr>
+            </thead>
+            <tbody>
+            @if (_list.Count == 0)
+            {
+                <tr><td colspan="4" class="muted">Объектов пока нет.</td></tr>
+            }
+            @foreach (var o in _list)
+            {
+                <tr>
+                    <td>@o.Name</td>
+                    <td>@(o.Kind == NetObjectKind.Addresses ? "Адреса" : "Сервис")</td>
+                    <td>@DisplayValue(o)</td>
+                    <td>
+                        <button type="button" class="btn btn-sm btn-secondary" @onclick="() => ShowUsageAsync(o)">Где используется</button>
+                        @if (_isAdmin)
+                        {
+                            <button type="button" class="btn btn-sm btn-secondary" @onclick="() => ShowEdit(o)">Изменить</button>
+                            <button type="button" class="btn btn-sm btn-danger" @onclick="() => AskDeleteAsync(o)">Удалить</button>
+                        }
+                    </td>
+                </tr>
+            }
+            </tbody>
+        </table>
+    </div>
+</div>
+
+@if (_usage is not null)
+{
+    <div class="panel-card" style="margin-top:12px;">
+        <h3>Использование «@_usageName»</h3>
+        @if (_usage.Count == 0)
+        {
+            <p class="muted">Нигде не используется.</p>
+        }
+        else
+        {
+            <ul>@foreach (var u in _usage) { <li>@u</li> }</ul>
+        }
+        <button type="button" class="btn btn-secondary btn-sm" @onclick="() => _usage = null">Закрыть</button>
+    </div>
+}
+
+@if (_editVisible)
+{
+    <div class="modal-backdrop" @onclick="() => _editVisible = false">
+        <div class="modal-card panel-card" @onclick:stopPropagation="true">
+            <h2 class="modal-title">@(_editId is null ? "Новый объект" : "Изменить объект")</h2>
+            <div class="field">
+                <label>Имя</label>
+                <input class="input" @bind="_editName" />
+            </div>
+            @if (_editKind == NetObjectKind.Service)
+            {
+                <div class="field">
+                    <label for="obj-proto">Протокол</label>
+                    <select id="obj-proto" class="input" @bind="_editProto">
+                        <option value="Tcp">TCP</option>
+                        <option value="Udp">UDP</option>
+                        <option value="Icmp">ICMP</option>
+                        <option value="Any">Любой</option>
+                    </select>
+                </div>
+                <div class="field">
+                    <label for="obj-ports">Порты</label>
+                    <input id="obj-ports" class="input" @bind="_editPorts" placeholder="80,443" />
+                    <p class="field-hint">Для TCP/UDP: 80,443 или 8000-8100. Для ICMP и «Любой» оставьте пустым.</p>
+                </div>
+            }
+            else
+            {
+                <div class="field">
+                    <label for="obj-addrs">Адреса / подсети</label>
+                    <input id="obj-addrs" class="input" @bind="_editAddresses" placeholder="10.1.0.0/16, 10.2.0.0/24" />
+                    <p class="field-hint">CIDR или IP через запятую. Список проверяется при сохранении.</p>
+                </div>
+            }
+            <div class="field">
+                <label>Описание</label>
+                <input class="input" @bind="_editDesc" />
+            </div>
+            <div class="form-actions">
+                <button type="button" class="btn btn-primary" @onclick="SaveAsync">Сохранить</button>
+                <button type="button" class="btn btn-secondary" @onclick="() => _editVisible = false">Отмена</button>
+            </div>
+        </div>
+    </div>
+}
+
+<ConfirmDialog @ref="_confirm" Completed="() => { }" />
+
+@code {
+    private List<NetObject> _list = [];
+    private bool _isAdmin;
+    private string _actor = "";
+    private string? _error;
+    private string? _ok;
+    private IReadOnlyList<string>? _usage;
+    private string? _usageName;
+    private bool _editVisible;
+    private Guid? _editId;
+    private NetObjectKind _editKind;
+    private string _editName = "";
+    private string _editProto = "Tcp";
+    private string _editPorts = "";
+    private string _editAddresses = "";
+    private string _editDesc = "";
+    private ConfirmDialog? _confirm;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var state = await AuthState.GetAuthenticationStateAsync();
+        _actor = state.User.Identity?.Name ?? "";
+        _isAdmin = PanelClaims.GetRole(state.User) == UserRole.Admin;
+        await ReloadAsync();
+    }
+
+    private async Task ReloadAsync() => _list = (await ObjectSvc.ListAsync()).ToList();
+
+    private static string DisplayValue(NetObject o)
+    {
+        if (o.Kind == NetObjectKind.Addresses)
+        {
+            return o.Value;
+        }
+
+        return NetObjectValue.TryParseService(o.Value, out var proto, out var ports, out _)
+            ? $"{NetObjectDisplay.ProtoRu(proto)} {(string.IsNullOrWhiteSpace(ports) ? "" : ports)}".Trim()
+            : o.Value;
+    }
+
+    private void ShowCreate(NetObjectKind kind)
+    {
+        _editId = null;
+        _editKind = kind;
+        _editName = "";
+        _editProto = "Tcp";
+        _editPorts = "";
+        _editAddresses = "";
+        _editDesc = "";
+        _editVisible = true;
+    }
+
+    private void ShowEdit(NetObject o)
+    {
+        _editId = o.Id;
+        _editKind = o.Kind;
+        _editName = o.Name;
+        _editDesc = o.Description ?? "";
+        if (o.Kind == NetObjectKind.Service
+            && NetObjectValue.TryParseService(o.Value, out var proto, out var ports, out _))
+        {
+            _editProto = proto.ToString();
+            _editPorts = ports;
+            _editAddresses = "";
+        }
+        else
+        {
+            _editAddresses = o.Value;
+            _editProto = "Tcp";
+            _editPorts = "";
+        }
+
+        _editVisible = true;
+    }
+
+    private string BuildValue()
+    {
+        if (_editKind == NetObjectKind.Addresses)
+        {
+            return _editAddresses.Trim();
+        }
+
+        var proto = _editProto switch
+        {
+            "Udp" => HostRuleProtocol.Udp,
+            "Icmp" => HostRuleProtocol.Icmp,
+            "Any" => HostRuleProtocol.Any,
+            _ => HostRuleProtocol.Tcp,
+        };
+        return NetObjectValue.FormatService(proto, _editPorts);
+    }
+
+    private async Task SaveAsync()
+    {
+        try
+        {
+            var value = BuildValue();
+            if (_editId is Guid id)
+            {
+                var usages = await ObjectSvc.UsageAsync(id);
+                if (usages.Count > 0)
+                {
+                    if (_confirm is null) return;
+                    var msg = "Объект используется — изменение затронет:\n• "
+                              + string.Join("\n• ", usages)
+                              + "\n\nСохранить изменения?";
+                    await _confirm.ShowAsync(msg, async () =>
+                    {
+                        await ObjectSvc.UpdateAsync(id, _editName, value, _editDesc, _actor, UserRole.Admin);
+                        _editVisible = false;
+                        _ok = "Сохранено.";
+                        await ReloadAsync();
+                    }, title: "Изменение объекта", confirmText: "Сохранить");
+                    return;
+                }
+
+                await ObjectSvc.UpdateAsync(id, _editName, value, _editDesc, _actor, UserRole.Admin);
+            }
+            else
+            {
+                await ObjectSvc.CreateAsync(_editName, _editKind, value, _editDesc, _actor, UserRole.Admin);
+            }
+
+            _editVisible = false;
+            _ok = "Сохранено.";
+            await ReloadAsync();
+        }
+        catch (Exception ex) { _error = ex.Message; }
+    }
+
+    private async Task ShowUsageAsync(NetObject o)
+    {
+        _usageName = o.Name;
+        _usage = await ObjectSvc.UsageAsync(o.Id);
+    }
+
+    private async Task AskDeleteAsync(NetObject o)
+    {
+        if (_confirm is null) return;
+        await _confirm.ShowAsync($"Удалить объект «{o.Name}»?", async () =>
+        {
+            try
+            {
+                await ObjectSvc.DeleteAsync(o.Id, _actor, UserRole.Admin);
+                _ok = "Удалено.";
+                await ReloadAsync();
+            }
+            catch (Exception ex) { _error = ex.Message; }
+        }, title: "Удаление объекта", confirmText: "Удалить");
+    }
+}

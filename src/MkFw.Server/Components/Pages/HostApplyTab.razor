@@ -4,6 +4,7 @@
 @using MkFw.Server.Data.Entities
 @using MkFw.Server.Users
 @inject HostApplyService Apply
+@inject NetObjectService Objects
 
 @if (Host is null)
 {
@@ -30,33 +31,42 @@
     <span class="label">Режим</span>
     <div class="field-check" style="display:flex;flex-direction:column;gap:6px;margin-top:8px;">
         <div>
-            <input type="radio" id="mode-monitor" name="mode" checked="@(Host.Mode == HostMode.MonitorOnly)" @onchange="() => AskModeAsync(HostMode.MonitorOnly)" />
+            <input type="radio" id="mode-inherit" name="mode" checked="@Host.ModeInherited" @onchange="() => SetModeInheritedAsync()" />
+            <label for="mode-inherit">Как в группе / общих</label>
+        </div>
+        <div>
+            <input type="radio" id="mode-monitor" name="mode" checked="@(!Host.ModeInherited && Host.Mode == HostMode.MonitorOnly)" @onchange="() => AskModeAsync(HostMode.MonitorOnly)" />
             <label for="mode-monitor">Только наблюдение</label>
         </div>
         <div>
-            <input type="radio" id="mode-enforce" name="mode" checked="@(Host.Mode == HostMode.Enforce)" disabled="@_gpo.Blocked" @onchange="() => AskModeAsync(HostMode.Enforce)" />
+            <input type="radio" id="mode-enforce" name="mode" checked="@(!Host.ModeInherited && Host.Mode == HostMode.Enforce)" disabled="@_gpo.Blocked" @onchange="() => AskModeAsync(HostMode.Enforce)" />
             <label for="mode-enforce">Применять</label>
         </div>
     </div>
-    <p class="field-hint">@ModeHint()</p>
+    <p class="field-hint">Эффективно: @ModeLabel(Host.Mode) — @(Host.ModeSourceRu ?? "—"). @ModeHint()</p>
 </div>
 
 <div class="field" style="margin-top:16px;">
     <span class="label">Входящие по умолчанию</span>
     <div class="field-check" style="display:flex;flex-direction:column;gap:6px;margin-top:8px;">
         <div>
-            <input type="radio" id="inbound-asis" name="inbound" checked="@(Host.InboundDefault == InboundDefault.AsIs)" @onchange="() => SetInboundAsync(InboundDefault.AsIs)" />
+            <input type="radio" id="inbound-inherit" name="inbound" checked="@Host.InboundDefaultInherited" @onchange="() => SetInboundInheritedAsync()" />
+            <label for="inbound-inherit">Как в группе / политиках</label>
+        </div>
+        <div>
+            <input type="radio" id="inbound-asis" name="inbound" checked="@(!Host.InboundDefaultInherited && Host.InboundDefault == InboundDefault.AsIs)" @onchange="() => SetInboundAsync(InboundDefault.AsIs)" />
             <label for="inbound-asis">Как есть</label>
         </div>
         <div>
-            <input type="radio" id="inbound-own" name="inbound" checked="@(Host.InboundDefault == InboundDefault.DenyOwnSubnet)" @onchange="() => SetInboundAsync(InboundDefault.DenyOwnSubnet)" />
+            <input type="radio" id="inbound-own" name="inbound" checked="@(!Host.InboundDefaultInherited && Host.InboundDefault == InboundDefault.DenyOwnSubnet)" @onchange="() => SetInboundAsync(InboundDefault.DenyOwnSubnet)" />
             <label for="inbound-own">Запретить из своей подсети</label>
         </div>
         <div>
-            <input type="radio" id="inbound-all" name="inbound" checked="@(Host.InboundDefault == InboundDefault.DenyEverywhere)" @onchange="() => SetInboundAsync(InboundDefault.DenyEverywhere)" />
+            <input type="radio" id="inbound-all" name="inbound" checked="@(!Host.InboundDefaultInherited && Host.InboundDefault == InboundDefault.DenyEverywhere)" @onchange="() => SetInboundAsync(InboundDefault.DenyEverywhere)" />
             <label for="inbound-all">Запретить отовсюду</label>
         </div>
     </div>
+    <p class="field-hint">Эффективно: @(Host.InboundDefaultSourceRu ?? "—"). Правила карточки: @(Host.HostRulesEnabled ? "учитываются" : "не учитываются") (@(Host.HostRulesEnabledSourceRu ?? "—")).</p>
     @if (_ownSubnets.Count > 0)
     {
         <p class="field-hint">Свои подсети хоста: @string.Join(", ", _ownSubnets)</p>
@@ -77,7 +87,6 @@
             <thead>
                 <tr>
                     <th>Порядок</th>
-                    <th>Направление</th>
                     <th>Действие</th>
                     <th>Протокол</th>
                     <th>Порты</th>
@@ -89,7 +98,7 @@
             <tbody>
             @if (_rules.Count == 0)
             {
-                <tr><td colspan="8" class="muted">Правил нет — добавьте разрешения после запрета входящих.</td></tr>
+                <tr><td colspan="7" class="muted">Правил карточки нет — добавьте разрешения после запрета входящих.</td></tr>
             }
             else
             {
@@ -97,11 +106,10 @@
                 {
                     <tr>
                         <td>@r.Order</td>
-                        <td>@(r.Direction == HostRuleDirection.In ? "Входящая" : "Исходящая")</td>
                         <td>@(r.Action == HostRuleAction.Allow ? "Разрешить" : "Запретить")</td>
-                        <td>@ProtoRu(r.Protocol)</td>
-                        <td>@(string.IsNullOrWhiteSpace(r.Ports) ? "—" : r.Ports)</td>
-                        <td>@(string.IsNullOrWhiteSpace(r.RemoteAddresses) ? "любой" : RemoteRu(r.RemoteAddresses))</td>
+                        <td>@ProtoRu(r)</td>
+                        <td>@PortsRu(r)</td>
+                        <td>@AddrsRu(r)</td>
                         <td>@(r.Enabled ? "да" : "нет")</td>
                         <td style="white-space:nowrap;">
                             <button type="button" class="btn btn-sm btn-secondary" @onclick="() => AskEditAsync(r)">Изменить</button>
@@ -118,181 +126,24 @@
 
 <HostRuleEditDialog @ref="_ruleDialog" Completed="() => { }" />
 
-<div style="margin-top:16px;">
-    <h3>Предпросмотр</h3>
-    @if (_preview is null)
-    {
-        <p class="muted">Нет данных.</p>
-    }
-    else if (!_preview.Ok)
-    {
-        <p class="form-error">@_preview.ErrorRu</p>
-    }
-    else
-    {
-        <p class="muted">Хэш: @_preview.Hash · правил: @_preview.Rules.Count</p>
-        <div class="table-wrap">
-            <table class="data-table">
-                <thead>
-                    <tr>
-                        <th>Вид</th>
-                        <th>Приоритет</th>
-                        <th>Направление</th>
-                        <th>Действие</th>
-                        <th>Протокол</th>
-                        <th>Порт</th>
-                        <th>Адрес</th>
-                        <th></th>
-                    </tr>
-                </thead>
-                <tbody>
-                @foreach (var r in _preview.Rules)
-                {
-                    <tr>
-                        <td>@KindRu(r.Kind)</td>
-                        <td>@r.Priority</td>
-                        <td>@(r.Direction == "Out" ? "Исходящая" : "Входящая")</td>
-                        <td>@(r.Action == "Deny" ? "Запретить" : "Разрешить")</td>
-                        <td>@ProtoPreviewRu(r.Protocol)</td>
-                        <td>@(r.Port ?? "—")</td>
-                        <td>@AddressPreviewRu(r)</td>
-                        <td>@(r.Kind is "management" or "server" ? "всегда" : "")</td>
-                    </tr>
-                }
-                </tbody>
-            </table>
-        </div>
-        @if (_firewalldWarnings.Count > 0)
-        {
-            <div style="margin-top:12px;">
-                @foreach (var w in _firewalldWarnings)
-                {
-                    <p class="form-error">@w</p>
-                }
-            </div>
-        }
-        @if (_containerPorts.Count > 0)
-        {
-            <h4 style="margin-top:12px;">Порты контейнеров</h4>
-            <div class="table-wrap">
-                <table class="data-table">
-                    <thead>
-                        <tr>
-                            <th>Соответствие</th>
-                            <th>Протокол</th>
-                            <th>Что станет</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                    @foreach (var c in _containerPorts)
-                    {
-                        <tr>
-                            <td>@c.Mapping</td>
-                            <td>@c.Protocol</td>
-                            <td>@c.EffectRu</td>
-                        </tr>
-                    }
-                    </tbody>
-                </table>
-            </div>
-        }
-        @if (IsWindows && _profilesNow.Count > 0)
-        {
-            <h4 style="margin-top:12px;">Профили Windows</h4>
-            <div class="table-wrap">
-                <table class="data-table">
-                    <thead>
-                        <tr>
-                            <th>Профиль</th>
-                            <th>Сейчас</th>
-                            <th>Станет</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                    @for (var i = 0; i < _profilesNow.Count; i++)
-                    {
-                        var now = _profilesNow[i];
-                        var after = i < _profilesAfter.Count ? _profilesAfter[i] : now;
-                        <tr>
-                            <td>@ProfileRu(now.Name)</td>
-                            <td>@ProfileStateRu(now)</td>
-                            <td>@ProfileStateRu(after)</td>
-                        </tr>
-                    }
-                    </tbody>
-                </table>
-            </div>
-        }
-        @if (IsWindows && _windowsRules.Count > 0)
-        {
-            <h4 style="margin-top:12px;">Правила Windows</h4>
-            <div class="table-wrap">
-                <table class="data-table">
-                    <thead>
-                        <tr>
-                            <th>Имя</th>
-                            <th>Действие</th>
-                            <th>Протокол</th>
-                            <th>Порты</th>
-                            <th>Адреса</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                    @foreach (var wr in _windowsRules)
-                    {
-                        <tr>
-                            <td>@wr.Name</td>
-                            <td>@(wr.Action == "Block" ? "Запретить" : "Разрешить")</td>
-                            <td>@wr.Protocol</td>
-                            <td>@(wr.LocalPorts ?? "—")</td>
-                            <td>@(string.IsNullOrWhiteSpace(wr.RemoteAddresses) || wr.RemoteAddresses == "*" ? "любой" : wr.RemoteAddresses)</td>
-                        </tr>
-                    }
-                    </tbody>
-                </table>
-            </div>
-        }
-        @if (!IsWindows && !string.IsNullOrWhiteSpace(_nftText))
-        {
-            <details style="margin-top:12px;">
-                <summary>Текст nft</summary>
-                <pre class="code-block" style="white-space:pre-wrap;max-height:320px;overflow:auto;margin-top:8px;">@_nftText</pre>
-            </details>
-        }
-    }
-</div>
+<HostApplyPreviewSection
+    Preview="@_preview"
+    Effective="@_effective"
+    FirewalldWarnings="@_firewalldWarnings"
+    ContainerPorts="@_containerPorts"
+    ProfilesNow="@_profilesNow"
+    ProfilesAfter="@_profilesAfter"
+    WindowsRules="@_windowsRules"
+    NftText="@_nftText"
+    IsWindows="@IsWindows" />
 
-<div class="field" style="margin-top:16px;">
-    <span class="label">Статус применения</span>
-    <p>@StatusRu(Host.ApplyStatus)
-        @if (Host.DesiredVersion > 0)
-        {
-            <span class="muted"> · желаемая v@(Host.DesiredVersion) · применена v@(Host.AppliedVersion)</span>
-        }
-    </p>
-    @if (!string.IsNullOrWhiteSpace(Host.ApplyError))
-    {
-        <p class="form-error">@Host.ApplyError</p>
-    }
-    @if (Host.ApplyStatus is ApplyStatus.RolledBack or ApplyStatus.Rejected)
-    {
-        <p class="field-hint">После отката или отказа нажмите «Применить» снова — иначе агент не получит набор.</p>
-    }
-</div>
-
-@if (!string.IsNullOrEmpty(_ok))
-{
-    <p class="form-ok">@_ok</p>
-}
-@if (!string.IsNullOrEmpty(_error))
-{
-    <p class="form-error">@_error</p>
-}
-
-<div class="form-actions" style="margin-top:12px;">
-    <button type="button" class="btn btn-primary" disabled="@_gpo.Blocked" @onclick="AskApplyAsync">Применить</button>
-    <button type="button" class="btn btn-secondary" @onclick="RefreshPreviewAsync">Обновить предпросмотр</button>
-</div>
+<HostApplyStatusSection
+    Host="@Host"
+    GpoBlocked="@_gpo.Blocked"
+    Ok="@_ok"
+    Error="@_error"
+    OnApply="AskApplyAsync"
+    OnRefreshPreview="RefreshPreviewAsync" />
 
 <ConfirmDialog @ref="_confirm" Completed="() => { }" />
 
@@ -318,6 +169,8 @@
     private string? _error;
     private string? _ok;
     private Guid? _editId;
+    private EffectiveHostConfig? _effective;
+    private Dictionary<Guid, NetObject> _objects = [];
 
     private bool IsWindows => Host?.OsFamily == OsFamily.Windows;
 
@@ -331,6 +184,7 @@
     {
         if (Host is null) return;
         _rules = (await Apply.ListRulesAsync(Host.Id)).ToList();
+        _objects = (await Objects.ListAsync()).ToDictionary(o => o.Id);
         _mgmtEmpty = await Apply.ManagementAddressesEmptyAsync();
         _gpo = await Apply.GetWindowsGpoBlockAsync(Host.Id);
         await RefreshPreviewAsync();
@@ -349,16 +203,71 @@
         _profilesNow = preview.ProfilesNow;
         _profilesAfter = preview.ProfilesAfter;
         _gpo = preview.GpoBlock;
+        _effective = preview.Effective;
     }
+
+    private string ProtoRu(HostRule r)
+    {
+        if (r.ServiceObjectId is Guid sid && _objects.TryGetValue(sid, out var so)
+            && NetObjectValue.TryParseService(so.Value, out var proto, out _, out _))
+            return NetObjectDisplay.ProtoRu(proto);
+        return ProtoRu(r.Protocol);
+    }
+
+    private string PortsRu(HostRule r)
+    {
+        if (r.ServiceObjectId is Guid sid && _objects.TryGetValue(sid, out var so))
+            return NetObjectDisplay.ServiceLabel(so, r.Ports);
+        return string.IsNullOrWhiteSpace(r.Ports) ? "—" : r.Ports;
+    }
+
+    private string AddrsRu(HostRule r)
+    {
+        if (r.AddressObjectId is Guid aid && _objects.TryGetValue(aid, out var ao))
+            return NetObjectDisplay.AddressLabel(ao, r.RemoteAddresses);
+        return string.IsNullOrWhiteSpace(r.RemoteAddresses) ? "любой" : RemoteRu(r.RemoteAddresses);
+    }
+
+    private static string ModeLabel(HostMode mode) => mode switch
+    {
+        HostMode.MonitorOnly => "Только наблюдение",
+        HostMode.Enforce => "Применять",
+        _ => mode.ToString(),
+    };
 
     private string ModeHint() => IsWindows
         ? "Агент включит файрвол Windows (вход/выход по умолчанию — разрешить, если он был выключен) и добавит запреты MK FW в группу MKFW. «Только наблюдение» вернёт прежнее состояние."
         : "В режиме наблюдения агент не меняет файрвол. «Применять» — Linux с nftables (таблица inet mkfw).";
 
+    private async Task SetModeInheritedAsync()
+    {
+        if (Host is null) return;
+        try
+        {
+            await Apply.SetModeInheritedAsync(Host.Id, true, Actor, UserRole.Admin);
+            _ok = "Режим: наследование.";
+            await OnChanged.InvokeAsync();
+        }
+        catch (Exception ex) { _error = ex.Message; }
+    }
+
+    private async Task SetInboundInheritedAsync()
+    {
+        if (Host is null) return;
+        try
+        {
+            await Apply.SetInboundDefaultInheritedAsync(Host.Id, true, Actor, UserRole.Admin);
+            _ok = "Входящие: наследование.";
+            await OnChanged.InvokeAsync();
+            await RefreshPreviewAsync();
+        }
+        catch (Exception ex) { _error = ex.Message; }
+    }
+
     private async Task AskModeAsync(HostMode mode)
     {
         if (Host is null || _confirm is null) return;
-        if (mode == Host.Mode) return;
+        if (!Host.ModeInherited && mode == Host.Mode) return;
         if (mode == HostMode.Enforce && _gpo.Blocked)
         {
             _error = _gpo.ReasonRu;
@@ -413,13 +322,17 @@
     {
         if (_ruleDialog is null) return;
         _editId = null;
-        await _ruleDialog.ShowAddAsync(SaveDraftAsync);
+        var addrs = await Objects.ListAsync(NetObjectKind.Addresses);
+        var svcs = await Objects.ListAsync(NetObjectKind.Service);
+        await _ruleDialog.ShowAddAsync(SaveDraftAsync, addrs, svcs);
     }
 
     private async Task AskEditAsync(HostRule r)
     {
         if (_ruleDialog is null) return;
         _editId = r.Id;
+        var addrs = await Objects.ListAsync(NetObjectKind.Addresses);
+        var svcs = await Objects.ListAsync(NetObjectKind.Service);
         await _ruleDialog.ShowEditAsync(
             r.Action.ToString(),
             r.Protocol.ToString(),
@@ -427,7 +340,11 @@
             r.RemoteAddresses,
             r.Comment ?? "",
             r.Enabled,
-            SaveDraftAsync);
+            SaveDraftAsync,
+            addrs,
+            svcs,
+            r.AddressObjectId,
+            r.ServiceObjectId);
     }
 
     private async Task SaveDraftAsync(HostRuleDraft draft)
@@ -446,6 +363,8 @@
                 Protocol = draft.Protocol,
                 Ports = draft.Ports,
                 RemoteAddresses = draft.RemoteAddresses,
+                ServiceObjectId = draft.ServiceObjectId,
+                AddressObjectId = draft.AddressObjectId,
                 Comment = draft.Comment,
                 Enabled = draft.Enabled,
             };
@@ -550,58 +469,6 @@
         _ => "TCP",
     };
 
-    private static string ProtoPreviewRu(string? protocol) => protocol switch
-    {
-        "Udp" or "UDP" or "udp" => "UDP",
-        "Icmp" or "ICMP" or "icmp" => "ICMP",
-        "Any" or "ANY" or "any" => "Любой",
-        "Tcp" or "TCP" or "tcp" => "TCP",
-        _ => protocol ?? "—",
-    };
-
-    private static string AddressPreviewRu(CompiledFirewallRule r)
-    {
-        var family = string.Equals(r.Family, "ipv6", StringComparison.OrdinalIgnoreCase) ? "IPv6" : "IPv4";
-        var addr = string.IsNullOrWhiteSpace(r.RemoteAddress) ? "любой" : r.RemoteAddress;
-        return $"{family}: {addr}";
-    }
-
     private static string RemoteRu(string raw) =>
         raw.Replace(ApplyConstants.OwnSubnetMacro, "своя подсеть", StringComparison.Ordinal);
-
-    private static string KindRu(string kind) => kind switch
-    {
-        "management" => "Адреса управления",
-        "server" => "Сервер управления",
-        "host" => "Правило хоста",
-        "inbound-default" => "Входящие по умолчанию",
-        _ => kind,
-    };
-
-    private static string ProfileRu(string name) => name switch
-    {
-        "Domain" => "Домен",
-        "Private" => "Частный",
-        "Public" => "Общий",
-        _ => name,
-    };
-
-    private static string ProfileStateRu(WindowsProfilePreview p)
-    {
-        var on = p.Enabled ? "вкл" : "выкл";
-        var inn = string.Equals(p.DefaultInbound, "Block", StringComparison.OrdinalIgnoreCase) ? "вход запрещён" : "вход разрешён";
-        var outb = string.Equals(p.DefaultOutbound, "Block", StringComparison.OrdinalIgnoreCase) ? "выход запрещён" : "выход разрешён";
-        return $"{on}, {inn}, {outb}";
-    }
-
-    private static string StatusRu(ApplyStatus s) => s switch
-    {
-        ApplyStatus.Pending => "Ожидает",
-        ApplyStatus.Applied => "Применено",
-        ApplyStatus.RolledBack => "Откат",
-        ApplyStatus.Rejected => "Отклонено агентом",
-        ApplyStatus.PendingClear => "Ожидает снятия",
-        ApplyStatus.Cleared => "Снято",
-        _ => "Нет",
-    };
 }

@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using Microsoft.EntityFrameworkCore;
 using MkFw.Contracts.Agent;
+using MkFw.Server.Agents.Apply;
 using MkFw.Server.Audit;
 using MkFw.Server.Data;
 using MkFw.Server.Data.Entities;
@@ -13,7 +14,8 @@ namespace MkFw.Server.Agents.Monitoring;
 public sealed partial class NetStatsService(
     MkFwDbContext db,
     ISettingsService settings,
-    IAuditService audit)
+    IAuditService audit,
+    EffectiveHostConfigService effective)
 {
     public const int ProcessMax = 512;
     public const int AddressMax = 64;

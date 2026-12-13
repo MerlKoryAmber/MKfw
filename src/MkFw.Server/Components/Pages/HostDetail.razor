@@ -9,6 +9,7 @@
 @inject HostStateService HostStates
 @inject NetStatsService NetStats
 @inject IAuditService Audit
+@inject MkFw.Server.Agents.Apply.HostTagService HostTags
 
 @if (Host is null)
 {
@@ -30,12 +31,50 @@
             <div class="stat-item"><span class="label">ID хоста</span><span class="value">@Host.Id</span></div>
             <div class="stat-item"><span class="label">ID машины</span><span class="value">@Host.MachineId</span></div>
             <div class="stat-item"><span class="label">ОС</span><span class="value">@OsLabel(Host)</span></div>
-            <div class="stat-item"><span class="label">Режим</span><span class="value">@ModeLabel(Host.Mode)</span></div>
+            <div class="stat-item"><span class="label">Режим</span><span class="value">@ModeLabel(Host.Mode) <span class="muted">(@(Host.ModeSourceRu ?? "—"))</span></span></div>
             <div class="stat-item"><span class="label">Состояние</span><span class="value">@StatusLabel(Host)</span></div>
             <div class="stat-item"><span class="label">Зарегистрирован</span><span class="value">@FormatMsk(Host.EnrolledAtUtc)</span></div>
         </div>
         <div class="field" style="margin-top:16px;">
+            <span class="label">Теги</span>
+            <p>@(Host.Tags is { Count: > 0 } ? string.Join(", ", Host.Tags) : "—")</p>
+            @if (IsAdmin)
+            {
+                <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;">
+                    <input class="input" style="max-width:200px;" list="tag-suggest" @bind="_newTag" placeholder="новый тег" />
+                    <datalist id="tag-suggest">@foreach (var s in _tagSuggest) { <option value="@s" /> }</datalist>
+                    <button type="button" class="btn btn-sm btn-secondary" @onclick="AddTagAsync">Добавить</button>
+                </div>
+                @if (Host.Tags is { Count: > 0 })
+                {
+                    <div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap;">
+                        @foreach (var t in Host.Tags)
+                        {
+                            <button type="button" class="btn btn-sm btn-secondary" @onclick="() => RemoveTagAsync(t)">@t ×</button>
+                        }
+                    </div>
+                }
+            }
+        </div>
+        <div class="field" style="margin-top:12px;">
+            <span class="label">Группы хоста</span>
+            @if (Host.GroupDetails is { Count: > 0 })
+            {
+                <ul>
+                    @foreach (var g in Host.GroupDetails)
+                    {
+                        <li>@g.GroupName — @string.Join(", ", g.ReasonsRu)</li>
+                    }
+                </ul>
+            }
+            else
+            {
+                <p class="muted">Не состоит в группах.</p>
+            }
+        </div>
+        <div class="field" style="margin-top:16px;">
             <span class="label">Статистика сети на этом хосте</span>
+            <p class="field-hint">Источник эффективного значения: @(Host.NetStatsSourceRu ?? "—")</p>
             @if (IsAdmin)
             {
                 <div class="field-check" style="display:flex;flex-direction:column;gap:6px;margin-top:8px;">
@@ -124,6 +163,10 @@
                 </tbody>
             </table>
         </div>
+    }
+    else if (_tab == "conn-summary")
+    {
+        <ConnectionSummaryPanel HostId="@Host.Id" IsAdmin="@IsAdmin" Actor="@Actor" />
     }
     else if (_tab == "netstats")
     {
@@ -225,6 +268,7 @@
         ("apply", "Применение"),
         ("rules", "Правила"),
         ("ports", "Порты"),
+        ("conn-summary", "Сводка для правил"),
         ("netstats", "Статистика сети"),
         ("audit", "Журнал"),
     ];
@@ -245,12 +289,37 @@
     private NetStatsOverride _override;
     private string? _overrideError;
     private string? _overrideOk;
+    private string _newTag = "";
+    private List<string> _tagSuggest = [];
 
     protected override async Task OnParametersSetAsync()
     {
         if (Host is null) return;
         _override = Host.NetStatsOverride;
+        _tagSuggest = (await HostTags.SuggestAsync(null)).ToList();
         await LoadTabDataAsync();
+    }
+
+    private async Task AddTagAsync()
+    {
+        if (Host is null || string.IsNullOrWhiteSpace(_newTag)) return;
+        try
+        {
+            await HostTags.AddAsync(Host.Id, _newTag, Actor, UserRole.Admin);
+            _newTag = "";
+            await OnChanged.InvokeAsync();
+        }
+        catch (Exception ex)
+        {
+            _overrideError = ex.Message;
+        }
+    }
+
+    private async Task RemoveTagAsync(string tag)
+    {
+        if (Host is null) return;
+        await HostTags.RemoveAsync(Host.Id, tag, Actor, UserRole.Admin);
+        await OnChanged.InvokeAsync();
     }
 
     private async Task SwitchTab(string tab)

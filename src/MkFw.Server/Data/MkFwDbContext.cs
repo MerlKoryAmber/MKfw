@@ -25,6 +25,22 @@ public sealed class MkFwDbContext(DbContextOptions<MkFwDbContext> options) : DbC
 
     public DbSet<HostDesiredState> HostDesiredStates => Set<HostDesiredState>();
 
+    public DbSet<HostGroup> HostGroups => Set<HostGroup>();
+
+    public DbSet<HostGroupMember> HostGroupMembers => Set<HostGroupMember>();
+
+    public DbSet<HostGroupTag> HostGroupTags => Set<HostGroupTag>();
+
+    public DbSet<HostTag> HostTags => Set<HostTag>();
+
+    public DbSet<NetObject> NetObjects => Set<NetObject>();
+
+    public DbSet<Policy> Policies => Set<Policy>();
+
+    public DbSet<PolicyRule> PolicyRules => Set<PolicyRule>();
+
+    public DbSet<PolicyAssignment> PolicyAssignments => Set<PolicyAssignment>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         var setting = modelBuilder.Entity<Setting>();
@@ -162,6 +178,14 @@ public sealed class MkFwDbContext(DbContextOptions<MkFwDbContext> options) : DbC
             .WithMany(x => x.Rules)
             .HasForeignKey(x => x.HostId)
             .OnDelete(DeleteBehavior.Cascade);
+        hostRule.HasOne(x => x.ServiceObject)
+            .WithMany()
+            .HasForeignKey(x => x.ServiceObjectId)
+            .OnDelete(DeleteBehavior.Restrict);
+        hostRule.HasOne(x => x.AddressObject)
+            .WithMany()
+            .HasForeignKey(x => x.AddressObjectId)
+            .OnDelete(DeleteBehavior.Restrict);
 
         var desired = modelBuilder.Entity<HostDesiredState>();
         desired.ToTable("host_desired_states");
@@ -216,5 +240,125 @@ public sealed class MkFwDbContext(DbContextOptions<MkFwDbContext> options) : DbC
             .HasConversion(
                 v => v.HasValue ? v.Value.UtcTicks : (long?)null,
                 v => v.HasValue ? new DateTimeOffset(v.Value, TimeSpan.Zero) : null);
+
+        var hostGroup = modelBuilder.Entity<HostGroup>();
+        hostGroup.ToTable("host_groups");
+        hostGroup.HasKey(x => x.Id);
+        hostGroup.Property(x => x.Name).HasMaxLength(128).IsRequired();
+        hostGroup.HasIndex(x => x.Name).IsUnique();
+        hostGroup.Property(x => x.Description).HasMaxLength(512);
+        hostGroup.Property(x => x.OsFilter).HasConversion<string>().HasMaxLength(32);
+        hostGroup.Property(x => x.Mode).HasConversion<string>().HasMaxLength(32);
+        hostGroup.Property(x => x.InboundDefault).HasConversion<string>().HasMaxLength(32);
+        hostGroup.Property(x => x.NetStatsOverride).HasConversion<string>().HasMaxLength(32);
+        hostGroup.Property(x => x.CreatedBy).HasMaxLength(128).IsRequired();
+        hostGroup.Property(x => x.UpdatedBy).HasMaxLength(128);
+        hostGroup.Property(x => x.CreatedAtUtc)
+            .HasConversion(v => v.UtcTicks, v => new DateTimeOffset(v, TimeSpan.Zero));
+        hostGroup.Property(x => x.UpdatedAtUtc)
+            .HasConversion(
+                v => v.HasValue ? v.Value.UtcTicks : (long?)null,
+                v => v.HasValue ? new DateTimeOffset(v.Value, TimeSpan.Zero) : null);
+        hostGroup.HasIndex(x => x.Order);
+
+        var groupMember = modelBuilder.Entity<HostGroupMember>();
+        groupMember.ToTable("host_group_members");
+        groupMember.HasKey(x => new { x.HostGroupId, x.HostId });
+        groupMember.HasOne(x => x.HostGroup)
+            .WithMany(x => x.Members)
+            .HasForeignKey(x => x.HostGroupId)
+            .OnDelete(DeleteBehavior.Cascade);
+        groupMember.HasOne(x => x.Host)
+            .WithMany(x => x.GroupMemberships)
+            .HasForeignKey(x => x.HostId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        var groupTag = modelBuilder.Entity<HostGroupTag>();
+        groupTag.ToTable("host_group_tags");
+        groupTag.HasKey(x => new { x.HostGroupId, x.TagNormalized });
+        groupTag.Property(x => x.TagNormalized).HasMaxLength(64).IsRequired();
+        groupTag.Property(x => x.TagDisplay).HasMaxLength(64).IsRequired();
+        groupTag.HasOne(x => x.HostGroup)
+            .WithMany(x => x.Tags)
+            .HasForeignKey(x => x.HostGroupId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        var hostTag = modelBuilder.Entity<HostTag>();
+        hostTag.ToTable("host_tags");
+        hostTag.HasKey(x => new { x.HostId, x.TagNormalized });
+        hostTag.Property(x => x.TagNormalized).HasMaxLength(64).IsRequired();
+        hostTag.Property(x => x.TagDisplay).HasMaxLength(64).IsRequired();
+        hostTag.HasOne(x => x.Host)
+            .WithMany(x => x.Tags)
+            .HasForeignKey(x => x.HostId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        var netObj = modelBuilder.Entity<NetObject>();
+        netObj.ToTable("net_objects");
+        netObj.HasKey(x => x.Id);
+        netObj.Property(x => x.Name).HasMaxLength(128).IsRequired();
+        netObj.HasIndex(x => x.Name).IsUnique();
+        netObj.Property(x => x.Kind).HasConversion<string>().HasMaxLength(32);
+        netObj.Property(x => x.Value).HasMaxLength(2048).IsRequired();
+        netObj.Property(x => x.Description).HasMaxLength(512);
+        netObj.Property(x => x.CreatedBy).HasMaxLength(128).IsRequired();
+        netObj.Property(x => x.UpdatedBy).HasMaxLength(128);
+        netObj.Property(x => x.CreatedAtUtc)
+            .HasConversion(v => v.UtcTicks, v => new DateTimeOffset(v, TimeSpan.Zero));
+        netObj.Property(x => x.UpdatedAtUtc)
+            .HasConversion(
+                v => v.HasValue ? v.Value.UtcTicks : (long?)null,
+                v => v.HasValue ? new DateTimeOffset(v.Value, TimeSpan.Zero) : null);
+
+        var policy = modelBuilder.Entity<Policy>();
+        policy.ToTable("policies");
+        policy.HasKey(x => x.Id);
+        policy.Property(x => x.Name).HasMaxLength(128).IsRequired();
+        policy.HasIndex(x => x.Name).IsUnique();
+        policy.Property(x => x.Description).HasMaxLength(512);
+        policy.Property(x => x.InboundDefault).HasConversion<string>().HasMaxLength(32);
+        policy.Property(x => x.CreatedBy).HasMaxLength(128).IsRequired();
+        policy.Property(x => x.UpdatedBy).HasMaxLength(128);
+        policy.Property(x => x.CreatedAtUtc)
+            .HasConversion(v => v.UtcTicks, v => new DateTimeOffset(v, TimeSpan.Zero));
+        policy.Property(x => x.UpdatedAtUtc)
+            .HasConversion(
+                v => v.HasValue ? v.Value.UtcTicks : (long?)null,
+                v => v.HasValue ? new DateTimeOffset(v.Value, TimeSpan.Zero) : null);
+
+        var policyRule = modelBuilder.Entity<PolicyRule>();
+        policyRule.ToTable("policy_rules");
+        policyRule.HasKey(x => x.Id);
+        policyRule.Property(x => x.Direction).HasConversion<string>().HasMaxLength(16);
+        policyRule.Property(x => x.Action).HasConversion<string>().HasMaxLength(16);
+        policyRule.Property(x => x.Protocol).HasConversion<string>().HasMaxLength(16);
+        policyRule.Property(x => x.Ports).HasMaxLength(256).IsRequired();
+        policyRule.Property(x => x.RemoteAddresses).HasMaxLength(1024).IsRequired();
+        policyRule.Property(x => x.Comment).HasMaxLength(512);
+        policyRule.HasIndex(x => new { x.PolicyId, x.Order });
+        policyRule.HasOne(x => x.Policy)
+            .WithMany(x => x.Rules)
+            .HasForeignKey(x => x.PolicyId)
+            .OnDelete(DeleteBehavior.Cascade);
+        policyRule.HasOne(x => x.ServiceObject)
+            .WithMany()
+            .HasForeignKey(x => x.ServiceObjectId)
+            .OnDelete(DeleteBehavior.Restrict);
+        policyRule.HasOne(x => x.AddressObject)
+            .WithMany()
+            .HasForeignKey(x => x.AddressObjectId)
+            .OnDelete(DeleteBehavior.Restrict);
+
+        var assignment = modelBuilder.Entity<PolicyAssignment>();
+        assignment.ToTable("policy_assignments");
+        assignment.HasKey(x => new { x.PolicyId, x.HostGroupId });
+        assignment.HasOne(x => x.Policy)
+            .WithMany(x => x.Assignments)
+            .HasForeignKey(x => x.PolicyId)
+            .OnDelete(DeleteBehavior.Cascade);
+        assignment.HasOne(x => x.HostGroup)
+            .WithMany(x => x.PolicyAssignments)
+            .HasForeignKey(x => x.HostGroupId)
+            .OnDelete(DeleteBehavior.Cascade);
     }
 }

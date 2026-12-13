@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using MkFw.Contracts.Agent;
+using MkFw.Server.Agents.Apply;
 using MkFw.Server.Agents.Monitoring;
 using MkFw.Server.Audit;
 using MkFw.Server.Data;
@@ -17,7 +18,7 @@ public sealed class PollService(
     AgentCertStatusCache certCache,
     LastSeenStore lastSeen,
     HostStateService hostState,
-    NetStatsService netStats)
+    EffectiveHostConfigService effective)
 {
     public const string HostIdItemKey = "MkFw.HostId";
     public const string CertThumbprintItemKey = "MkFw.CertThumbprint";
@@ -127,8 +128,8 @@ public sealed class PollService(
                         || !string.Equals(request.RulesHash, knownRules, StringComparison.OrdinalIgnoreCase)
                         || !string.Equals(request.PortsHash, knownPorts, StringComparison.OrdinalIgnoreCase);
 
-        var netEnabled = await netStats.IsEffectivelyEnabledAsync(host, cancellationToken)
-            .ConfigureAwait(false);
+        var cfg = await effective.ResolveAsync(host, cancellationToken).ConfigureAwait(false);
+        var netEnabled = cfg.NetStatsEnabled;
         var batchInterval = await settings
             .GetIntAsync(SettingRegistry.NetStatsBatchIntervalMinutesKey, cancellationToken)
             .ConfigureAwait(false);
@@ -144,13 +145,13 @@ public sealed class PollService(
             PollIntervalSeconds = pollInterval,
             JitterPercent = jitter,
             RenewCertificate = renew,
-            Mode = host.Mode.ToString(),
+            Mode = cfg.Mode.ToString(),
             SendState = sendState,
             NetStatsEnabled = netEnabled,
             NetStatsBatchIntervalMinutes = batchInterval,
             NetStatsMaxPerBatch = maxPerBatch,
             NetStatsAgentBufferMb = bufferMb,
-            DesiredVersion = host.Mode == HostMode.Enforce
+            DesiredVersion = cfg.Mode == HostMode.Enforce
                              && host.ApplyStatus != ApplyStatus.PendingClear
                 ? host.DesiredVersion
                 : 0,

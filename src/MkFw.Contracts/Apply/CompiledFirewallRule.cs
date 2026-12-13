@@ -79,9 +79,18 @@ public sealed class HostRuleDraft
     /// <summary>CIDR/IP через запятую или макрос <see cref="ApplyConstants.OwnSubnetMacro"/>.</summary>
     public string? RemoteAddresses { get; init; }
 
+    /// <summary>Объект-сервис; взаимоисключающ с Ports/Protocol вручную при развёртке.</summary>
+    public Guid? ServiceObjectId { get; init; }
+
+    /// <summary>Объект-адреса; взаимоисключающ с RemoteAddresses вручную при развёртке.</summary>
+    public Guid? AddressObjectId { get; init; }
+
     public string? Comment { get; init; }
 
     public bool Enabled { get; init; } = true;
+
+    /// <summary>Источник для предпросмотра (политика/карточка); компилятор не использует.</summary>
+    public string? SourceLabelRu { get; init; }
 }
 
 public sealed class CompileInput

@@ -22,6 +22,8 @@
             <NavLink class="nav-item" href="/" Match="NavLinkMatch.All">Главная</NavLink>
             <NavLink class="nav-item" href="/hosts">Хосты</NavLink>
             <NavLink class="nav-item" href="/policies">Политики</NavLink>
+            <NavLink class="nav-item" href="/groups">Группы</NavLink>
+            <NavLink class="nav-item" href="/objects">Объекты</NavLink>
             <NavLink class="nav-item" href="/network-stats">Статистика сети</NavLink>
             <NavLink class="nav-item" href="/audit">Журнал</NavLink>
             <AuthorizeView Roles="@nameof(UserRole.Admin)">
@@ -73,6 +75,8 @@
             "hosts/add" => "Добавить хост",
             "tokens" => "Токены",
             "policies" => "Политики",
+            "groups" => "Группы",
+            "objects" => "Объекты",
             "network-stats" => "Статистика сети",
             "audit" => "Журнал",
             "users" => "Пользователи",

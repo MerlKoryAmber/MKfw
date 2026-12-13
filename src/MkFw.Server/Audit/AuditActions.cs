@@ -36,6 +36,19 @@ public static class AuditActions
     public const string HostApplyClearRequested = "host.apply_clear_requested";
     public const string HostApplyResult = "host.apply_result";
     public const string HostApplyResultStale = "host.apply_result_stale";
+    public const string HostGroupCreate = "host_group.create";
+    public const string HostGroupUpdate = "host_group.update";
+    public const string HostGroupDelete = "host_group.delete";
+    public const string HostTagAdd = "host.tag_add";
+    public const string HostTagRemove = "host.tag_remove";
+    public const string NetObjectCreate = "net_object.create";
+    public const string NetObjectUpdate = "net_object.update";
+    public const string NetObjectDelete = "net_object.delete";
+    public const string PolicyCreate = "policy.create";
+    public const string PolicyUpdate = "policy.update";
+    public const string PolicyDelete = "policy.delete";
+    public const string PolicyAssignmentChange = "policy.assignment_change";
+    public const string PolicyApplyBatch = "policy.apply_batch";
 
     private static readonly IReadOnlyDictionary<string, string> DisplayNamesRu =
         new Dictionary<string, string>(StringComparer.Ordinal)
@@ -74,6 +87,19 @@ public static class AuditActions
             [HostApplyClearRequested] = "Запрошено снятие правил MK FW",
             [HostApplyResult] = "Итог применения на агенте",
             [HostApplyResultStale] = "Итог применения (устаревшая версия)",
+            [HostGroupCreate] = "Создание группы хостов",
+            [HostGroupUpdate] = "Изменение группы хостов",
+            [HostGroupDelete] = "Удаление группы хостов",
+            [HostTagAdd] = "Добавление тега хоста",
+            [HostTagRemove] = "Удаление тега хоста",
+            [NetObjectCreate] = "Создание объекта",
+            [NetObjectUpdate] = "Изменение объекта",
+            [NetObjectDelete] = "Удаление объекта",
+            [PolicyCreate] = "Создание политики",
+            [PolicyUpdate] = "Изменение политики",
+            [PolicyDelete] = "Удаление политики",
+            [PolicyAssignmentChange] = "Назначение политики на группы",
+            [PolicyApplyBatch] = "Выкатка политики на хосты",
         };
 
     public static IReadOnlyList<(string Code, string DisplayNameRu)> AllForFilter { get; } =
