@@ -15,6 +15,8 @@ public static class PanelPermissions
     public const string UsersManage = "Users.Manage";
     public const string SettingsEdit = "Settings.Edit";
     public const string AuditRead = "Audit.Read";
+    /// <summary>Запуск выкатки обновления агентов (только Администратор).</summary>
+    public const string AgentUpdateStart = "Agents.Update";
     /// <summary>Разрешить обновление агента без пакета отката (риск потери связи без возврата).</summary>
     public const string AgentUpdateNoRollback = "Agents.UpdateNoRollback";
 
@@ -30,6 +32,7 @@ public static class PanelPermissions
         UsersManage,
         SettingsEdit,
         AuditRead,
+        AgentUpdateStart,
         AgentUpdateNoRollback,
     ];
 
@@ -66,7 +69,7 @@ public static class PanelPermissions
 
     public static string HintForMissing(string permission) => permission switch
     {
-        UsersManage or SettingsEdit or AgentUpdateNoRollback => "Нужна роль Администратор",
+        UsersManage or SettingsEdit or AgentUpdateStart or AgentUpdateNoRollback => "Нужна роль Администратор",
         AuditRead => "Нужна роль с доступом к журналу",
         _ => "Нужна роль Оператор",
     };
@@ -83,7 +86,7 @@ public static class PanelPermissions
     public static string RoleHintRu(UserRole role) => role switch
     {
         UserRole.Admin => "Полный доступ: пользователи, настройки, хосты, политики, применение.",
-        UserRole.Operator => "Хосты, правила, группы, политики, объекты, применение, токены, отзыв хоста. Без пользователей и настроек.",
+        UserRole.Operator => "Хосты, правила, группы, политики, объекты, применение, токены, отзыв хоста. Без пользователей, настроек и обновления агентов.",
         UserRole.ReadOnly => "Только просмотр без изменений.",
         UserRole.Auditor => "Журнал аудита и просмотр. Без изменений.",
         _ => string.Empty,

@@ -28,6 +28,8 @@ public sealed class Worker(
     private TimeSpan _errorBackoff = TimeSpan.FromSeconds(5);
     private MonitoringRuntime? _monitoring;
     private AgentUpdater? _updater;
+    /// <summary>1 — идёт подготовка/скачивание обновления (опрос и apply не блокируются).</summary>
+    private int _updateBusy;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -306,17 +308,61 @@ public sealed class Worker(
 
         await TryApplyAsync(opts, dataDir, http, poll, ct).ConfigureAwait(false);
 
-        // самообновление — после применения правил; сбой обновления не должен ломать опрос
-        await RunUpdateStepAsync(
-                () => updater.HandleAsync(http, poll.AgentUpdate, AgentIdentity.GetAgentVersion(), ct),
-                "самообновление агента")
-            .ConfigureAwait(false);
+        // самообновление — фоном: скачивание не блокирует опрос, apply и продление сертификата
+        TryStartUpdateInBackground(opts, dataDir, updater, poll.AgentUpdate, ct);
 
         if (poll.RenewCertificate)
         {
             await RenewAsync(opts, dataDir, ct).ConfigureAwait(false);
         }
     }
+
+    /// <summary>Запуск подготовки обновления отдельной задачей; повтор при уже идущей — no-op.</summary>
+    private void TryStartUpdateInBackground(
+        AgentOptions opts,
+        string dataDir,
+        AgentUpdater updater,
+        AgentUpdateDto? update,
+        CancellationToken ct)
+    {
+        if (update is null)
+        {
+            return;
+        }
+
+        if (Interlocked.CompareExchange(ref _updateBusy, 1, 0) != 0)
+        {
+            logger.LogDebug("Подготовка обновления уже идёт — повторное поручение отложено");
+            return;
+        }
+
+        _ = Task.Run(
+            async () =>
+            {
+                try
+                {
+                    using var clientCert = AgentIdentity.LoadClientCert(dataDir);
+                    using var handler = AgentHttp.CreateHandler(opts, clientCert);
+                    using var http = CreateClient(opts, handler);
+                    await RunUpdateStepAsync(
+                            () => updater.HandleAsync(http, update, AgentIdentity.GetAgentVersion(), ct),
+                            "самообновление агента")
+                        .ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    logger.LogWarning(ex, "Сбой фонового самообновления");
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _updateBusy, 0);
+                }
+            },
+            CancellationToken.None);
+    }
+
+    /// <summary>Для автотестов: идёт ли фоновая подготовка обновления.</summary>
+    internal bool IsUpdateBusy => Volatile.Read(ref _updateBusy) != 0;
 
     private AgentUpdater GetUpdater(AgentOptions opts, string dataDir) =>
         _updater ??= new AgentUpdater(opts, dataDir, logger, PackageFormatDetector.Current);

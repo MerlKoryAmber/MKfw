@@ -45,3 +45,66 @@ Skipped (как раньше): 2× MSI patch из dist (нет артефакт�
 ## 👀 Требует ручной проверки
 
 Выкладка на стенд + обновление одного Windows и одного Linux агента ≥0.13.0 через выкатку; «Авто» → WaitingApproval после пробных; кнопка «Обновить без отката»; prune релизов на `/opt/mkfw/releases` после `install.sh`.
+
+---
+
+## Раунд 2 (14.12.2026 ~03:10 МСК)
+
+**Роль:** Cursor-строитель. **ТЗ:** `docs/cursor/TASK-cursor-agent-selfupdate-round2.md` (п.1–23). Версия **0.13.0**. Без push / main / лабы / MSI на рабочей машине / `C:\Code\fw`.
+
+### Сделано по пунктам
+
+| # | Суть | Итог |
+|---|------|------|
+| 1 | Windows откат: коды, 1618, reinstall, задача только при успехе | `UpdateGuardScripts.BuildWindowsGuardScript` + тест порядка веток |
+| 2 | Гонка `guard.started` / Disarm только `.timer` | агент + Linux installer |
+| 3 | Linux сторож переживает reboot | unit+timer в `/etc/systemd/system` + re-arm в Reconcile |
+| 4 | `guard.done` → Decide | `GuardDoneInfo` + RolledBack только при успехе отката |
+| 5 | RollbackVersion == current | Precheck |
+| 6 | Скачивание не блокирует опрос | `Worker.TryStartUpdateInBackground` |
+| 7 | Убран `MKFW_KEEP_DATA` | Package.wxs + новый тест DATADIR |
+| 8 | `update-ok` удалять первой | ResetUpdatesDir / CleanupUpdateFiles |
+| 9 | schtasks /Run ≠ таймаут | ConfirmInstallStarted |
+| 10 | Boot grace сторожа | grace-цикл + `DefaultBootGraceMinutes` в Decide |
+| 11 | msi только из MSI-установки | `PackageFormatDetector` |
+| 12 | SHA-256 отката перед откатом | certutil / sha256sum в скриптах |
+| 13 | Отмена/таймаут закрывают Host.Update* | Cancel + CloseOpenHostUpdates + Progressor |
+| 14 | Конфликт только того же Kind | `EnsureNoActiveConflictAsync(kind)` |
+| 15 | Авто без дублей | `AgentAutoUpdateWorker` |
+| 16 | AllowNoRollback разово | сброс на старте / Installed |
+| 17 | Права Админ | `Agents.Update` + Hosts.razor |
+| 18 | update-result ≤16 КБ, TruncateDetail один проход | endpoint + service |
+| 19–20 | install.sh: sqlite3 / lib до current | `scripts/install.sh` |
+| 21 | Started не откатывает terminal; Installed = ToVersion | `AgentUpdateResultService` |
+| 22 | Migration Down: delete AgentUpdate first | `AgentSelfUpdate.cs` |
+| 23 | HostDetail hint + разметка | HostDetail.razor |
+
+### Проверки (сырые числа)
+
+| Проверка | Результат |
+|----------|-----------|
+| `dotnet build` Server/Agent/Tests Release | **0** Warning(s), **0** Error(s) |
+| `dotnet test` Release | Failed: **0**, Passed: **547**, Skipped: **1**, Total: **548**, Duration: **1 m 27 s** |
+| `tools\publish.ps1` | exit **0**; версия **0.13.0** |
+| MSI | **29 924.0** КБ; ICE61 warning only |
+| RPM | **35 119.7** КБ |
+| DEB | **34 245.8** КБ |
+
+Skipped (сырой лог): `WindowsEtwSmokeTests.Etw_sees_outbound_https_as_single_connection_key`.
+
+### Навигация
+
+`tools\graphify.ps1` — снова `uv trampoline failed`; код по SKELETON + `rg`.
+
+### Хвосты раунда 2
+
+1. Живая проверка обновления на лабе — после выкладки.
+2. graphify venv в песочнице Cursor.
+
+### ✅ Проверено автоматически
+
+Сборка 0/0; полный test 547/0/1; publish 0.13.0 с размерами выше.
+
+### 👀 Требует ручной проверки
+
+Выкладка + обновление Windows/Linux агента; отмена выкатки на Pending-хосте → после выхода на связь `agentUpdate` = null; Оператор не видит «Обновить агентов».

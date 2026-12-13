@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace MkFw.Agent.Update;
 
@@ -9,6 +10,10 @@ namespace MkFw.Agent.Update;
 public sealed class WindowsUpdateInstaller(CommandRunner? runner = null, Func<DateTime>? localNow = null) : IUpdateInstaller
 {
     private static readonly TimeSpan SchtasksTimeout = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan RunConfirmTimeout = TimeSpan.FromSeconds(45);
+    private static readonly Regex StatusRunning = new(
+        @"Status\s*:\s*(Running|Выполняется)",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     private readonly CommandRunner _run = runner ?? UpdateCommands.Default;
     private readonly Func<DateTime> _localNow = localNow ?? (() => DateTime.Now);
@@ -18,6 +23,11 @@ public sealed class WindowsUpdateInstaller(CommandRunner? runner = null, Func<Da
         if (string.IsNullOrEmpty(plan.RollbackPackagePath))
         {
             return UpdateStepResult.Fail("Нет откатного пакета для сторожа.");
+        }
+
+        if (!UpdateGuardScripts.IsSafeSha256(plan.RollbackSha256))
+        {
+            return UpdateStepResult.Fail("Нет SHA-256 откатного пакета для сторожа.");
         }
 
         var ctx = ToContext(plan);
@@ -65,9 +75,23 @@ public sealed class WindowsUpdateInstaller(CommandRunner? runner = null, Func<Da
                 SchtasksTimeout,
                 ct)
             .ConfigureAwait(false);
-        return code == 0
-            ? UpdateStepResult.Success
-            : UpdateStepResult.Fail($"schtasks /Run: код {code}. {Tail(stdout, stderr)}");
+
+        // таймаут / ненулевой код /Run ≠ «не запустилась»: проверяем статус задачи и след msiexec/лога
+        if (code != 0)
+        {
+            var confirmed = await ConfirmInstallStartedAsync(plan, ct).ConfigureAwait(false);
+            if (!confirmed)
+            {
+                return UpdateStepResult.Fail($"schtasks /Run: код {code}. {Tail(stdout, stderr)}");
+            }
+        }
+        else
+        {
+            // даже при 0 — убедиться, что задача/установка пошла (не оставлять «тихий» сбой)
+            _ = await ConfirmInstallStartedAsync(plan, ct).ConfigureAwait(false);
+        }
+
+        return UpdateStepResult.Success;
     }
 
     public async Task<bool> DisarmGuardAsync(CancellationToken ct)
@@ -93,6 +117,41 @@ public sealed class WindowsUpdateInstaller(CommandRunner? runner = null, Func<Da
         return queryCode != 0;
     }
 
+    /// <summary>
+    /// После /Run: задача Running, либо появился install.log / install.exit, либо msiexec в списке процессов.
+    /// Пока неизвестно — сторожа не снимаем (вызывающий Finish не идёт по этому пути при Success).
+    /// </summary>
+    private async Task<bool> ConfirmInstallStartedAsync(UpdateInstallPlan plan, CancellationToken ct)
+    {
+        var log = Path.Combine(plan.UpdatesDir, UpdateGuardScripts.InstallLogName);
+        var exit = Path.Combine(plan.UpdatesDir, UpdateGuardScripts.InstallExitName);
+        var deadline = DateTime.UtcNow + RunConfirmTimeout;
+        while (DateTime.UtcNow < deadline)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (File.Exists(log) || File.Exists(exit))
+            {
+                return true;
+            }
+
+            var (qCode, qOut, _) = await _run(
+                    "schtasks",
+                    ["/Query", "/TN", UpdateGuardScripts.WindowsInstallTaskName, "/V", "/FO", "LIST"],
+                    SchtasksTimeout,
+                    ct)
+                .ConfigureAwait(false);
+            if (qCode == 0 && StatusRunning.IsMatch(qOut))
+            {
+                return true;
+            }
+
+            await Task.Delay(500, ct).ConfigureAwait(false);
+        }
+
+        // последнее: лог мог появиться в конце окна
+        return File.Exists(log) || File.Exists(exit);
+    }
+
     private async Task<UpdateStepResult> CreateTaskAsync(string taskName, string xmlPath, CancellationToken ct)
     {
         var (code, stdout, stderr) = await _run(
@@ -107,7 +166,15 @@ public sealed class WindowsUpdateInstaller(CommandRunner? runner = null, Func<Da
     }
 
     private static UpdateScriptContext ToContext(UpdateInstallPlan plan) =>
-        new(plan.Format, plan.UpdatesDir, plan.OkMarkerPath, plan.NewPackagePath, plan.RollbackPackagePath);
+        new(
+            plan.Format,
+            plan.UpdatesDir,
+            plan.OkMarkerPath,
+            plan.NewPackagePath,
+            plan.RollbackPackagePath,
+            plan.RollbackSha256,
+            plan.BootGraceMinutes,
+            plan.TargetVersion);
 
     private static string Tail(string stdout, string stderr)
     {

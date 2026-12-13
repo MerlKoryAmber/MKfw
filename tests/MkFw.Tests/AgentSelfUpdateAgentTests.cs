@@ -391,14 +391,53 @@ public sealed class AgentSelfUpdateAgentTests : IDisposable
     }
 
     [Fact]
-    public void Decide_итога_нет_ждём_до_срока_сторожа_плюс_запас_потом_сбой()
+    public void Decide_итога_нет_ждём_до_срока_сторожа_плюс_запас_и_boot_grace_потом_сбой()
     {
         var s = State();
+        var deadline = T0.AddMinutes(10) + AgentUpdater.InstallResultGrace
+                       + TimeSpan.FromMinutes(AgentUpdater.DefaultBootGraceMinutes);
         Assert.Equal(ReconcileAction.Wait, AgentUpdater.Decide(s, Current, T0.AddMinutes(3), false, null));
-        Assert.Equal(ReconcileAction.Wait, AgentUpdater.Decide(s, Current, T0.AddMinutes(10) + AgentUpdater.InstallResultGrace, false, null));
+        Assert.Equal(ReconcileAction.Wait, AgentUpdater.Decide(s, Current, deadline, false, null));
         Assert.Equal(
             ReconcileAction.InstallFailed,
-            AgentUpdater.Decide(s, Current, T0.AddMinutes(10) + AgentUpdater.InstallResultGrace + TimeSpan.FromSeconds(1), false, null));
+            AgentUpdater.Decide(s, Current, deadline + TimeSpan.FromSeconds(1), false, null));
+    }
+
+    [Fact]
+    public void Decide_guard_done_с_кодами_различает_успех_и_сбой_отката()
+    {
+        Assert.Equal(
+            ReconcileAction.RolledBack,
+            AgentUpdater.Decide(State(), Current, T0, true, null, new GuardDoneInfo("rollback_ok", 0, 0, null)));
+        Assert.Equal(
+            ReconcileAction.InstallFailed,
+            AgentUpdater.Decide(State(), Current, T0, true, null,
+                new GuardDoneInfo("rollback_failed_reinstall_ok", 0, 1603, 0)));
+        Assert.Equal(
+            ReconcileAction.InstallFailed,
+            AgentUpdater.Decide(State(), Current, T0, true, null,
+                new GuardDoneInfo("uninstall_failed", 1603, null, null)));
+    }
+
+    [Fact]
+    public void Decide_guard_started_блокирует_Succeeded_пока_нет_done()
+    {
+        Assert.Equal(
+            ReconcileAction.Wait,
+            AgentUpdater.Decide(State(), Target, T0, guardDone: false, null, null, guardStarted: true));
+        Assert.Equal(
+            ReconcileAction.Succeeded,
+            AgentUpdater.Decide(State(), Target, T0, guardDone: true, null,
+                new GuardDoneInfo("ok_marker", null, null, null), guardStarted: true));
+    }
+
+    [Fact]
+    public void Precheck_откатная_версия_не_равна_текущей_считается_отсутствующей()
+    {
+        var dto = Dto(rollbackVersion: "0.12.9");
+        var c = AgentUpdater.Precheck(dto, Current, "rpm", Server);
+        Assert.Null(c.RejectReason);
+        Assert.False(c.HasRollback);
     }
 
     [Fact]
@@ -628,9 +667,11 @@ public sealed class AgentSelfUpdateAgentTests : IDisposable
         bool withRollback = true,
         bool allowNoRollback = false,
         string? rollbackSha = null,
+        string? rollbackVersion = null,
         Guid? requestId = null)
     {
         var v = version ?? Target;
+        var rbVer = withRollback ? (rollbackVersion ?? Current) : null;
         return new AgentUpdateDto
         {
             RequestId = requestId ?? Guid.NewGuid(),
@@ -639,10 +680,10 @@ public sealed class AgentSelfUpdateAgentTests : IDisposable
             Sha256 = sha ?? Convert.ToHexString(SHA256.HashData(_newBytes)).ToLowerInvariant(),
             Size = size ?? _newBytes.Length,
             Url = url ?? $"/api/agent/update/{v}/{format}",
-            RollbackVersion = withRollback ? Current : null,
+            RollbackVersion = rbVer,
             RollbackSha256 = withRollback ? rollbackSha ?? Convert.ToHexString(SHA256.HashData(_oldBytes)).ToLowerInvariant() : null,
             RollbackSize = withRollback ? _oldBytes.Length : null,
-            RollbackUrl = withRollback ? $"/api/agent/update/{Current}/{format}" : null,
+            RollbackUrl = withRollback && rbVer is not null ? $"/api/agent/update/{rbVer}/{format}" : null,
             AllowNoRollback = allowNoRollback,
             GuardMinutes = 10,
         };

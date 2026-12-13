@@ -2,9 +2,11 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using System.Text;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using MkFw.Agent.Update;
 using MkFw.Contracts.Agent;
 using MkFw.Server.Agents;
 using MkFw.Server.Data;
@@ -273,6 +275,82 @@ public sealed class AgentSelfUpdateEndpointTests : IClassFixture<MkFwWebApplicat
     public void Причины_показываются_по_русски_без_кодов(string code, string expected) =>
         Assert.Equal(expected, AgentUpdateResultService.ReasonRu(code));
 
+    [Fact]
+    public async Task UpdateResult_слишком_большое_тело_413()
+    {
+        using var agent = await EnrollAsync(approve: true);
+        var requestId = await OpenUpdateRequestAsync(agent.HostId, TargetVersion);
+        var huge = new string('y', AgentUpdateResultService.MaxBodyBytes + 2048);
+        var client = AuthTestHelper.CreateClient(_factory);
+        using var req = new HttpRequestMessage(HttpMethod.Post, "/api/agent/update-result");
+        req.Headers.Add(AgentMtlsMiddleware.TestClientCertHeader, Convert.ToBase64String(agent.Cert.Export(X509ContentType.Cert)));
+        req.Content = JsonContent.Create(
+            new UpdateResultRequest
+            {
+                RequestId = requestId,
+                FromVersion = RollbackVersion,
+                ToVersion = TargetVersion,
+                Status = "Failed",
+                Detail = huge,
+            },
+            options: JsonOptions);
+        var resp = await client.SendAsync(req);
+        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, resp.StatusCode);
+    }
+
+    [Fact]
+    public async Task UpdateResult_поздний_Started_не_откатывает_Installed_и_ToVersion_должен_совпасть()
+    {
+        using var agent = await EnrollAsync(approve: true);
+        var requestId = await OpenUpdateRequestAsync(agent.HostId, TargetVersion);
+
+        var badInstall = await PostResultAsync(agent.Cert, requestId, "Installed", null, null, toVersion: "9.9.9");
+        Assert.Equal(HttpStatusCode.OK, badInstall.StatusCode);
+        var host = await LoadHostAsync(agent.HostId);
+        Assert.Equal(HostUpdateStatus.Failed, host.UpdateStatus);
+        Assert.Equal("VersionMismatch", host.UpdateReason);
+
+        // новый цикл
+        requestId = await OpenUpdateRequestAsync(agent.HostId, TargetVersion);
+        Assert.Equal(HttpStatusCode.OK, (await PostResultAsync(agent.Cert, requestId, "Installed", null, null)).StatusCode);
+        host = await LoadHostAsync(agent.HostId);
+        Assert.Equal(HostUpdateStatus.Installed, host.UpdateStatus);
+        Assert.False(host.UpdateAllowNoRollback);
+
+        Assert.Equal(HttpStatusCode.OK, (await PostResultAsync(agent.Cert, requestId, "Started", null, null)).StatusCode);
+        host = await LoadHostAsync(agent.HostId);
+        Assert.Equal(HostUpdateStatus.Installed, host.UpdateStatus); // не откатился
+    }
+
+    [Fact]
+    public void TruncateDetail_один_проход_по_байтам()
+    {
+        var s = new string('ж', 3000); // 2 байта в UTF-8
+        var t = AgentUpdateResultService.TruncateDetail(s);
+        Assert.NotNull(t);
+        Assert.True(Encoding.UTF8.GetByteCount(t!) <= AgentUpdateResultService.MaxDetailBytes);
+        Assert.True(t!.Length < s.Length);
+    }
+
+    [Fact]
+    public void PackageFormatDetector_Windows_msi_только_из_ProgramFiles_или_реестра()
+    {
+        Assert.Equal("msi", PackageFormatDetector.Detect(
+            ownBinaryPath: Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "MKFW", "Agent", "mkfw-agent.exe"),
+            isWindows: true,
+            windowsMsiInstalled: null));
+        // без подмены IsWindowsMsiInstall путь вне Program Files → null (реестр на CI может быть пуст)
+        Assert.Null(PackageFormatDetector.Detect(
+            ownBinaryPath: Path.Combine(Path.GetTempPath(), "mkfw-agent.exe"),
+            isWindows: true,
+            windowsMsiInstalled: _ => false));
+        Assert.Equal("msi", PackageFormatDetector.Detect(
+            ownBinaryPath: Path.Combine(Path.GetTempPath(), "mkfw-agent.exe"),
+            isWindows: true,
+            windowsMsiInstalled: _ => true));
+    }
+
     // ───────── helpers ─────────
 
     private void Place(string root, string fileName, byte[] bytes)
@@ -312,7 +390,7 @@ public sealed class AgentSelfUpdateEndpointTests : IClassFixture<MkFwWebApplicat
     }
 
     private async Task<HttpResponseMessage> PostResultAsync(
-        X509Certificate2 cert, Guid requestId, string status, string? reason, string? detail)
+        X509Certificate2 cert, Guid requestId, string status, string? reason, string? detail, string? toVersion = null)
     {
         var client = AuthTestHelper.CreateClient(_factory);
         using var req = new HttpRequestMessage(HttpMethod.Post, "/api/agent/update-result");
@@ -322,7 +400,7 @@ public sealed class AgentSelfUpdateEndpointTests : IClassFixture<MkFwWebApplicat
             {
                 RequestId = requestId,
                 FromVersion = RollbackVersion,
-                ToVersion = TargetVersion,
+                ToVersion = toVersion ?? TargetVersion,
                 Status = status,
                 Reason = reason,
                 Detail = detail,

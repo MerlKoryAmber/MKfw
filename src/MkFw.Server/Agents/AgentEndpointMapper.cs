@@ -306,13 +306,18 @@ public static class AgentEndpointMapper
                 return Results.Unauthorized();
             }
 
-            UpdateResultRequest? body;
-            try
+            var (body, tooLarge, badJson) = await LimitedRequestBody.ReadJsonAsync<UpdateResultRequest>(
+                    http.Request, AgentUpdateResultService.MaxBodyBytes, JsonOptions, ct)
+                .ConfigureAwait(false);
+            if (tooLarge)
             {
-                body = await JsonSerializer.DeserializeAsync<UpdateResultRequest>(http.Request.Body, JsonOptions, ct)
-                    .ConfigureAwait(false);
+                return Results.Json(
+                    new { error = "Тело update-result больше 16 КБ." },
+                    JsonOptions,
+                    statusCode: StatusCodes.Status413PayloadTooLarge);
             }
-            catch (JsonException)
+
+            if (badJson)
             {
                 return Results.BadRequest(new { error = "Некорректный JSON." });
             }

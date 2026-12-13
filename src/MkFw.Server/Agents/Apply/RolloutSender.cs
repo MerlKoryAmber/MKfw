@@ -285,7 +285,7 @@ internal static class RolloutSender
             host.UpdateDetail = null;
             host.UpdateRequestedAtUtc = sentAt;
             host.UpdateFinishedAtUtc = null;
-            // UpdateAllowNoRollback мог быть выставлен при старте / кнопкой
+            // UpdateAllowNoRollback: разово на цикл (старт выкатки / кнопка карточки); не трогаем здесь
             await db.SaveChangesAsync(ct).ConfigureAwait(false);
             await TryBumpRolloutAsync(db, rolloutId, ct).ConfigureAwait(false);
             RolloutTestHooks.NotifyHostSent();

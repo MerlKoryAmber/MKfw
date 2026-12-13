@@ -256,7 +256,7 @@
         _actorRole = PanelClaims.GetRole(state.User) ?? UserRole.ReadOnly;
         _isAdmin = PanelPermissions.Has(_actorRole, PanelPermissions.HostsEdit);
         _showMachineId = _actorRole == UserRole.Admin;
-        _canUpdateAgents = PanelPermissions.Has(_actorRole, PanelPermissions.ApplyRequest);
+        _canUpdateAgents = PanelPermissions.Has(_actorRole, PanelPermissions.AgentUpdateStart);
         var uri = Nav.ToAbsoluteUri(Nav.Uri);
         if (Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(uri.Query).ContainsKey("pending"))
         {

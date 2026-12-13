@@ -104,6 +104,17 @@ namespace MkFw.Server.Data.Migrations
         /// <inheritdoc />
         protected override void Down(MigrationBuilder migrationBuilder)
         {
+            // сначала строки AgentUpdate (PolicyId null) — иначе AlterColumn PolicyId NOT NULL упадёт
+            migrationBuilder.Sql(
+                """
+                DELETE FROM rollout_hosts
+                WHERE RolloutId IN (SELECT Id FROM rollouts WHERE Kind = 'AgentUpdate');
+                """);
+            migrationBuilder.Sql(
+                """
+                DELETE FROM rollouts WHERE Kind = 'AgentUpdate';
+                """);
+
             migrationBuilder.DropIndex(
                 name: "IX_rollouts_Kind",
                 table: "rollouts");

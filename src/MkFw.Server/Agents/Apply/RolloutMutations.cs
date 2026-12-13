@@ -60,7 +60,7 @@ internal static class RolloutMutations
             throw new InvalidOperationException("Пробный хост не входит в затронутые для применения.");
         }
 
-        await EnsureNoActiveConflictAsync(db, targetIds, ct).ConfigureAwait(false);
+        await EnsureNoActiveConflictAsync(db, targetIds, RolloutKind.Policy, ct).ConfigureAwait(false);
 
         var nameById = targets.ToDictionary(t => t.HostId, t => t.Hostname);
         var stages = RolloutPlanner.BuildStages(targets, pilots.ToHashSet(), batchSize);
@@ -122,7 +122,15 @@ internal static class RolloutMutations
 
         if (!skipPermissionCheck)
         {
-            await ActorGuard.RequirePermissionAsync(db, actorLogin, actorRole, PanelPermissions.ApplyRequest, ct)
+            await ActorGuard.RequirePermissionAsync(db, actorLogin, actorRole, PanelPermissions.AgentUpdateStart, ct)
+                .ConfigureAwait(false);
+        }
+
+        var allowSet = allowNoRollbackHosts ?? new HashSet<Guid>();
+        if (allowSet.Count > 0 && !skipPermissionCheck)
+        {
+            await ActorGuard.RequirePermissionAsync(
+                    db, actorLogin, actorRole, PanelPermissions.AgentUpdateNoRollback, ct)
                 .ConfigureAwait(false);
         }
 
@@ -190,11 +198,10 @@ internal static class RolloutMutations
             throw new InvalidOperationException("Пробный хост не входит в цели обновления.");
         }
 
-        await EnsureNoActiveConflictAsync(db, targetIds, ct).ConfigureAwait(false);
+        await EnsureNoActiveConflictAsync(db, targetIds, RolloutKind.AgentUpdate, ct).ConfigureAwait(false);
 
         var nameById = targets.ToDictionary(t => t.HostId, t => t.Hostname);
         var stages = RolloutPlanner.BuildStages(targets, pilots.ToHashSet(), batchSize);
-        var allowSet = allowNoRollbackHosts ?? new HashSet<Guid>();
         var rollout = new Rollout
         {
             Id = Guid.NewGuid(),
@@ -225,17 +232,14 @@ internal static class RolloutMutations
 
         db.Rollouts.Add(rollout);
 
-        // пометить allow-no-rollback заранее на хостах-пилотах/целях (остальные — при Send)
+        // «Без отката» — разово: выставить только выбранным, у остальных сбросить устаревший флаг
         var hostEntities = await db.Hosts
             .Where(h => targetIds.Contains(h.Id))
             .ToListAsync(ct)
             .ConfigureAwait(false);
         foreach (var h in hostEntities)
         {
-            if (allowSet.Contains(h.Id))
-            {
-                h.UpdateAllowNoRollback = true;
-            }
+            h.UpdateAllowNoRollback = allowSet.Contains(h.Id);
         }
 
         await db.SaveChangesAsync(ct).ConfigureAwait(false);
@@ -280,6 +284,16 @@ internal static class RolloutMutations
                 h.Status = RolloutHostStatus.Skipped;
                 h.FinishedAtUtc = DateTimeOffset.UtcNow;
                 h.Error = RolloutSentProbe.Truncate((h.Error ?? "сбой") + " — пропущен при продолжении", 1024);
+            }
+
+            if (r.Kind == RolloutKind.AgentUpdate)
+            {
+                await CloseOpenHostUpdatesAsync(
+                        db,
+                        r.Hosts.Where(h => h.Status == RolloutHostStatus.Skipped).Select(h => h.HostId),
+                        "Отменено",
+                        ct)
+                    .ConfigureAwait(false);
             }
 
             var pilots = r.Hosts.Where(h => h.Stage == 0).ToList();
@@ -371,16 +385,24 @@ internal static class RolloutMutations
             throw new InvalidOperationException("Выкатка уже завершена.");
         }
 
+        var closeHostIds = new List<Guid?>();
         foreach (var h in r.Hosts.Where(h => h.Status == RolloutHostStatus.Queued))
         {
             h.Status = RolloutHostStatus.Skipped;
             h.FinishedAtUtc = DateTimeOffset.UtcNow;
             h.Error = "Отменено";
+            closeHostIds.Add(h.HostId);
         }
 
         foreach (var h in r.Hosts.Where(h => h.Status == RolloutHostStatus.Sent))
         {
             h.Error = "Отправлено (отмена после отправки)";
+            closeHostIds.Add(h.HostId);
+        }
+
+        if (r.Kind == RolloutKind.AgentUpdate)
+        {
+            await CloseOpenHostUpdatesAsync(db, closeHostIds, "Отменено", ct).ConfigureAwait(false);
         }
 
         r.Status = RolloutStatus.Cancelled;
@@ -413,9 +435,11 @@ internal static class RolloutMutations
             .ConfigureAwait(false);
     }
 
+    /// <summary>Конфликт только с активными выкатками того же вида (политика ↔ обновление агента не мешают).</summary>
     private static async Task EnsureNoActiveConflictAsync(
         MkFwDbContext db,
         IReadOnlySet<Guid> hostIds,
+        RolloutKind kind,
         CancellationToken ct)
     {
         var active = RolloutDisplay.ActiveStatuses;
@@ -424,6 +448,7 @@ internal static class RolloutMutations
             .Where(h => h.HostId != null
                         && hostIds.Contains(h.HostId.Value)
                         && h.Rollout != null
+                        && h.Rollout.Kind == kind
                         && active.Contains(h.Rollout.Status)
                         && h.Status != RolloutHostStatus.Skipped
                         && h.Status != RolloutHostStatus.Applied
@@ -437,6 +462,41 @@ internal static class RolloutMutations
         {
             throw new InvalidOperationException(
                 "Хосты уже в активной выкатке: " + string.Join(", ", conflicts));
+        }
+    }
+
+    /// <summary>
+    /// Отмена/пропуск/таймаут: закрыть открытый запрос обновления на хосте (Pending/Started),
+    /// чтобы poll больше не отдавал AgentUpdate.
+    /// </summary>
+    internal static async Task CloseOpenHostUpdatesAsync(
+        MkFwDbContext db,
+        IEnumerable<Guid?> hostIds,
+        string reasonRu,
+        CancellationToken ct)
+    {
+        var ids = hostIds.Where(id => id is not null).Select(id => id!.Value).Distinct().ToList();
+        if (ids.Count == 0)
+        {
+            return;
+        }
+
+        var hosts = await db.Hosts
+            .Where(h => ids.Contains(h.Id)
+                        && h.UpdateRequestId != null
+                        && (h.UpdateStatus == HostUpdateStatus.Pending
+                            || h.UpdateStatus == HostUpdateStatus.Started))
+            .ToListAsync(ct)
+            .ConfigureAwait(false);
+        var now = DateTimeOffset.UtcNow;
+        foreach (var host in hosts)
+        {
+            host.UpdateStatus = HostUpdateStatus.Failed;
+            host.UpdateReason = reasonRu.StartsWith("Истекло", StringComparison.Ordinal) ? "TimedOut" : "Cancelled";
+            host.UpdateDetail = reasonRu;
+            host.UpdateFinishedAtUtc = now;
+            host.UpdateRequestId = null;
+            host.UpdateAllowNoRollback = false;
         }
     }
 

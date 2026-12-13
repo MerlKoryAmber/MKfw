@@ -18,7 +18,10 @@ public sealed record UpdateInstallPlan(
     string OkMarkerPath,
     string NewPackagePath,
     string? RollbackPackagePath,
-    int GuardMinutes);
+    int GuardMinutes,
+    string? RollbackSha256 = null,
+    int BootGraceMinutes = UpdateGuardScripts.DefaultBootGraceMinutes,
+    string? TargetVersion = null);
 
 /// <summary>Платформенная часть: сторож и запуск установки вне процесса службы.</summary>
 public interface IUpdateInstaller

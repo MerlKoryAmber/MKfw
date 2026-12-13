@@ -45,6 +45,9 @@ public sealed partial class AgentUpdater
     /// <summary>Запас сверх срока сторожа, прежде чем считать установку несостоявшейся.</summary>
     public static readonly TimeSpan InstallResultGrace = TimeSpan.FromMinutes(5);
 
+    /// <summary>Согласовано со сторожем: окно после StartWhenAvailable / OnBootSec.</summary>
+    public const int DefaultBootGraceMinutes = UpdateGuardScripts.DefaultBootGraceMinutes;
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNameCaseInsensitive = true,
@@ -134,10 +137,11 @@ public sealed partial class AgentUpdater
             return Reject(UpdateReason.InvalidRequest, "Понижение версии не выполняется.");
         }
 
-        // откатный пакет: только целиком и валидный; иначе считаем, что его нет (безопасная сторона)
+        // откатный пакет: только целиком, валидный и = текущей версии агента; иначе отката нет
         Uri? rbUri = null;
         string? rbVersion = null;
         if (AgentVersion.IsValid(dto.RollbackVersion)
+            && AgentVersion.Compare(dto.RollbackVersion!.Trim(), currentVersion) == 0
             && Sha256Regex.IsMatch(dto.RollbackSha256 ?? "")
             && dto.RollbackSize is > 0 and <= MaxPackageBytes
             && TryResolveDownloadUri(serverUrl, dto.RollbackUrl, dto.RollbackVersion!.Trim(), dto.Format, out var u))
@@ -326,7 +330,9 @@ public sealed partial class AgentUpdater
 
         await TryReportAsync(http, state, "Started", null, null, ct).ConfigureAwait(false);
 
-        var plan = new UpdateInstallPlan(state.Format, _dataDir, _updatesDir, _okPath, newPath, rbPath, state.GuardMinutes);
+        var plan = new UpdateInstallPlan(
+            state.Format, _dataDir, _updatesDir, _okPath, newPath, rbPath, state.GuardMinutes,
+            state.RollbackPackageSha256, DefaultBootGraceMinutes, state.ToVersion);
 
         if (rbPath is not null)
         {
@@ -358,12 +364,20 @@ public sealed partial class AgentUpdater
     {
         try
         {
+            // update-ok удалять первой и отдельно — до чистки каталога
+            try
+            {
+                File.Delete(_okPath);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _logger.LogWarning(ex, "Удаление update-ok перед новой попыткой");
+            }
+
             if (Directory.Exists(_updatesDir))
             {
                 Directory.Delete(_updatesDir, recursive: true);
             }
-
-            File.Delete(_okPath); // чужая отметка не должна «подтвердить» новую попытку
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

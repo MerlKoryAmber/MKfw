@@ -4,6 +4,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using MkFw.Server.Agents;
 using MkFw.Server.Agents.Apply;
 using MkFw.Server.Audit;
+using MkFw.Server.Auth;
 using MkFw.Server.Data;
 using MkFw.Server.Data.Entities;
 using MkFw.Server.Settings;
@@ -451,6 +452,121 @@ public sealed class AgentSelfUpdateRolloutTests : IClassFixture<MkFwWebApplicati
         }
     }
 
+    // ───────── раунд 2 ─────────
+
+    [Fact]
+    public async Task Оператор_не_может_запустить_обновление_агентов()
+    {
+        await ResetAsync();
+        var h = await AddHostAsync("op-deny", OldAgent, "rpm");
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var rollout = scope.ServiceProvider.GetRequiredService<RolloutService>();
+        var users = scope.ServiceProvider.GetRequiredService<IUserService>();
+        var op = "op-su-" + Guid.NewGuid().ToString("N")[..6];
+        await users.CreateAsync("admin", UserRole.Admin, op, "Op", UserRole.Operator, "Passw0rd!");
+
+        var ex = await Assert.ThrowsAsync<PanelAccessException>(() =>
+            rollout.StartAgentUpdateAsync([h.Id], 20, op, UserRole.Operator));
+        Assert.Contains("Недостаточно прав", ex.Message, StringComparison.Ordinal);
+        Assert.False(PanelPermissions.Has(UserRole.Operator, PanelPermissions.AgentUpdateStart));
+        Assert.True(PanelPermissions.Has(UserRole.Admin, PanelPermissions.AgentUpdateStart));
+    }
+
+    [Fact]
+    public async Task Отмена_выкатки_закрывает_запрос_на_хосте_poll_без_AgentUpdate()
+    {
+        await ResetAsync();
+        var hosts = await SeedAsync(1);
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var rollout = scope.ServiceProvider.GetRequiredService<RolloutService>();
+        var id = await rollout.StartAgentUpdateAsync([hosts[0].Id], 20, "admin", UserRole.Admin);
+        await rollout.TickAsync();
+
+        var before = await GetHostAsync(hosts[0].Id);
+        Assert.Equal(HostUpdateStatus.Pending, before.UpdateStatus);
+        Assert.NotNull(before.UpdateRequestId);
+
+        await rollout.CancelAsync(id, "admin", UserRole.Admin);
+        var after = await GetHostAsync(hosts[0].Id);
+        Assert.Equal(HostUpdateStatus.Failed, after.UpdateStatus);
+        Assert.Null(after.UpdateRequestId);
+        Assert.Equal("Cancelled", after.UpdateReason);
+
+        // poll-builder: без открытого запроса
+        await using var scope2 = _factory.Services.CreateAsyncScope();
+        var packages = scope2.ServiceProvider.GetRequiredService<AgentUpdatePackageService>();
+        var settings = scope2.ServiceProvider.GetRequiredService<ISettingsService>();
+        var hostEntity = await scope2.ServiceProvider.GetRequiredService<MkFwDbContext>().Hosts
+            .AsNoTracking().SingleAsync(h => h.Id == hosts[0].Id);
+        var dto = await AgentUpdatePollBuilder.TryBuildAsync(hostEntity, packages, settings, default);
+        Assert.Null(dto);
+    }
+
+    [Fact]
+    public async Task Активная_выкатка_политики_не_мешает_обновлению_агента()
+    {
+        await ResetAsync();
+        var h = await AddHostAsync("kind-ok", OldAgent, "rpm");
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<MkFwDbContext>();
+        var policyRollout = new Rollout
+        {
+            Id = Guid.NewGuid(),
+            Kind = RolloutKind.Policy,
+            PolicyId = Guid.NewGuid(),
+            PolicyName = "fake-policy",
+            PolicyHash = "hash",
+            BatchSize = 20,
+            Status = RolloutStatus.Running,
+            CreatedBy = "admin",
+            Revision = 1,
+            CreatedAtUtc = DateTimeOffset.UtcNow,
+        };
+        policyRollout.Hosts.Add(new RolloutHost
+        {
+            Id = Guid.NewGuid(),
+            RolloutId = policyRollout.Id,
+            HostId = h.Id,
+            HostName = h.Hostname,
+            Stage = 0,
+            Status = RolloutHostStatus.Queued,
+        });
+        db.Rollouts.Add(policyRollout);
+        await db.SaveChangesAsync();
+
+        var rollout = scope.ServiceProvider.GetRequiredService<RolloutService>();
+        var id = await rollout.StartAgentUpdateAsync([h.Id], 20, "admin", UserRole.Admin);
+        Assert.NotEqual(Guid.Empty, id);
+
+        // тот же вид — конфликт
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            rollout.StartAgentUpdateAsync([h.Id], 20, "admin", UserRole.Admin));
+        Assert.Contains("активной выкатке", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Автообновление_после_отмены_на_ту_же_версию_новую_не_создаёт()
+    {
+        await ResetAsync();
+        await SeedAsync(2);
+        await AuthTestHelper.SetSettingAsync(_factory, SettingRegistry.AgentAutoUpdateKey, "true");
+        try
+        {
+            await RunAutoUpdateAsync();
+            var created = Assert.Single(await ActiveAgentUpdatesAsync());
+            await using var scope = _factory.Services.CreateAsyncScope();
+            var rollout = scope.ServiceProvider.GetRequiredService<RolloutService>();
+            await rollout.CancelAsync(created.Id, "admin", UserRole.Admin);
+
+            await RunAutoUpdateAsync();
+            Assert.Empty(await ActiveAgentUpdatesAsync());
+        }
+        finally
+        {
+            await AuthTestHelper.SetSettingAsync(_factory, SettingRegistry.AgentAutoUpdateKey, "false");
+        }
+    }
+
     // ───────── helpers ─────────
 
     private async Task RunAutoUpdateAsync()
@@ -471,7 +587,7 @@ public sealed class AgentSelfUpdateRolloutTests : IClassFixture<MkFwWebApplicati
             .ToListAsync();
     }
 
-    /// <summary>Чистый старт: отменить активные выкатки, остальные хосты — «актуальные» (не цели).</summary>
+    /// <summary>Чистый старт: отменить активные выкатки, снести историю AgentUpdate (иначе авто не стартует на ту же версию), хосты — «актуальные».</summary>
     private async Task ResetAsync()
     {
         await using var scope = _factory.Services.CreateAsyncScope();
@@ -482,7 +598,19 @@ public sealed class AgentSelfUpdateRolloutTests : IClassFixture<MkFwWebApplicati
         }
 
         var db = scope.ServiceProvider.GetRequiredService<MkFwDbContext>();
-        await db.Hosts.ExecuteUpdateAsync(s => s.SetProperty(h => h.AgentVersion, ServerVersion));
+        var updateIds = await db.Rollouts.Where(r => r.Kind == RolloutKind.AgentUpdate).Select(r => r.Id).ToListAsync();
+        if (updateIds.Count > 0)
+        {
+            await db.RolloutHosts.Where(h => updateIds.Contains(h.RolloutId)).ExecuteDeleteAsync();
+            await db.Rollouts.Where(r => updateIds.Contains(r.Id)).ExecuteDeleteAsync();
+        }
+
+        await db.Hosts.ExecuteUpdateAsync(s => s
+            .SetProperty(h => h.AgentVersion, ServerVersion)
+            .SetProperty(h => h.UpdateRequestId, (Guid?)null)
+            .SetProperty(h => h.UpdateStatus, HostUpdateStatus.None)
+            .SetProperty(h => h.UpdateTargetVersion, (string?)null)
+            .SetProperty(h => h.UpdateAllowNoRollback, false));
     }
 
     private async Task<List<Host>> SeedAsync(int count)

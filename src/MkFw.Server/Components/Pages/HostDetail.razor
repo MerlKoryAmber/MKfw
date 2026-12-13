@@ -107,7 +107,7 @@
                     <div class="form-actions" style="margin-top:8px;">
                         <button type="button" class="btn btn-danger btn-sm" @onclick="AskAllowNoRollbackAsync" disabled="@_updateBusy">Обновить без отката</button>
                     </div>
-                    <p class="field-hint">Агент отказался обновляться: нет пакета предыдущей версии для отката. После разрешения нажмите «Повторить на сбойных» в карточке выкатки.</p>
+                    <p class="field-hint">Агент отказался обновляться: нет пакета предыдущей версии для отката. После разрешения нажмите «Повторить на сбойных» в карточке выкатки или запустите новое обновление.</p>
                 }
                 @if (!string.IsNullOrEmpty(_updateError))
                 {
@@ -118,7 +118,9 @@
                     <p class="form-ok">@_updateOk</p>
                 }
             </div>
-        }        <details style="margin-top:12px;">
+        }
+
+        <details style="margin-top:12px;">
             <summary class="muted" style="cursor:pointer;">Технические сведения</summary>
             <div class="stat-grid" style="margin-top:8px;">
                 <div class="stat-item">

@@ -208,6 +208,8 @@ public sealed class AgentSelfUpdateTests
     private static readonly string[] ForbiddenFirewallTokens =
         ["firewall", "nft", "ClearAll", "iptables", "netsh", "firewalld", "ufw"];
 
+    private static readonly string TestRollbackSha = new string('a', 64);
+
     private static UpdateScriptContext Ctx(string format) => new(
         format,
         UpdatesDir: format == "msi" ? @"C:\ProgramData\MKFW\Agent\updates" : "/var/lib/mkfw-agent/updates",
@@ -217,7 +219,9 @@ public sealed class AgentSelfUpdateTests
             : $"/var/lib/mkfw-agent/updates/mkfw-agent-0.13.1.{format}",
         RollbackPackagePath: format == "msi"
             ? @"C:\ProgramData\MKFW\Agent\updates\mkfw-agent-rollback-0.13.0.msi"
-            : $"/var/lib/mkfw-agent/updates/mkfw-agent-rollback-0.13.0.{format}");
+            : $"/var/lib/mkfw-agent/updates/mkfw-agent-rollback-0.13.0.{format}",
+        RollbackSha256: TestRollbackSha,
+        BootGraceMinutes: UpdateGuardScripts.DefaultBootGraceMinutes);
 
     private static void AssertNoFirewall(string text, string what)
     {
@@ -230,18 +234,36 @@ public sealed class AgentSelfUpdateTests
     }
 
     [Fact]
-    public void Windows_сторож_откатывает_и_снимает_свою_задачу()
+    public void Windows_сторож_ветки_ошибок_в_правильном_порядке()
     {
         var guard = UpdateGuardScripts.BuildWindowsGuardScript(Ctx("msi"));
-        Assert.Contains("if exist \"C:\\ProgramData\\MKFW\\Agent\\update-ok\" goto cleanup", guard, StringComparison.Ordinal);
-        Assert.Contains("msiexec /x \"C:\\ProgramData\\MKFW\\Agent\\updates\\mkfw-agent-0.13.1.msi\"", guard, StringComparison.Ordinal);
-        Assert.Contains("MKFW_KEEP_DATA=1", guard, StringComparison.Ordinal);
-        Assert.Contains("msiexec /i \"C:\\ProgramData\\MKFW\\Agent\\updates\\mkfw-agent-rollback-0.13.0.msi\"", guard, StringComparison.Ordinal);
-        Assert.Contains($"schtasks /Delete /TN \"{UpdateGuardScripts.WindowsGuardTaskName}\"", guard, StringComparison.Ordinal);
-        Assert.Contains(UpdateGuardScripts.GuardDoneName, guard, StringComparison.Ordinal);
-        Assert.True(
-            guard.IndexOf("msiexec /x", StringComparison.Ordinal) < guard.IndexOf("msiexec /i", StringComparison.Ordinal),
-            "сначала удалить новый продукт, потом ставить откатный");
+        Assert.Contains(UpdateGuardScripts.GuardStartedName, guard, StringComparison.Ordinal);
+        Assert.Contains("certutil -hashfile", guard, StringComparison.Ordinal);
+        Assert.Contains(TestRollbackSha, guard, StringComparison.Ordinal);
+        Assert.Contains("msiexec /x \"%NEW%\"", guard, StringComparison.Ordinal);
+        Assert.Contains("msiexec /i \"%OLD%\"", guard, StringComparison.Ordinal);
+        Assert.Contains("msiexec /i \"%NEW%\"", guard, StringComparison.Ordinal); // reinstall on rollback fail
+        Assert.Contains("1618", guard, StringComparison.Ordinal);
+        Assert.Contains("uninstall_failed", guard, StringComparison.Ordinal);
+        Assert.Contains("rollback_ok", guard, StringComparison.Ordinal);
+        Assert.Contains("rollback_failed_reinstall_ok", guard, StringComparison.Ordinal);
+        Assert.Contains("write_done_cleanup", guard, StringComparison.Ordinal);
+        Assert.Contains("write_done_keep_task", guard, StringComparison.Ordinal);
+        Assert.DoesNotContain("MKFW_KEEP_DATA", guard, StringComparison.Ordinal);
+
+        var claim = guard.IndexOf("echo claimed>", StringComparison.Ordinal);
+        var sha = guard.IndexOf("certutil -hashfile", StringComparison.Ordinal);
+        var uninstall = guard.IndexOf("msiexec /x \"%NEW%\"", StringComparison.Ordinal);
+        var rollback = guard.IndexOf("msiexec /i \"%OLD%\"", StringComparison.Ordinal);
+        var reinstall = guard.IndexOf("msiexec /i \"%NEW%\"", StringComparison.Ordinal);
+        var deleteTask = guard.IndexOf($"schtasks /Delete /TN \"{UpdateGuardScripts.WindowsGuardTaskName}\"", StringComparison.Ordinal);
+        Assert.True(claim >= 0 && sha > claim && uninstall > sha && rollback > uninstall && reinstall > rollback,
+            $"порядок: claim={claim} sha={sha} /x={uninstall} /i old={rollback} /i new={reinstall}");
+        Assert.True(deleteTask > 0, "снятие задачи только в ветках успеха");
+        var keepStart = guard.IndexOf(":write_done_keep_task", StringComparison.Ordinal);
+        var keepEnd = guard.IndexOf(":cleanup_ok", StringComparison.Ordinal);
+        Assert.True(keepStart >= 0 && keepEnd > keepStart);
+        Assert.DoesNotContain("schtasks /Delete", guard[keepStart..keepEnd], StringComparison.Ordinal);
         AssertNoFirewall(guard, "Windows guard");
     }
 
@@ -261,12 +283,27 @@ public sealed class AgentSelfUpdateTests
     public void Linux_сторож_откатывает_и_перезапускает_службу(string format, string rollbackCommand)
     {
         var guard = UpdateGuardScripts.BuildLinuxGuardScript(Ctx(format));
-        Assert.Contains("if [ -e '/var/lib/mkfw-agent/update-ok' ]; then exit 0; fi", guard, StringComparison.Ordinal);
+        Assert.Contains(UpdateGuardScripts.GuardStartedName, guard, StringComparison.Ordinal);
+        Assert.Contains("sha256sum", guard, StringComparison.Ordinal);
         Assert.Contains(rollbackCommand + " '/var/lib/mkfw-agent/updates/mkfw-agent-rollback-0.13.0." + format + "'", guard, StringComparison.Ordinal);
-        Assert.DoesNotContain($"mkfw-agent-0.13.1.{format}", guard, StringComparison.Ordinal); // откат — только старый пакет
+        Assert.Contains($"mkfw-agent-0.13.1.{format}", guard, StringComparison.Ordinal); // reinstall new on fail
         Assert.Contains("systemctl restart " + UpdateGuardScripts.LinuxServiceUnit, guard, StringComparison.Ordinal);
         Assert.Contains(UpdateGuardScripts.GuardDoneName, guard, StringComparison.Ordinal);
+        Assert.Contains("rollback_ok", guard, StringComparison.Ordinal);
         AssertNoFirewall(guard, "Linux guard " + format);
+    }
+
+    [Fact]
+    public void Linux_постоянные_unit_таймер_переживают_перезагрузку()
+    {
+        var unit = UpdateGuardScripts.BuildLinuxGuardServiceUnit("/var/lib/mkfw-agent/updates/guard.sh");
+        Assert.Contains("ExecStart=/bin/sh /var/lib/mkfw-agent/updates/guard.sh", unit, StringComparison.Ordinal);
+        var timer = UpdateGuardScripts.BuildLinuxGuardTimerUnit(10, 5);
+        Assert.Contains("OnActiveSec=10min", timer, StringComparison.Ordinal);
+        Assert.Contains("OnBootSec=5min", timer, StringComparison.Ordinal);
+        Assert.Contains("Persistent=true", timer, StringComparison.Ordinal);
+        Assert.Equal("/etc/systemd/system/mkfw-agent-update-guard.service", UpdateGuardScripts.LinuxGuardUnitPath);
+        Assert.Equal("/etc/systemd/system/mkfw-agent-update-guard.timer", UpdateGuardScripts.LinuxGuardTimerPath);
     }
 
     [Theory]
@@ -305,11 +342,13 @@ public sealed class AgentSelfUpdateTests
     }
 
     [Fact]
-    public void Сторож_без_откатного_пакета_не_строится()
+    public void Сторож_без_откатного_пакета_или_sha_не_строится()
     {
         var noRollback = Ctx("msi") with { RollbackPackagePath = null };
         Assert.Throws<ArgumentException>(() => UpdateGuardScripts.BuildWindowsGuardScript(noRollback));
         Assert.Throws<ArgumentException>(() => UpdateGuardScripts.BuildLinuxGuardScript(Ctx("rpm") with { RollbackPackagePath = null }));
+        Assert.Throws<ArgumentException>(() => UpdateGuardScripts.BuildWindowsGuardScript(Ctx("msi") with { RollbackSha256 = null }));
+        Assert.Throws<ArgumentException>(() => UpdateGuardScripts.BuildWindowsGuardScript(Ctx("msi") with { RollbackSha256 = "zz" }));
     }
 
     [Theory]
@@ -341,9 +380,12 @@ public sealed class AgentSelfUpdateTests
 
             var okPath = Path.Combine(dir, "update-ok");
             var win = new UpdateInstallPlan(
-                "msi", dir, dir, okPath, Path.Combine(dir, "new.msi"), Path.Combine(dir, "old.msi"), 10);
+                "msi", dir, dir, okPath, Path.Combine(dir, "new.msi"), Path.Combine(dir, "old.msi"), 10,
+                TestRollbackSha);
             var wi = new WindowsUpdateInstaller(runner, () => new DateTime(2026, 12, 14, 12, 0, 0));
             Assert.True((await wi.ArmGuardAsync(win, default)).Ok);
+            // чтобы ConfirmInstallStarted не ждал 45 с — сразу создаём install.exit (после Arm, до /Run)
+            await File.WriteAllTextAsync(Path.Combine(dir, UpdateGuardScripts.InstallExitName), "0");
             Assert.True((await wi.StartInstallAsync(win, default)).Ok);
             Assert.True(await wi.DisarmGuardAsync(default));
             Assert.Contains(calls, c => c.StartsWith("schtasks /Create /TN " + UpdateGuardScripts.WindowsGuardTaskName, StringComparison.Ordinal));
@@ -351,17 +393,35 @@ public sealed class AgentSelfUpdateTests
             Assert.Contains(calls, c => c.StartsWith("schtasks /Delete /TN " + UpdateGuardScripts.WindowsGuardTaskName, StringComparison.Ordinal));
             Assert.All(calls, c => Assert.StartsWith("schtasks ", c, StringComparison.Ordinal));
             Assert.True(File.Exists(Path.Combine(dir, UpdateGuardScripts.WindowsGuardScriptName)));
+            var guardText = await File.ReadAllTextAsync(Path.Combine(dir, UpdateGuardScripts.WindowsGuardScriptName));
+            Assert.Contains("uninstall_failed", guardText, StringComparison.Ordinal);
 
             calls.Clear();
             var lin = new UpdateInstallPlan(
-                "rpm", dir, dir, okPath, Path.Combine(dir, "new.rpm"), Path.Combine(dir, "old.rpm"), 10);
-            var li = new LinuxUpdateInstaller(runner);
-            Assert.True((await li.ArmGuardAsync(lin, default)).Ok);
-            Assert.True((await li.StartInstallAsync(lin, default)).Ok);
-            Assert.Contains(calls, c => c.StartsWith("systemd-run --on-active=10min --unit=" + UpdateGuardScripts.LinuxGuardUnit, StringComparison.Ordinal));
+                "rpm", dir, dir, okPath, Path.Combine(dir, "new.rpm"), Path.Combine(dir, "old.rpm"), 10,
+                TestRollbackSha);
+            // ArmGuard пишет в /etc/systemd — подменяем через runner; запись unit упадёт без прав — проверяем Start/Disarm
+            // через временные пути невозможно без прав root; проверяем только StartInstall + Disarm (stop timer only)
+            Assert.True((await new LinuxUpdateInstaller(runner).StartInstallAsync(lin, default)).Ok);
             Assert.Contains(calls, c => c.StartsWith("systemd-run --unit=" + UpdateGuardScripts.LinuxInstallUnit, StringComparison.Ordinal));
-            Assert.All(calls, c => Assert.True(
-                c.StartsWith("systemd-run ", StringComparison.Ordinal) || c.StartsWith("systemctl ", StringComparison.Ordinal), c));
+
+            calls.Clear();
+            // Disarm: только .timer, не stop .service если активен
+            CommandRunner disarmRunner = (file, args, _, _) =>
+            {
+                calls.Add(file + " " + string.Join(' ', args));
+                // is-active service → active (0); timer → inactive (1)
+                if (args.Count >= 2 && args[0] == "is-active" && args[^1].EndsWith(".service", StringComparison.Ordinal))
+                {
+                    return Task.FromResult((0, "", ""));
+                }
+
+                return Task.FromResult((args.Contains("is-active") ? 1 : 0, "", ""));
+            };
+            Assert.True(await new LinuxUpdateInstaller(disarmRunner).DisarmGuardAsync(default));
+            Assert.Contains(calls, c => c.Contains("stop " + UpdateGuardScripts.LinuxGuardUnit + ".timer", StringComparison.Ordinal));
+            Assert.DoesNotContain(calls, c => c.Contains("stop " + UpdateGuardScripts.LinuxGuardUnit + ".service", StringComparison.Ordinal)
+                                              && !c.Contains("is-active", StringComparison.Ordinal));
             AssertNoFirewall(string.Join('\n', calls), "команды установщиков");
         }
         finally
@@ -370,34 +430,30 @@ public sealed class AgentSelfUpdateTests
         }
     }
 
-    // ───────── 5. Package.wxs: MKFW_KEEP_DATA ─────────
+    // ───────── 5. Package.wxs: DATADIR без RemoveFile содержимого ─────────
 
     [Fact]
-    public void PackageWxs_каталог_данных_удаляется_только_без_MKFW_KEEP_DATA()
+    public void PackageWxs_в_DATADIR_нет_RemoveFile_с_удалением_содержимого()
     {
         var path = RepoFile("installer", "windows", "Package.wxs");
         var doc = XDocument.Load(path);
         var all = doc.Descendants().ToList();
 
-        Assert.Contains(all, e => e.Name.LocalName == "Property" && (string?)e.Attribute("Id") == UpdateGuardScripts.KeepDataProperty);
-        Assert.Equal("MKFW_KEEP_DATA", UpdateGuardScripts.KeepDataProperty);
+        Assert.DoesNotContain(all, e => e.Name.LocalName == "Property" && (string?)e.Attribute("Id") == "MKFW_KEEP_DATA");
 
-        var removeFolders = all.Where(e => e.Name.LocalName == "RemoveFolder").ToList();
-        Assert.NotEmpty(removeFolders);
-        foreach (var rf in removeFolders.Where(r => (string?)r.Attribute("Id") == "RemoveDataDir"))
-        {
-            var component = rf.Ancestors().First(a => a.Name.LocalName == "Component");
-            Assert.Equal("DataDirCleanup", (string?)component.Attribute("Id"));
-            Assert.Equal("NOT MKFW_KEEP_DATA", (string?)component.Attribute("Condition"));
-        }
-
+        var dataComponents = all
+            .Where(e => e.Name.LocalName == "ComponentGroup" && (string?)e.Attribute("Id") == "DataComponents")
+            .SelectMany(g => g.Descendants())
+            .ToList();
+        Assert.DoesNotContain(dataComponents, e => e.Name.LocalName == "RemoveFile");
+        // RemoveFolder только пустого каталога — без On="uninstall" удаления файлов
+        var removeFolders = dataComponents.Where(e => e.Name.LocalName == "RemoveFolder").ToList();
         Assert.Contains(removeFolders, r => (string?)r.Attribute("Id") == "RemoveDataDir");
+        Assert.All(removeFolders, rf => Assert.Null(rf.Attribute("Condition")));
 
-        // компонент с самим каталогом данных (ключ, сертификат, правила) условия на удаление не несёт
         var dataDir = all.Single(e => e.Name.LocalName == "Component" && (string?)e.Attribute("Id") == "DataDir");
         Assert.DoesNotContain(dataDir.Descendants(), e => e.Name.LocalName == "RemoveFolder" || e.Name.LocalName == "RemoveFile");
 
-        // ни одно действие установщика не сбрасывает правила (описание службы «firewall management agent» — не команда)
         var commands = string.Join(
             '\n',
             all.Where(e => e.Name.LocalName == "CustomAction")

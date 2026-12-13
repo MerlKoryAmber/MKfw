@@ -1,18 +1,28 @@
 # Handoff — MK FW
 
+## 14.12.2026 ~03:10 МСК — самообновление агента раунд 2: РЕАЛИЗОВАНО НО НЕ ПРИНЯТО — ветка `feature/agent-selfupdate`, без push
+
+**Срез:** версия **0.13.0**, Cursor-строитель. ТЗ `docs/cursor/TASK-cursor-agent-selfupdate-round2.md`, отчёт `docs/agent_reports/agent-selfupdate/REPORT.md` (раздел «Раунд 2»).
+
+**Сделано (п.1–23):** откат Windows без потери агента (`guard.done`+коды, 1618, reinstall); гонка `guard.started`; Linux unit+timer постоянные; Decide по кодам; RollbackVersion=current; фон скачивания; убран `MKFW_KEEP_DATA`; отмена/таймаут закрывают Host.Update*; конфликт Kind; авто без дублей; права `Agents.Update`; update-result 16КБ; install.sh prune без sqlite3/без lib; HostDetail hint.
+
+**Проверки:** build 0/0; test Failed **0**, Passed **547**, Skipped **1**, Total **548**; publish 0.13.0 (MSI 29924.0 / RPM 35119.7 / DEB 34245.8 КБ).
+
+**Не делалось:** push, merge в main, лаба, MSI/агент на рабочей машине, `C:\Code\fw`.
+
+**Хвосты:** живая проверка обновления на win102/vm-188 — после выкладки; graphify в песочнице Cursor — uv trampoline.
+
+**Следующее:** верификация Claude (§26); приёмка владельцем; потом облегчение агента (trimming).
+
 ## 14.12.2026 ~02:00 МСК — самообновление агента: РЕАЛИЗОВАНО НО НЕ ПРИНЯТО — ветка `feature/agent-selfupdate`, без push
 
 **Срез:** версия **0.13.0**, Cursor-строитель. ТЗ `docs/cursor/TASK-cursor-agent-selfupdate.md`, отчёт `docs/agent_reports/agent-selfupdate/REPORT.md`.
 
-**Сделано:** протокол (`packageFormat`, `agentUpdate`, update-result, раздача пакетов mTLS); выкатка `AgentUpdate` + авто (`agent.auto_update`, после пробных ждёт «Продолжить»); агент Update/ + сторож Windows/Linux; MSI `MKFW_KEEP_DATA`; prune релизов в `install.sh`; панель (Хосты/Выкатки/карточка); миграция `AgentSelfUpdate`; настройки guard/timeout/keep_releases.
+**Сделано:** протокол; выкатка AgentUpdate + авто; агент Update/ + сторож; prune; панель; миграция AgentSelfUpdate.
 
-**Проверки:** build 0/0; test Failed 0, Passed 532, Skipped 4; `scripts/test-select-releases.sh` — OK; publish 0.13.0 (см. отчёт).
+**Проверки:** build 0/0; test 532/0/4; publish 0.13.0.
 
-**Не делалось:** push, merge в main, лаба, MSI/агент на рабочей машине.
-
-**Хвосты:** Linux-сторож — транзиентный `systemd-run` (перезагрузка в окне обновления потеряет сторож); живая проверка обновления на win102/vm-188 — после выкладки; graphify в песочнице Cursor недоступен (нет venv).
-
-**Следующее:** верификация Claude (§26); приёмка владельцем; потом облегчение агента (trimming).
+**Следующее:** раунд 2 (выполнено выше).
 
 ## 14.12.2026 00:20 МСК — 1c и колёсико карты влиты в main (0.12.7)
 

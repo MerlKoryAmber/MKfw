@@ -103,15 +103,35 @@ if [[ -f "${RELEASE_DIR}/tools/nfpm" ]]; then
   fi
 fi
 
+# Чистка релизов: проверить lib до переключения current (при отсутствии — пропустить, установку не прерывать).
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SELECT_RELEASES_LIB="${SCRIPT_DIR}/lib/select-releases-to-delete.sh"
+PRUNE_READY=0
+if [[ -f "${SELECT_RELEASES_LIB}" ]]; then
+  # shellcheck source=lib/select-releases-to-delete.sh
+  # shellcheck disable=SC1091
+  source "${SELECT_RELEASES_LIB}"
+  PRUNE_READY=1
+else
+  echo "Предупреждение: нет ${SELECT_RELEASES_LIB} — чистку старых релизов пропускаю" >&2
+fi
+
 ln -sfn "${RELEASE_DIR}" /opt/mkfw/current
 
-# Хранение релизов: N из settings + текущий + предыдущий + версии с хостов (см. scripts/lib/select-releases-to-delete.sh).
-# shellcheck source=lib/select-releases-to-delete.sh
-# shellcheck disable=SC1091
-source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/select-releases-to-delete.sh"
+# Хранение релизов: N из settings + текущий + предыдущий + версии с хостов.
 prune_old_releases() {
+  if [[ "${PRUNE_READY}" -ne 1 ]]; then
+    return 0
+  fi
+
   local keep_n=5
   local db=/var/lib/mkfw/mkfw.db
+  # БД есть, а sqlite3 нет — не чистить вслепую (без версий с хостов можно снести нужный откат)
+  if [[ -f "${db}" ]] && ! command -v sqlite3 >/dev/null 2>&1; then
+    echo "Предупреждение: есть ${db}, но нет sqlite3 — чистку старых релизов пропускаю" >&2
+    return 0
+  fi
+
   if command -v sqlite3 >/dev/null 2>&1 && [[ -f "${db}" ]]; then
     local from_db
     from_db="$(sqlite3 -readonly "${db}" "SELECT Value FROM settings WHERE Key='server.keep_releases' LIMIT 1;" 2>/dev/null || true)"

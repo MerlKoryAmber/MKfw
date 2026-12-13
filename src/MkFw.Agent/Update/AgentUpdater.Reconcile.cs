@@ -41,10 +41,18 @@ public sealed partial class AgentUpdater
         string currentVersion,
         DateTimeOffset now,
         bool guardDone,
-        int? installExitCode)
+        int? installExitCode,
+        GuardDoneInfo? guardInfo = null,
+        bool guardStarted = false)
     {
         if (AgentVersion.Compare(currentVersion, state.ToVersion) == 0 && AgentVersion.IsValid(currentVersion))
         {
+            // сторож уже захватил решение — не считаем успех, пока не будет guard.done / снятия
+            if (guardStarted && !guardDone)
+            {
+                return ReconcileAction.Wait;
+            }
+
             return ReconcileAction.Succeeded;
         }
 
@@ -59,7 +67,19 @@ public sealed partial class AgentUpdater
 
         if (guardDone)
         {
-            return ReconcileAction.RolledBack;
+            if (guardInfo is null)
+            {
+                // старый маркер без кодов — считаем откат состоявшимся (совместимость)
+                return ReconcileAction.RolledBack;
+            }
+
+            if (guardInfo.OkMarker)
+            {
+                // сторож увидел update-ok; версия всё ещё старая — ждём/сбой по сроку
+                return ReconcileAction.Wait;
+            }
+
+            return guardInfo.RollbackSucceeded ? ReconcileAction.RolledBack : ReconcileAction.InstallFailed;
         }
 
         if (installExitCode is { } code && !InstallSuccessExitCodes.Contains(code))
@@ -67,7 +87,10 @@ public sealed partial class AgentUpdater
             return ReconcileAction.InstallFailed;
         }
 
-        var deadline = (state.GuardDeadlineUtc ?? state.StartedAtUtc.AddMinutes(state.GuardMinutes)) + InstallResultGrace;
+        // срок = дедлайн сторожа + grace + boot-grace (StartWhenAvailable / OnBootSec)
+        var deadline = (state.GuardDeadlineUtc ?? state.StartedAtUtc.AddMinutes(state.GuardMinutes))
+                       + InstallResultGrace
+                       + TimeSpan.FromMinutes(DefaultBootGraceMinutes);
         return now > deadline ? ReconcileAction.InstallFailed : ReconcileAction.Wait;
     }
 
@@ -97,14 +120,46 @@ public sealed partial class AgentUpdater
             return;
         }
 
-        var guardDone = File.Exists(Path.Combine(_updatesDir, UpdateGuardScripts.GuardDoneName));
-        var action = Decide(state, currentVersion, _now(), guardDone, ReadInstallExit());
+        // Linux: при Installing повторно ставим сторожа, если unit пропал после перезагрузки
+        if (state.GuardArmed
+            && state.RollbackPackagePath is not null
+            && !OperatingSystem.IsWindows()
+            && !File.Exists(UpdateGuardScripts.LinuxGuardTimerPath)
+            && !File.Exists(Path.Combine(_updatesDir, UpdateGuardScripts.GuardDoneName))
+            && !File.Exists(Path.Combine(_updatesDir, UpdateGuardScripts.GuardStartedName)))
+        {
+            var remain = state.GuardDeadlineUtc is { } dl
+                ? Math.Max(1, (int)Math.Ceiling((dl - _now()).TotalMinutes))
+                : state.GuardMinutes;
+            var plan = new UpdateInstallPlan(
+                state.Format, _dataDir, _updatesDir, _okPath,
+                state.NewPackagePath ?? "", state.RollbackPackagePath, remain,
+                state.RollbackPackageSha256, DefaultBootGraceMinutes, state.ToVersion);
+            var rear = await _installer.ArmGuardAsync(plan, ct).ConfigureAwait(false);
+            if (!rear.Ok)
+            {
+                _logger.LogWarning("Не удалось повторно завести сторожа после перезагрузки: {Err}", rear.Error);
+            }
+        }
+
+        var guardDonePath = Path.Combine(_updatesDir, UpdateGuardScripts.GuardDoneName);
+        var guardDone = File.Exists(guardDonePath);
+        var guardInfo = guardDone ? GuardDoneInfo.TryParse(SafeRead(guardDonePath)) : null;
+        var guardStarted = File.Exists(Path.Combine(_updatesDir, UpdateGuardScripts.GuardStartedName));
+        var action = Decide(state, currentVersion, _now(), guardDone, ReadInstallExit(), guardInfo, guardStarted);
         switch (action)
         {
             case ReconcileAction.Wait:
                 return;
 
             case ReconcileAction.Succeeded:
+                // гонка со сторожем: если уже guard.started — не писать update-ok, ждать итога
+                if (File.Exists(Path.Combine(_updatesDir, UpdateGuardScripts.GuardStartedName))
+                    && !File.Exists(guardDonePath))
+                {
+                    return;
+                }
+
                 // отметка ДО снятия сторожа: если снять не выйдет, сторож увидит её и откат не сделает
                 File.WriteAllText(_okPath, state.RequestId.ToString("D"));
                 state.Status = UpdateStatus.Succeeded;
@@ -118,13 +173,13 @@ public sealed partial class AgentUpdater
             case ReconcileAction.RolledBack:
                 _logger.LogWarning("Сторож откатил обновление {From} → {To}", state.FromVersion, state.ToVersion);
                 await FinishAsync(http, state, UpdateStatus.RolledBack, UpdateReason.InstallFailed,
-                    BuildDetail(), ct).ConfigureAwait(false);
+                    BuildDetail(guardInfo), ct).ConfigureAwait(false);
                 return;
 
             case ReconcileAction.InstallFailed:
                 _logger.LogWarning("Обновление {From} → {To} не удалось", state.FromVersion, state.ToVersion);
                 await FinishAsync(http, state, UpdateStatus.Failed, UpdateReason.InstallFailed,
-                    BuildDetail(), ct).ConfigureAwait(false);
+                    BuildDetail(guardInfo), ct).ConfigureAwait(false);
                 return;
 
             default:
@@ -243,12 +298,20 @@ public sealed partial class AgentUpdater
     {
         try
         {
+            // update-ok — первой и отдельно, до чистки каталога (иначе сторож может «подтвердить» чужой цикл)
+            try
+            {
+                File.Delete(_okPath);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _logger.LogWarning(ex, "Удаление update-ok");
+            }
+
             if (Directory.Exists(_updatesDir))
             {
                 Directory.Delete(_updatesDir, recursive: true);
             }
-
-            File.Delete(_okPath);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -270,9 +333,18 @@ public sealed partial class AgentUpdater
     }
 
     /// <summary>Хвост логов (≤ 2 КБ): журнал сторожа и установщика; секреты вида token=… скрыты.</summary>
-    private string BuildDetail()
+    private string BuildDetail(GuardDoneInfo? guardInfo = null)
     {
         var sb = new StringBuilder();
+        if (guardInfo is not null)
+        {
+            sb.Append("guard.done: outcome=").Append(guardInfo.Outcome)
+                .Append(" uninstall=").Append(guardInfo.UninstallExit?.ToString() ?? "")
+                .Append(" rollback=").Append(guardInfo.RollbackExit?.ToString() ?? "")
+                .Append(" reinstall=").Append(guardInfo.ReinstallExit?.ToString() ?? "")
+                .AppendLine();
+        }
+
         foreach (var name in new[] { UpdateGuardScripts.GuardLogName, UpdateGuardScripts.InstallLogName })
         {
             var tail = ReadTail(Path.Combine(_updatesDir, name), MaxDetailChars / 2);
@@ -284,6 +356,18 @@ public sealed partial class AgentUpdater
 
         var text = sb.ToString().Trim();
         return text.Length == 0 ? "Лог установщика недоступен." : text[^Math.Min(text.Length, MaxDetailChars)..];
+    }
+
+    private static string? SafeRead(string path)
+    {
+        try
+        {
+            return File.Exists(path) ? File.ReadAllText(path) : null;
+        }
+        catch (IOException)
+        {
+            return null;
+        }
     }
 
     /// <summary>Последние <paramref name="maxChars"/> символов файла; UTF-16 (msiexec) и ANSI/UTF-8; секреты скрыты.</summary>

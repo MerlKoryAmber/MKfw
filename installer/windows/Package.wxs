@@ -22,8 +22,6 @@
     <Property Id="TOKEN" Value="__MKFW_TOKEN__" Hidden="yes" Secure="yes" />
     <Property Id="SERVER" Value="__MKFW_SERVER__" Secure="yes" />
     <Property Id="CA_FINGERPRINT" Value="__MKFW_CA_FINGERPRINT__" Secure="yes" />
-    <!-- Самообновление: msiexec /x ... MKFW_KEEP_DATA=1 — не удалять каталог данных агента (откат сторожем). -->
-    <Property Id="MKFW_KEEP_DATA" Secure="yes" />
 
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="ManufacturerFolder" Name="MKFW">
@@ -73,11 +71,9 @@
         <RegistryValue Root="HKLM" Key="Software\MKFW\Agent" Name="DataDir" Type="string" Value="[DATADIR]" KeyPath="yes" />
       </Component>
 
-      <!-- Каталог данных удаляется при uninstall (только если пуст — так работает RemoveFolder).
-           Самообновление: откат сторожем удаляет новый продукт с MKFW_KEEP_DATA=1 — каталог данных
-           (ключ, сертификат, состояние, правила) не трогаем. Условие — на отдельном компоненте. -->
-      <Component Id="DataDirCleanup" Guid="D3E4F5A6-B7C8-9012-DEF0-333344445555" Bitness="always64"
-                 Condition="NOT MKFW_KEEP_DATA">
+      <!-- Каталог данных: RemoveFolder только если пуст (файлы ключа/сертификата остаются при обновлении/откате).
+           Guid новый — сменился состав компонента (убрано ложное условие MKFW_KEEP_DATA). -->
+      <Component Id="DataDirCleanup" Guid="E4F5A6B7-C8D9-0123-EF01-444455556666" Bitness="always64">
         <RemoveFolder Id="RemoveDataDir" On="uninstall" />
         <RegistryValue Root="HKLM" Key="Software\MKFW\Agent" Name="DataDirCleanup" Type="integer" Value="1" KeyPath="yes" />
       </Component>

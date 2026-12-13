@@ -1,3 +1,4 @@
+using System.Text;
 using Microsoft.EntityFrameworkCore;
 using MkFw.Contracts.Agent;
 using MkFw.Server.Audit;
@@ -10,10 +11,20 @@ public sealed class AgentUpdateResultService(MkFwDbContext db, IAuditService aud
 {
     public const int MaxDetailBytes = 2048;
 
+    /// <summary>Лимит тела POST /update-result (~16 КБ).</summary>
+    public const int MaxBodyBytes = 16 * 1024;
+
     private static readonly HashSet<string> AllowedStatuses = new(StringComparer.OrdinalIgnoreCase)
     {
         "Started", "Installed", "RolledBack", "Failed",
     };
+
+    private static readonly HashSet<HostUpdateStatus> TerminalStatuses =
+    [
+        HostUpdateStatus.Installed,
+        HostUpdateStatus.RolledBack,
+        HostUpdateStatus.Failed,
+    ];
 
     public async Task AcceptAsync(Guid hostId, UpdateResultRequest request, CancellationToken ct)
     {
@@ -51,6 +62,13 @@ public sealed class AgentUpdateResultService(MkFwDbContext db, IAuditService aud
         var now = DateTimeOffset.UtcNow;
         var status = request.Status.Trim();
 
+        // конечный статус не откатывается поздним Started
+        if (string.Equals(status, "Started", StringComparison.OrdinalIgnoreCase)
+            && TerminalStatuses.Contains(host.UpdateStatus))
+        {
+            return;
+        }
+
         host.UpdateReason = reason;
         host.UpdateDetail = detail;
 
@@ -60,17 +78,32 @@ public sealed class AgentUpdateResultService(MkFwDbContext db, IAuditService aud
         }
         else if (string.Equals(status, "Installed", StringComparison.OrdinalIgnoreCase))
         {
-            host.UpdateStatus = HostUpdateStatus.Installed;
-            host.UpdateFinishedAtUtc = now;
-            if (AgentVersion.IsValid(request.ToVersion))
+            var to = AgentVersion.IsValid(request.ToVersion) ? request.ToVersion.Trim() : null;
+            if (to is null
+                || string.IsNullOrWhiteSpace(host.UpdateTargetVersion)
+                || !string.Equals(to, host.UpdateTargetVersion, StringComparison.Ordinal))
             {
-                host.AgentVersion = request.ToVersion.Trim();
+                // Installed только если ToVersion == UpdateTargetVersion
+                host.UpdateStatus = HostUpdateStatus.Failed;
+                host.UpdateReason = "VersionMismatch";
+                host.UpdateDetail = TruncateDetail(
+                    $"Installed с ToVersion={request.ToVersion}, целевая={host.UpdateTargetVersion}");
+                host.UpdateFinishedAtUtc = now;
+                host.UpdateAllowNoRollback = false;
+            }
+            else
+            {
+                host.UpdateStatus = HostUpdateStatus.Installed;
+                host.UpdateFinishedAtUtc = now;
+                host.AgentVersion = to;
+                host.UpdateAllowNoRollback = false; // разово
             }
         }
         else if (string.Equals(status, "RolledBack", StringComparison.OrdinalIgnoreCase))
         {
             host.UpdateStatus = HostUpdateStatus.RolledBack;
             host.UpdateFinishedAtUtc = now;
+            host.UpdateAllowNoRollback = false;
         }
         else
         {
@@ -99,30 +132,35 @@ public sealed class AgentUpdateResultService(MkFwDbContext db, IAuditService aud
         "NotOnline" => "Хост не на связи",
         "UnsafePath" => "Небезопасный путь данных",
         "InvalidRequest" => "Некорректный запрос обновления",
+        "Cancelled" => "Отменено",
+        "TimedOut" => "Истекло время",
+        "VersionMismatch" => "Версия не совпала с целевой",
         _ => code,
     };
 
-    private static string? TruncateDetail(string? detail)
+    /// <summary>Обрезка detail до MaxDetailBytes за один проход (UTF-8), без посимвольного цикла.</summary>
+    public static string? TruncateDetail(string? detail)
     {
         if (string.IsNullOrEmpty(detail))
         {
             return detail;
         }
 
-        var bytes = System.Text.Encoding.UTF8.GetByteCount(detail);
-        if (bytes <= MaxDetailBytes)
+        var encoding = Encoding.UTF8;
+        if (encoding.GetByteCount(detail) <= MaxDetailBytes)
         {
             return detail;
         }
 
-        // грубо обрезать по символам
-        var s = detail;
-        while (System.Text.Encoding.UTF8.GetByteCount(s) > MaxDetailBytes && s.Length > 0)
-        {
-            s = s[..^1];
-        }
-
-        return s;
+        var bytes = new byte[MaxDetailBytes];
+        encoding.GetEncoder().Convert(
+            detail.AsSpan(),
+            bytes.AsSpan(),
+            flush: true,
+            out var charsUsed,
+            out _,
+            out _);
+        return detail[..charsUsed];
     }
 
     private static string? Truncate(string? v, int max) =>

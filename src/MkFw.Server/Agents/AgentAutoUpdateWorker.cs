@@ -11,6 +11,7 @@ namespace MkFw.Server.Agents;
 /// <summary>
 /// Фоновая проверка автообновления агентов: при старте и раз в час.
 /// Создаёт выкатку AgentUpdate (CreatedBy=system), после пробных всегда ждёт «Продолжить».
+/// Не плодит выкатки на ту же TargetAgentVersion и не берёт хосты с уже проваленным обновлением до этой версии.
 /// </summary>
 public sealed class AgentAutoUpdateWorker(
     IServiceScopeFactory scopes,
@@ -73,9 +74,41 @@ public sealed class AgentAutoUpdateWorker(
             return;
         }
 
+        var serverVersion = AgentInstallScripts.ProductVersion();
+        // не создавать повторно выкатку на ту же TargetAgentVersion, если предыдущая отменена/завершена
+        var alreadyTried = await db.Rollouts.AsNoTracking()
+            .AnyAsync(
+                r => r.Kind == RolloutKind.AgentUpdate
+                     && r.TargetAgentVersion == serverVersion
+                     && !active.Contains(r.Status),
+                ct)
+            .ConfigureAwait(false);
+        if (alreadyTried)
+        {
+            logger.LogDebug(
+                "Автообновление: выкатка на {Version} уже была (завершена/отменена) — новую не создаём",
+                serverVersion);
+            return;
+        }
+
         var rollouts = scope.ServiceProvider.GetRequiredService<RolloutService>();
         var candidates = await rollouts.GetAgentUpdateCandidatesAsync(groupId: null, ct).ConfigureAwait(false);
         var eligible = candidates.Where(c => c.Eligible).ToList();
+        if (eligible.Count == 0)
+        {
+            return;
+        }
+
+        // не брать хосты с UpdateTargetVersion == версия сервера и Failed/RolledBack
+        var blocked = await db.Hosts.AsNoTracking()
+            .Where(h => h.UpdateTargetVersion == serverVersion
+                        && (h.UpdateStatus == HostUpdateStatus.Failed
+                            || h.UpdateStatus == HostUpdateStatus.RolledBack))
+            .Select(h => h.Id)
+            .ToListAsync(ct)
+            .ConfigureAwait(false);
+        var blockedSet = blocked.ToHashSet();
+        eligible = eligible.Where(c => !blockedSet.Contains(c.HostId)).ToList();
         if (eligible.Count == 0)
         {
             return;

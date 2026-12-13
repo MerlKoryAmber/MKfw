@@ -3,8 +3,8 @@ using System.Text;
 namespace MkFw.Agent.Update;
 
 /// <summary>
-/// Linux: установка (<c>rpm -U</c> / <c>dpkg -i</c>) и сторож — транзиентные юниты <c>systemd-run</c>, вне cgroup агента.
-/// Сторож — таймер <c>--on-active=Nmin</c>. Правил файрвола не трогает.
+/// Linux: установка — транзиентный <c>systemd-run</c>; сторож — постоянные unit+timer в
+/// <c>/etc/systemd/system</c> (переживают перезагрузку), снимаются после итога. Правил файрвола не трогает.
 /// </summary>
 public sealed class LinuxUpdateInstaller(CommandRunner? runner = null) : IUpdateInstaller
 {
@@ -19,22 +19,58 @@ public sealed class LinuxUpdateInstaller(CommandRunner? runner = null) : IUpdate
             return UpdateStepResult.Fail("Нет откатного пакета для сторожа.");
         }
 
+        if (!UpdateGuardScripts.IsSafeSha256(plan.RollbackSha256))
+        {
+            return UpdateStepResult.Fail("Нет SHA-256 откатного пакета для сторожа.");
+        }
+
         var scriptPath = Path.Combine(plan.UpdatesDir, UpdateGuardScripts.LinuxGuardScriptName);
         await WriteScriptAsync(scriptPath, UpdateGuardScripts.BuildLinuxGuardScript(ToContext(plan)), ct)
             .ConfigureAwait(false);
 
-        // остатки прошлой попытки: таймер с тем же именем не даст создать новый
+        // остатки прошлой попытки
         await DisarmGuardAsync(ct).ConfigureAwait(false);
 
+        try
+        {
+            await File.WriteAllTextAsync(
+                    UpdateGuardScripts.LinuxGuardUnitPath,
+                    UpdateGuardScripts.BuildLinuxGuardServiceUnit(scriptPath),
+                    new UTF8Encoding(false),
+                    ct)
+                .ConfigureAwait(false);
+            await File.WriteAllTextAsync(
+                    UpdateGuardScripts.LinuxGuardTimerPath,
+                    UpdateGuardScripts.BuildLinuxGuardTimerUnit(plan.GuardMinutes, plan.BootGraceMinutes),
+                    new UTF8Encoding(false),
+                    ct)
+                .ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return UpdateStepResult.Fail("Не удалось записать unit сторожа: " + Trunc(ex.Message, 200));
+        }
+
+        var (reloadCode, reloadOut, reloadErr) = await _run(
+                "systemctl",
+                ["daemon-reload"],
+                SystemdTimeout,
+                ct)
+            .ConfigureAwait(false);
+        if (reloadCode != 0)
+        {
+            return UpdateStepResult.Fail($"systemctl daemon-reload: код {reloadCode}. {Tail(reloadOut, reloadErr)}");
+        }
+
         var (code, stdout, stderr) = await _run(
-                "systemd-run",
-                UpdateGuardScripts.LinuxGuardRunArguments(scriptPath, plan.GuardMinutes),
+                "systemctl",
+                ["enable", "--now", UpdateGuardScripts.LinuxGuardUnit + ".timer"],
                 SystemdTimeout,
                 ct)
             .ConfigureAwait(false);
         return code == 0
             ? UpdateStepResult.Success
-            : UpdateStepResult.Fail($"systemd-run (сторож): код {code}. {Tail(stdout, stderr)}");
+            : UpdateStepResult.Fail($"systemctl enable --now timer: код {code}. {Tail(stdout, stderr)}");
     }
 
     public async Task<UpdateStepResult> StartInstallAsync(UpdateInstallPlan plan, CancellationToken ct)
@@ -56,18 +92,49 @@ public sealed class LinuxUpdateInstaller(CommandRunner? runner = null) : IUpdate
 
     public async Task<bool> DisarmGuardAsync(CancellationToken ct)
     {
-        // stop на несуществующем юните даёт код 5 — это «сторожа нет»; проверяем остаток через is-active
+        // снимаем только .timer — работающий .service (идёт откат) не останавливаем
         await _run("systemctl", ["stop", UpdateGuardScripts.LinuxGuardUnit + ".timer"], SystemdTimeout, ct)
             .ConfigureAwait(false);
+        await _run("systemctl", ["disable", UpdateGuardScripts.LinuxGuardUnit + ".timer"], SystemdTimeout, ct)
+            .ConfigureAwait(false);
+
+        var (activeCode, _, _) = await _run(
+                "systemctl",
+                ["is-active", "--quiet", UpdateGuardScripts.LinuxGuardUnit + ".service"],
+                SystemdTimeout,
+                ct)
+            .ConfigureAwait(false);
+        if (activeCode == 0)
+        {
+            // откат идёт — unit-файлы пока не трогаем; таймер уже снят
+            return true;
+        }
+
         await _run("systemctl", ["stop", UpdateGuardScripts.LinuxGuardUnit + ".service"], SystemdTimeout, ct)
             .ConfigureAwait(false);
-        var (code, _, _) = await _run(
+        TryDelete(UpdateGuardScripts.LinuxGuardTimerPath);
+        TryDelete(UpdateGuardScripts.LinuxGuardUnitPath);
+        await _run("systemctl", ["daemon-reload"], SystemdTimeout, ct).ConfigureAwait(false);
+
+        var (timerCode, _, _) = await _run(
                 "systemctl",
                 ["is-active", "--quiet", UpdateGuardScripts.LinuxGuardUnit + ".timer"],
                 SystemdTimeout,
                 ct)
             .ConfigureAwait(false);
-        return code != 0; // 0 = таймер всё ещё активен
+        return timerCode != 0;
+    }
+
+    private static void TryDelete(string path)
+    {
+        try
+        {
+            File.Delete(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // best-effort
+        }
     }
 
     private static async Task WriteScriptAsync(string path, string content, CancellationToken ct)
@@ -82,11 +149,22 @@ public sealed class LinuxUpdateInstaller(CommandRunner? runner = null) : IUpdate
     }
 
     private static UpdateScriptContext ToContext(UpdateInstallPlan plan) =>
-        new(plan.Format, plan.UpdatesDir, plan.OkMarkerPath, plan.NewPackagePath, plan.RollbackPackagePath);
+        new(
+            plan.Format,
+            plan.UpdatesDir,
+            plan.OkMarkerPath,
+            plan.NewPackagePath,
+            plan.RollbackPackagePath,
+            plan.RollbackSha256,
+            plan.BootGraceMinutes,
+            plan.TargetVersion);
 
     private static string Tail(string stdout, string stderr)
     {
         var text = (stderr + " " + stdout).Trim();
         return text.Length <= 300 ? text : text[^300..];
     }
+
+    private static string Trunc(string value, int max) =>
+        value.Length <= max ? value : value[..max];
 }

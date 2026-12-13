@@ -129,6 +129,15 @@ public sealed class RolloutProgressor(
 
         if (RolloutSentProbe.UpdateSentHosts(r, hostMap, now, timeout))
         {
+            if (r.Kind == RolloutKind.AgentUpdate)
+            {
+                var timedOut = r.Hosts
+                    .Where(h => h.Status == RolloutHostStatus.TimedOut)
+                    .Select(h => h.HostId);
+                await RolloutMutations.CloseOpenHostUpdatesAsync(db, timedOut, "Истекло время", ct)
+                    .ConfigureAwait(false);
+            }
+
             RolloutSender.Bump(r);
             await db.SaveChangesAsync(ct).ConfigureAwait(false);
         }
