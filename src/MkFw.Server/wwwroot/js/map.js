@@ -50,19 +50,49 @@ function edgeStateClass(state, closing) {
   return 'none';
 }
 
-// Подпись свёрнутой группы: «Имя · N» → строки не длиннее ~12 символов, плашка под них.
-function groupBox(label) {
-  const words = String(label || '').replace(/\s*·\s*/g, '\n').split(/\n/).flatMap((part, i) => {
+// Узлы — карточки (вариант «А», выбран владельцем 14.12.2026): значок слева, подпись внутри.
+const ICON_SVG = {
+  windows: c => `<rect x="2" y="2" width="9" height="9" fill="${c}"/><rect x="13" y="2" width="9" height="9" fill="${c}"/><rect x="2" y="13" width="9" height="9" fill="${c}"/><rect x="13" y="13" width="9" height="9" fill="${c}"/>`,
+  server: c => `<rect x="3" y="3" width="18" height="7" rx="2" fill="none" stroke="${c}" stroke-width="2"/><rect x="3" y="14" width="18" height="7" rx="2" fill="none" stroke="${c}" stroke-width="2"/><circle cx="7" cy="6.5" r="1.3" fill="${c}"/><circle cx="7" cy="17.5" r="1.3" fill="${c}"/>`,
+  stack: c => `<rect x="6" y="2" width="16" height="12" rx="2" fill="none" stroke="${c}" stroke-width="2"/><rect x="2" y="8" width="16" height="13" rx="2" fill="#2a2312" stroke="${c}" stroke-width="2"/>`,
+  network: c => `<rect x="9" y="2" width="6" height="6" rx="1" fill="none" stroke="${c}" stroke-width="2"/><rect x="2" y="16" width="6" height="6" rx="1" fill="none" stroke="${c}" stroke-width="2"/><rect x="16" y="16" width="6" height="6" rx="1" fill="none" stroke="${c}" stroke-width="2"/><path d="M12 8v4M5 16v-4h14v4" fill="none" stroke="${c}" stroke-width="2"/>`,
+  globe: c => `<circle cx="12" cy="12" r="9" fill="none" stroke="${c}" stroke-width="2"/><ellipse cx="12" cy="12" rx="4" ry="9" fill="none" stroke="${c}" stroke-width="2"/><path d="M3 12h18" stroke="${c}" stroke-width="2"/>`,
+  question: c => `<circle cx="12" cy="12" r="9" fill="none" stroke="${c}" stroke-width="2"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.3-1 .8-1 1.5V14" fill="none" stroke="${c}" stroke-width="2"/><circle cx="12" cy="17.5" r="1.2" fill="${c}"/>`
+};
+const iconCache = new Map();
+function iconUri(name, color) {
+  const key = name + color;
+  if (!iconCache.has(key)) {
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">${ICON_SVG[name](color)}</svg>`;
+    iconCache.set(key, 'data:image/svg+xml;utf8,' + encodeURIComponent(svg));
+  }
+  return iconCache.get(key);
+}
+
+function nodeIcon(n) {
+  switch (n.kind) {
+    case 'host': return n.osFamily === 'Windows' ? iconUri('windows', '#b3b9ff') : iconUri('server', '#8cc4ff');
+    case 'group': return iconUri('stack', '#f3dca8');
+    case 'internet': return iconUri('globe', '#7fe0ff');
+    case 'ambiguous': return iconUri('question', '#f3dca8');
+    case 'service': return iconUri('server', '#c9d4e0');
+    default: return iconUri('network', n.kind === 'subnet' ? '#ddc8f5' : '#c9d4e0');
+  }
+}
+
+// Подпись карточки: строки по «\n» и « · », длинные — по словам (~22 символа); размер — по строкам.
+function cardBox(label) {
+  const lines = String(label || '').replace(/\s*·\s*/g, '\n').split(/\n/).flatMap(part => {
     const out = []; let line = '';
     for (const w of part.split(/\s+/).filter(Boolean)) {
-      if (line && (line + ' ' + w).length > 12) { out.push(line); line = w; } else { line = line ? line + ' ' + w : w; }
+      if (line && (line + ' ' + w).length > 22) { out.push(line); line = w; } else { line = line ? line + ' ' + w : w; }
     }
     if (line) out.push(line);
     return out;
   });
-  const lines = words.length ? words : [''];
-  const longest = Math.max(...lines.map(l => l.length));
-  return { text: lines.join('\n'), w: Math.max(60, longest * 7 + 20), h: Math.max(40, lines.length * 15 + 16) };
+  const ls = lines.length ? lines : [''];
+  const longest = Math.max(...ls.map(l => l.length));
+  return { text: ls.join('\n'), w: Math.max(70, Math.round(longest * 7.2 + 46)), h: Math.max(32, ls.length * 15 + 16) };
 }
 
 function toElements(graph) {
@@ -84,10 +114,8 @@ function toElements(graph) {
       nowUnavailable: !!n.nowUnavailable,
       ambiguousHosts: n.ambiguousHosts || [],
       connCount: 0,
-      // свёрнутая группа: подпись в столбик внутри плашки, размер — по строкам
-      groupLabel: groupBox(n.label).text,
-      boxW: groupBox(n.label).w,
-      boxH: groupBox(n.label).h
+      ...(() => { const b = cardBox(n.label); return { cardLabel: b.text, cardW: b.w, cardH: b.h }; })(),
+      icon: nodeIcon(n)
     },
     classes: n.kind + (n.kind === 'group' && !n.parentId && (n.hostCount || 0) > 0 ? ' collapsed' : '')
   }));
@@ -243,20 +271,20 @@ function computePresetPositions(graph) {
 
   extCols.forEach((col, ci) => {
     col.forEach((nd, i) => {
-      pos.set(nd.id(), { x: -ci * 220, y: midY - (col.length - 1) * STEP_Y / 2 + i * STEP_Y });
+      pos.set(nd.id(), { x: -ci * 260, y: midY - (col.length - 1) * STEP_Y / 2 + i * STEP_Y });
     });
   });
 
-  let x = 380;
+  let x = 420;
   columns.forEach((col, ci) => {
     const zigzag = ci >= groupCols && col.length > 1;
     col.forEach((nd, i) => {
       pos.set(nd.id(), {
-        x: x + (zigzag && i % 2 === 1 ? 170 : 0),
+        x: x + (zigzag && i % 2 === 1 ? 230 : 0),
         y: midY - (col.length - 1) * STEP_Y / 2 + i * STEP_Y
       });
     });
-    x += zigzag ? 420 : 260;
+    x += zigzag ? 500 : 280;
   });
 
   return pos;
@@ -331,63 +359,44 @@ export async function init(dotNetRef, containerId) {
     maxZoom: 2.5,
     style: [
       { selector: 'node', style: {
-        'label': 'data(label)',
-        'text-wrap': 'wrap',
-        'text-max-width': 120,
-        'color': '#ffffff',
-        'text-outline-color': '#0a0f15',
-        'text-outline-width': 2,
-        'font-size': 12,
-        'font-weight': 'bold',
-        'text-valign': 'bottom',
-        'text-margin-y': 4,
-        'background-color': '#2f6fb0',
-        'border-width': 2,
-        'border-color': '#8cc4ff',
+        'label': 'data(cardLabel)',
         'shape': 'round-rectangle',
-        'width': 36, 'height': 36
+        'width': 'data(cardW)', 'height': 'data(cardH)',
+        'background-color': '#1c2a3a',
+        'border-width': 1.5, 'border-color': '#2f8fd0',
+        'background-image': 'data(icon)',
+        'background-width': 16, 'background-height': 16,
+        'background-position-x': 10, 'background-position-y': '50%',
+        'background-clip': 'none', 'background-image-containment': 'over',
+        'color': '#e8eef5', 'font-size': 12, 'font-weight': 'normal',
+        'text-valign': 'center', 'text-halign': 'center',
+        'text-margin-x': 12, 'text-justification': 'left',
+        'text-wrap': 'wrap', 'text-max-width': 1000,
+        'text-outline-width': 0
       }},
-      { selector: 'node.host', style: {
-        'background-color': '#2f6fb0',
-        'border-color': '#8cc4ff',
-        'shape': 'round-rectangle',
-        'width': 36, 'height': 36,
-        'font-size': 12, 'font-weight': 'bold', 'color': '#ffffff'
-      }},
-      { selector: 'node.host[os = "Windows"]', style: {
-        'background-color': '#5560c8', 'border-color': '#b3b9ff'
-      }},
-      { selector: 'node.service', style: {
-        'background-color': '#4b5563', 'border-color': '#9ca3af',
-        'shape': 'hexagon', 'width': 32, 'height': 28, 'font-size': 10, 'color': '#c9d4e0'
-      }},
-      { selector: 'node.linklocal', style: {
-        'background-color': '#4b5563', 'border-color': '#9ca3af',
-        'shape': 'hexagon', 'width': 32, 'height': 28, 'font-size': 10, 'color': '#c9d4e0'
-      }},
-      { selector: 'node.ambiguous', style: {
-        'background-color': '#8a5a2b', 'shape': 'octagon', 'border-width': 2, 'border-style': 'dashed',
-        'border-color': '#e0a030', 'width': 36, 'height': 36, 'font-size': 11
-      }},
+      { selector: 'node.host[os = "Windows"]', style: { 'border-color': '#5560c8' }},
       { selector: 'node.group', style: {
-        'background-color': '#d4a24a', 'shape': 'round-rectangle',
-        'color': '#111', 'text-outline-width': 0, 'font-weight': 'bold', 'text-valign': 'center',
-        'width': 'data(boxW)', 'height': 'data(boxH)', 'border-width': 0,
-        'label': 'data(groupLabel)', 'text-wrap': 'wrap', 'text-max-width': 1000, 'text-halign': 'center'
-      }},
-      { selector: 'node:parent', style: {
-        'background-color': '#16212d', 'background-opacity': 0.6,
-        'border-width': 1, 'border-color': '#3a4d63', 'border-style': 'dashed',
-        'label': 'data(label)', 'text-valign': 'top', 'color': '#d4a24a',
-        'text-outline-width': 0, 'padding': 16, 'shape': 'round-rectangle'
+        'background-color': '#2a2312', 'border-color': '#d4a24a', 'border-style': 'dashed',
+        'color': '#f3dca8'
       }},
       { selector: 'node.subnet', style: {
-        'background-color': '#7a5a9e', 'border-color': '#c9a8f0', 'border-width': 2,
-        'shape': 'hexagon', 'width': 38, 'height': 34, 'font-size': 10, 'color': '#c9d4e0'
+        'background-color': '#221a2e', 'border-color': '#7a5a9e', 'color': '#ddc8f5', 'font-size': 11
       }},
       { selector: 'node.internet', style: {
-        'background-color': '#1d7f99', 'border-color': '#7fe0ff', 'border-width': 2,
-        'shape': 'ellipse', 'width': 46, 'height': 46, 'font-size': 11, 'color': '#c9d4e0'
+        'background-color': '#12303a', 'border-color': '#1d9fbf', 'color': '#bfefff', 'font-size': 11
+      }},
+      { selector: 'node.service, node.linklocal', style: {
+        'background-color': '#1f242b', 'border-color': '#6b7280', 'color': '#c9d4e0', 'font-size': 11
+      }},
+      { selector: 'node.ambiguous', style: {
+        'background-color': '#2e2012', 'border-color': '#e0a030', 'border-style': 'dashed',
+        'color': '#f3dca8', 'font-size': 11
+      }},
+      { selector: 'node:parent', style: {
+        'background-color': '#16212d', 'background-opacity': 0.6, 'background-image': 'none',
+        'border-width': 1, 'border-color': '#3a4d63', 'border-style': 'dashed',
+        'label': 'data(label)', 'text-valign': 'top', 'text-margin-x': 0, 'color': '#d4a24a',
+        'font-weight': 'bold', 'padding': 16, 'shape': 'round-rectangle'
       }},
       { selector: 'edge', style: {
         'curve-style': 'bezier',
