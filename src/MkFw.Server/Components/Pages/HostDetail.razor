@@ -5,6 +5,7 @@
 @using MkFw.Server.Agents.Apply
 @using MkFw.Server.Agents.Monitoring
 @using MkFw.Server.Audit
+@using MkFw.Server.Auth
 @using MkFw.Server.Data.Entities
 @using MkFw.Server.Users
 @inject HostStateService HostStates
@@ -12,6 +13,7 @@
 @inject IAuditService Audit
 @inject HostTagService HostTags
 @inject RolloutService RolloutSvc
+@inject HostAdminService HostAdmin
 @inject IJSRuntime Js
 
 @if (Host is null)
@@ -73,8 +75,50 @@
             <div class="stat-item"><span class="label">Режим</span><span class="value">@ModeLabel(Host.Mode) <span class="muted">(@(Host.ModeSourceRu ?? "—"))</span></span></div>
             <div class="stat-item"><span class="label">Состояние</span><span class="value">@StatusLabel(Host)</span></div>
             <div class="stat-item"><span class="label">Зарегистрирован</span><span class="value">@FormatMsk(Host.EnrolledAtUtc)</span></div>
+            <div class="stat-item"><span class="label">Версия агента</span><span class="value">@(string.IsNullOrEmpty(Host.AgentVersion) ? "—" : Host.AgentVersion)@if (!string.IsNullOrEmpty(Host.AgentVersionNoteRu)) { <span class="muted"> (@Host.AgentVersionNoteRu)</span> }</span></div>
         </div>
-        <details style="margin-top:12px;">
+        @if (Host.UpdateStatus != HostUpdateStatus.None || Host.HasOpenUpdateRequest)
+        {
+            <div class="field" style="margin-top:16px;">
+                <span class="label">Обновление агента</span>
+                <div class="stat-grid" style="margin-top:8px;">
+                    <div class="stat-item"><span class="label">Состояние</span><span class="value">@UpdateStatusRu(Host.UpdateStatus)</span></div>
+                    <div class="stat-item"><span class="label">Целевая версия</span><span class="value">@(Host.UpdateTargetVersion ?? "—")</span></div>
+                    <div class="stat-item"><span class="label">Запрошено</span><span class="value">@FormatMsk(Host.UpdateRequestedAtUtc)</span></div>
+                    <div class="stat-item"><span class="label">Завершено</span><span class="value">@FormatMsk(Host.UpdateFinishedAtUtc)</span></div>
+                </div>
+                @if (!string.IsNullOrEmpty(Host.UpdateReason))
+                {
+                    <p style="margin-top:8px;"><strong>Причина:</strong> @AgentUpdateResultService.ReasonRu(Host.UpdateReason)</p>
+                }
+                @if (!string.IsNullOrEmpty(Host.UpdateDetail))
+                {
+                    <details style="margin-top:6px;">
+                        <summary class="muted" style="cursor:pointer;">Подробности от агента</summary>
+                        <pre style="white-space:pre-wrap;">@Host.UpdateDetail</pre>
+                    </details>
+                }
+                @if (Host.UpdateAllowNoRollback)
+                {
+                    <p class="field-hint">Обновление без пакета отката разрешено администратором.</p>
+                }
+                @if (CanAllowNoRollback)
+                {
+                    <div class="form-actions" style="margin-top:8px;">
+                        <button type="button" class="btn btn-danger btn-sm" @onclick="AskAllowNoRollbackAsync" disabled="@_updateBusy">Обновить без отката</button>
+                    </div>
+                    <p class="field-hint">Агент отказался обновляться: нет пакета предыдущей версии для отката. После разрешения нажмите «Повторить на сбойных» в карточке выкатки.</p>
+                }
+                @if (!string.IsNullOrEmpty(_updateError))
+                {
+                    <p class="form-error">@_updateError</p>
+                }
+                @if (!string.IsNullOrEmpty(_updateOk))
+                {
+                    <p class="form-ok">@_updateOk</p>
+                }
+            </div>
+        }        <details style="margin-top:12px;">
             <summary class="muted" style="cursor:pointer;">Технические сведения</summary>
             <div class="stat-grid" style="margin-top:8px;">
                 <div class="stat-item">
@@ -322,6 +366,8 @@
     }
 </div>
 
+<ConfirmDialog @ref="_confirm" Completed="() => { }" />
+
 @code {
     [Parameter] public HostListItem? Host { get; set; }
     [Parameter] public bool IsAdmin { get; set; }
@@ -333,6 +379,7 @@
     [Parameter] public EventCallback<string> OnApproveThumb { get; set; }
     [Parameter] public EventCallback OnReject { get; set; }
     [Parameter] public bool ShowMachineId { get; set; }
+    [Parameter] public UserRole ActorRole { get; set; } = UserRole.ReadOnly;
 
     private static readonly (string Key, string Label)[] Tabs =
     [
@@ -365,6 +412,60 @@
     private List<string> _tagSuggest = [];
     private string? _copyHint;
     private HostActiveRolloutRef? _activeRollout;
+
+    private ConfirmDialog? _confirm;
+    private bool _updateBusy;
+    private string? _updateError;
+    private string? _updateOk;
+
+    private bool CanAllowNoRollback =>
+        Host is { HasOpenUpdateRequest: true, UpdateAllowNoRollback: false }
+        && string.Equals(Host.UpdateReason, "NoRollbackPackage", StringComparison.Ordinal)
+        && PanelPermissions.Has(ActorRole, PanelPermissions.AgentUpdateNoRollback);
+
+    private static string UpdateStatusRu(HostUpdateStatus s) => s switch
+    {
+        HostUpdateStatus.None => "—",
+        HostUpdateStatus.Pending => "Ожидает агента",
+        HostUpdateStatus.Started => "Идёт установка",
+        HostUpdateStatus.Installed => "Обновлён",
+        HostUpdateStatus.RolledBack => "Откат на прежнюю версию",
+        HostUpdateStatus.Failed => "Сбой",
+        _ => "Неизвестное состояние",
+    };
+
+    private Task AskAllowNoRollbackAsync()
+    {
+        if (Host is null || _confirm is null) return Task.CompletedTask;
+        var id = Host.Id;
+        var name = Host.Hostname;
+        return _confirm.ShowAsync(
+            $"Обновить агент на «{name}» без пакета отката? Если новая версия не запустится, "
+            + "автоматического возврата на прежнюю не будет, и хост может остаться без связи с сервером. "
+            + "Продолжайте, только если есть другой способ доступа к хосту.",
+            async () =>
+            {
+                _updateBusy = true;
+                _updateError = null;
+                _updateOk = null;
+                try
+                {
+                    await HostAdmin.AllowUpdateNoRollbackAsync(id, Actor, ActorRole);
+                    _updateOk = "Разрешено. Повторите обновление на сбойных в карточке выкатки.";
+                    await OnChanged.InvokeAsync();
+                }
+                catch (Exception ex)
+                {
+                    _updateError = ex.Message;
+                }
+                finally
+                {
+                    _updateBusy = false;
+                }
+            },
+            title: "Обновление без отката",
+            confirmText: "Разрешить");
+    }
 
     private async Task CopyTextAsync(string? text)
     {

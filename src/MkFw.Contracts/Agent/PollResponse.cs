@@ -33,5 +33,8 @@ public sealed class PollResponse
 
     /// <summary>Интервал записи в журнал ожидания подтверждения (мин). 0 — не задано.</summary>
     public int ApprovalLogIntervalMinutes { get; init; }
+
+    /// <summary>Поручение обновиться; null — обновлять нечего. Старые агенты поле игнорируют.</summary>
+    public AgentUpdateDto? AgentUpdate { get; init; }
 }
 

@@ -1,3 +1,4 @@
+using MkFw.Contracts.Agent;
 using MkFw.Server.Data.Entities;
 using HostEntity = MkFw.Server.Data.Entities.Host;
 
@@ -12,6 +13,11 @@ internal static class RolloutSentProbe
         DateTimeOffset now,
         int timeoutSeconds)
     {
+        if (r.Kind == RolloutKind.AgentUpdate)
+        {
+            return UpdateSentHostsAgentUpdate(r, hostMap, now, timeoutSeconds);
+        }
+
         var changed = false;
         foreach (var rh in r.Hosts.Where(h => h.Status == RolloutHostStatus.Sent).ToList())
         {
@@ -86,6 +92,62 @@ internal static class RolloutSentProbe
                 rh.Status = RolloutHostStatus.Failed;
                 rh.FinishedAtUtc = now;
                 rh.Error = Truncate(host.ApplyError ?? RolloutDisplay.ApplyStatusRu(host.ApplyStatus), 1024);
+                changed = true;
+                continue;
+            }
+
+            if (rh.SentAtUtc is { } sent && (now - sent).TotalSeconds >= timeoutSeconds)
+            {
+                rh.Status = RolloutHostStatus.TimedOut;
+                rh.FinishedAtUtc = now;
+                rh.Error = $"Нет ответа за {timeoutSeconds} с";
+                changed = true;
+            }
+        }
+
+        return changed;
+    }
+
+    private static bool UpdateSentHostsAgentUpdate(
+        Rollout r,
+        Dictionary<Guid, HostEntity> hostMap,
+        DateTimeOffset now,
+        int timeoutSeconds)
+    {
+        var changed = false;
+        var target = r.TargetAgentVersion ?? "";
+        foreach (var rh in r.Hosts.Where(h => h.Status == RolloutHostStatus.Sent).ToList())
+        {
+            if (rh.HostId is null || !hostMap.TryGetValue(rh.HostId.Value, out var host))
+            {
+                rh.Status = RolloutHostStatus.Failed;
+                rh.FinishedAtUtc = now;
+                rh.Error = "Хост удалён";
+                changed = true;
+                continue;
+            }
+
+            if (host.UpdateStatus == HostUpdateStatus.Installed
+                || (!string.IsNullOrEmpty(target)
+                    && string.Equals(host.AgentVersion, target, StringComparison.Ordinal)
+                    && host.UpdateRequestId is not null))
+            {
+                rh.Status = RolloutHostStatus.Applied;
+                rh.FinishedAtUtc = now;
+                rh.Error = null;
+                changed = true;
+                continue;
+            }
+
+            if (host.UpdateStatus is HostUpdateStatus.RolledBack or HostUpdateStatus.Failed
+                && host.UpdateRequestId is not null)
+            {
+                rh.Status = RolloutHostStatus.Failed;
+                rh.FinishedAtUtc = now;
+                rh.Error = Truncate(
+                    AgentUpdateResultService.ReasonRu(host.UpdateReason)
+                    + (string.IsNullOrEmpty(host.UpdateDetail) ? "" : ": " + host.UpdateDetail),
+                    1024);
                 changed = true;
                 continue;
             }

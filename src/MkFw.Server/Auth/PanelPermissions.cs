@@ -15,6 +15,8 @@ public static class PanelPermissions
     public const string UsersManage = "Users.Manage";
     public const string SettingsEdit = "Settings.Edit";
     public const string AuditRead = "Audit.Read";
+    /// <summary>Разрешить обновление агента без пакета отката (риск потери связи без возврата).</summary>
+    public const string AgentUpdateNoRollback = "Agents.UpdateNoRollback";
 
     public static readonly IReadOnlyList<string> All =
     [
@@ -28,6 +30,7 @@ public static class PanelPermissions
         UsersManage,
         SettingsEdit,
         AuditRead,
+        AgentUpdateNoRollback,
     ];
 
     private static readonly IReadOnlyDictionary<UserRole, HashSet<string>> ByRole =
@@ -63,7 +66,7 @@ public static class PanelPermissions
 
     public static string HintForMissing(string permission) => permission switch
     {
-        UsersManage or SettingsEdit => "Нужна роль Администратор",
+        UsersManage or SettingsEdit or AgentUpdateNoRollback => "Нужна роль Администратор",
         AuditRead => "Нужна роль с доступом к журналу",
         _ => "Нужна роль Оператор",
     };

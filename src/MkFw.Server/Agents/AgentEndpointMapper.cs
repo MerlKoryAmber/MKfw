@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
 using MkFw.Contracts.Agent;
 using MkFw.Contracts.Apply;
 using MkFw.Server.Agents.Apply;
@@ -293,6 +294,76 @@ public static class AgentEndpointMapper
             {
                 return AgentError(ex);
             }
+        });
+
+        group.MapPost("/update-result", async (
+            HttpContext http,
+            AgentUpdateResultService updates,
+            CancellationToken ct) =>
+        {
+            if (!TryGetMtls(http, out var hostId, out _))
+            {
+                return Results.Unauthorized();
+            }
+
+            UpdateResultRequest? body;
+            try
+            {
+                body = await JsonSerializer.DeserializeAsync<UpdateResultRequest>(http.Request.Body, JsonOptions, ct)
+                    .ConfigureAwait(false);
+            }
+            catch (JsonException)
+            {
+                return Results.BadRequest(new { error = "Некорректный JSON." });
+            }
+
+            if (body is null)
+            {
+                return Results.BadRequest(new { error = "Пустое тело." });
+            }
+
+            try
+            {
+                await updates.AcceptAsync(hostId, body, ct).ConfigureAwait(false);
+                return Results.Ok();
+            }
+            catch (AgentProtocolException ex)
+            {
+                return AgentError(ex);
+            }
+        });
+
+        group.MapGet("/update/{version}/{format}", async (
+            HttpContext http,
+            string version,
+            string format,
+            AgentUpdatePackageService packages,
+            MkFw.Server.Data.MkFwDbContext db,
+            CancellationToken ct) =>
+        {
+            if (!TryGetMtls(http, out var hostId, out _))
+            {
+                return Results.Unauthorized();
+            }
+
+            var host = await db.Hosts.AsNoTracking()
+                .FirstOrDefaultAsync(h => h.Id == hostId, ct)
+                .ConfigureAwait(false);
+            if (host is null || host.IsRevoked || host.ApprovalState != ApprovalState.Approved)
+            {
+                return Results.Json(
+                    new { error = "Хост не подтверждён или отозван.", code = "forbidden" },
+                    JsonOptions,
+                    statusCode: StatusCodes.Status403Forbidden);
+            }
+
+            if (!packages.TryResolve(version, format, out var path, out _, out _))
+            {
+                return Results.NotFound();
+            }
+
+            // Results.File выставляет Content-Length и отдаёт поток.
+            return Results.File(path, "application/octet-stream", fileDownloadName: Path.GetFileName(path));
         });
 
         group.MapPost("/confirm", async (

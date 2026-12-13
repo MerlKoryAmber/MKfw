@@ -80,6 +80,103 @@ public sealed class RolloutService(IServiceScopeFactory scopes, RolloutGate gate
         return id;
     }
 
+    public async Task<IReadOnlyList<AgentUpdateHostCandidate>> GetAgentUpdateCandidatesAsync(
+        Guid? groupId,
+        CancellationToken ct = default)
+    {
+        await using var scope = scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<MkFwDbContext>();
+        var packages = scope.ServiceProvider.GetRequiredService<AgentUpdatePackageService>();
+        var hostsSvc = scope.ServiceProvider.GetRequiredService<HostAdminService>();
+        var serverVersion = AgentInstallScripts.ProductVersion();
+        var minAgent = new Version(0, 13, 0);
+
+        var q = db.Hosts.AsNoTracking()
+            .Where(h => !h.IsRevoked && h.ApprovalState == ApprovalState.Approved);
+        if (groupId is Guid gid)
+        {
+            q = q.Where(h => h.GroupMemberships.Any(m => m.HostGroupId == gid));
+        }
+
+        var hosts = await q.OrderBy(h => h.Hostname).ToListAsync(ct).ConfigureAwait(false);
+        var list = await hostsSvc.ListAsync(ct).ConfigureAwait(false);
+        var byId = list.ToDictionary(h => h.Id);
+        var eligibleOnline = new List<(Guid HostId, string Hostname, bool Online)>();
+        var result = new List<AgentUpdateHostCandidate>();
+
+        foreach (var h in hosts)
+        {
+            byId.TryGetValue(h.Id, out var item);
+            var online = item?.Status == HostConnectionStatus.Online;
+            string note;
+            var eligible = false;
+            if (!Contracts.Agent.AgentVersion.TryParse(h.AgentVersion, out var ver) || ver < minAgent)
+            {
+                note = "обновить вручную (агент ниже 0.13.0 не умеет самообновление)";
+            }
+            else if (!Contracts.Agent.AgentVersion.IsPackageFormat(h.PackageFormat))
+            {
+                note = "обновить вручную (нет формата пакета)";
+            }
+            else if (!Contracts.Agent.AgentVersion.IsLessThan(h.AgentVersion, serverVersion))
+            {
+                note = "актуален";
+            }
+            else if (!packages.HasPackage(serverVersion, h.PackageFormat!))
+            {
+                note = "нет пакета целевой версии на сервере";
+            }
+            else
+            {
+                eligible = true;
+                note = $"устарел → {serverVersion}";
+                eligibleOnline.Add((h.Id, h.Hostname, online));
+            }
+
+            result.Add(new AgentUpdateHostCandidate(
+                h.Id, h.Hostname, h.OsFamily, h.AgentVersion, h.PackageFormat,
+                online, eligible, note, DefaultPilot: false));
+        }
+
+        var defaults = RolloutPlanner.SelectDefaultPilots(eligibleOnline).ToHashSet();
+        return result
+            .Select(c => c with { DefaultPilot = defaults.Contains(c.HostId) })
+            .ToList();
+    }
+
+    public async Task<Guid> StartAgentUpdateAsync(
+        IReadOnlyList<Guid> pilotHostIds,
+        int batchSize,
+        string actorLogin,
+        UserRole actorRole,
+        Guid? groupId = null,
+        IReadOnlySet<Guid>? allowNoRollbackHosts = null,
+        bool skipPermissionCheck = false,
+        CancellationToken ct = default)
+    {
+        var id = await gate.RunAsync(
+                async c =>
+                {
+                    await using var scope = scopes.CreateAsyncScope();
+                    return await RolloutMutations.StartAgentUpdateAsync(
+                            scope.ServiceProvider,
+                            pilotHostIds,
+                            batchSize,
+                            actorLogin,
+                            actorRole,
+                            groupId,
+                            allowNoRollbackHosts,
+                            skipPermissionCheck,
+                            c)
+                        .ConfigureAwait(false);
+                },
+                RolloutGate.UiWaitTimeout,
+                ct)
+            .ConfigureAwait(false);
+        wake.Pulse();
+        return id;
+    }
+
     public async Task ContinueAsync(
         Guid rolloutId, string actorLogin, UserRole actorRole, CancellationToken ct = default)
     {
@@ -165,7 +262,7 @@ public sealed class RolloutService(IServiceScopeFactory scopes, RolloutGate gate
         var db = scope.ServiceProvider.GetRequiredService<MkFwDbContext>();
         var active = RolloutDisplay.ActiveStatuses;
         return await db.Rollouts.AsNoTracking()
-            .Where(r => r.PolicyId == policyId && active.Contains(r.Status))
+            .Where(r => r.Kind == RolloutKind.Policy && r.PolicyId == policyId && active.Contains(r.Status))
             .OrderByDescending(r => r.CreatedAtUtc)
             .Select(r => (Guid?)r.Id)
             .FirstOrDefaultAsync(ct)

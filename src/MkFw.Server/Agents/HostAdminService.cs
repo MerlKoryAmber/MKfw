@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using MkFw.Contracts.Agent;
 using MkFw.Server.Audit;
 using MkFw.Server.Auth;
 using MkFw.Server.Data;
@@ -175,6 +176,64 @@ public sealed class HostAdminService(
             "Задайте адрес сервера для агентов в «Настройки → Агенты». Из заголовка браузера адрес не берётся.");
     }
 
+    /// <summary>Примечание у версии агента: «устарел» / «обновить вручную» / null.</summary>
+    public static string? AgentVersionNote(string? agentVersion, string? packageFormat)
+    {
+        var serverVersion = AgentInstallScripts.ProductVersion();
+        if (!AgentVersion.IsValid(serverVersion) || !AgentVersion.IsLessThan(agentVersion, serverVersion))
+        {
+            return null;
+        }
+
+        var tooOld = !AgentVersion.TryParse(agentVersion, out var ver) || ver < MinSelfUpdateVersion;
+        return tooOld || !AgentVersion.IsPackageFormat(packageFormat) ? "обновить вручную" : "устарел";
+    }
+
+    private static readonly Version MinSelfUpdateVersion = new(0, 13, 0);
+
+    public async Task AllowUpdateNoRollbackAsync(
+        Guid hostId,
+        string actorLogin,
+        UserRole actorRole,
+        CancellationToken cancellationToken = default)
+    {
+        await ActorGuard.RequirePermissionAsync(
+                db, actorLogin, actorRole, PanelPermissions.AgentUpdateNoRollback, cancellationToken)
+            .ConfigureAwait(false);
+
+        var host = await db.Hosts.FirstOrDefaultAsync(h => h.Id == hostId, cancellationToken)
+            .ConfigureAwait(false);
+        if (host is null)
+        {
+            throw new InvalidOperationException("Хост не найден.");
+        }
+
+        if (host.UpdateRequestId is null
+            || !string.Equals(host.UpdateReason, NoRollbackPackageReason, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException(
+                "Нет открытого запроса обновления, остановленного из-за отсутствия пакета отката.");
+        }
+
+        if (host.UpdateAllowNoRollback)
+        {
+            return;
+        }
+
+        host.UpdateAllowNoRollback = true;
+        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        await audit.WriteAsync(
+                actorLogin,
+                AuditActions.HostUpdateAllowNoRollback,
+                host.Id.ToString("D"),
+                before: "false",
+                after: $"true ({host.Hostname} → {host.UpdateTargetVersion})",
+                cancellationToken: cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    private const string NoRollbackPackageReason = "NoRollbackPackage";
+
     private async Task<HostListItem> ToListItemAsync(
         Data.Entities.Host host,
         DateTimeOffset now,
@@ -297,7 +356,17 @@ public sealed class HostAdminService(
             HostRulesEnabledSourceRu: null,
             GroupDetails: [],
             HasPendingReenroll: hasPendingReenroll,
-            PendingApplications: pendingApps);
+            PendingApplications: pendingApps,
+            PackageFormat: host.PackageFormat,
+            UpdateStatus: host.UpdateStatus,
+            UpdateReason: host.UpdateReason,
+            UpdateDetail: host.UpdateDetail,
+            UpdateTargetVersion: host.UpdateTargetVersion,
+            UpdateRequestedAtUtc: host.UpdateRequestedAtUtc,
+            UpdateFinishedAtUtc: host.UpdateFinishedAtUtc,
+            UpdateAllowNoRollback: host.UpdateAllowNoRollback,
+            HasOpenUpdateRequest: host.UpdateRequestId is not null,
+            AgentVersionNoteRu: AgentVersionNote(host.AgentVersion, host.PackageFormat));
     }
 }
 
@@ -347,7 +416,17 @@ public sealed record HostListItem(
     string? HostRulesEnabledSourceRu = null,
     IReadOnlyList<Apply.HostGroupMembershipInfo>? GroupDetails = null,
     bool HasPendingReenroll = false,
-    IReadOnlyList<HostPendingApplication>? PendingApplications = null);
+    IReadOnlyList<HostPendingApplication>? PendingApplications = null,
+    string? PackageFormat = null,
+    HostUpdateStatus UpdateStatus = HostUpdateStatus.None,
+    string? UpdateReason = null,
+    string? UpdateDetail = null,
+    string? UpdateTargetVersion = null,
+    DateTimeOffset? UpdateRequestedAtUtc = null,
+    DateTimeOffset? UpdateFinishedAtUtc = null,
+    bool UpdateAllowNoRollback = false,
+    bool HasOpenUpdateRequest = false,
+    string? AgentVersionNoteRu = null);
 
 public sealed record HostPendingApplication(
     string Thumbprint,

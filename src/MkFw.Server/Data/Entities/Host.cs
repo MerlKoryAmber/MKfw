@@ -72,6 +72,25 @@ public sealed class Host
 
     public string? NetStatsStatusReason { get; set; }
 
+    /// <summary>msi | rpm | deb — последний известный формат пакета с опроса.</summary>
+    public string? PackageFormat { get; set; }
+
+    public Guid? UpdateRequestId { get; set; }
+
+    public string? UpdateTargetVersion { get; set; }
+
+    public bool UpdateAllowNoRollback { get; set; }
+
+    public HostUpdateStatus UpdateStatus { get; set; } = HostUpdateStatus.None;
+
+    public string? UpdateReason { get; set; }
+
+    public string? UpdateDetail { get; set; }
+
+    public DateTimeOffset? UpdateRequestedAtUtc { get; set; }
+
+    public DateTimeOffset? UpdateFinishedAtUtc { get; set; }
+
     public List<AgentCertificate> Certificates { get; set; } = [];
 
     public HostState? State { get; set; }

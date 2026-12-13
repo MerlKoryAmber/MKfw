@@ -309,11 +309,44 @@ namespace MkFw.Server.Data.Migrations
                         .HasMaxLength(128)
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("PackageFormat")
+                        .HasMaxLength(8)
+                        .HasColumnType("TEXT");
+
                     b.Property<long?>("RevokedAtUtc")
                         .HasColumnType("INTEGER");
 
                     b.Property<string>("RevokedBy")
                         .HasMaxLength(128)
+                        .HasColumnType("TEXT");
+
+                    b.Property<bool>("UpdateAllowNoRollback")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("UpdateDetail")
+                        .HasMaxLength(2048)
+                        .HasColumnType("TEXT");
+
+                    b.Property<long?>("UpdateFinishedAtUtc")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("UpdateReason")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid?>("UpdateRequestId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<long?>("UpdateRequestedAtUtc")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("UpdateStatus")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("UpdateTargetVersion")
+                        .HasMaxLength(64)
                         .HasColumnType("TEXT");
 
                     b.HasKey("Id");
@@ -844,6 +877,11 @@ namespace MkFw.Server.Data.Migrations
                     b.Property<long?>("FinishedAtUtc")
                         .HasColumnType("INTEGER");
 
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("LastActor")
                         .HasMaxLength(128)
                         .HasColumnType("TEXT");
@@ -857,7 +895,7 @@ namespace MkFw.Server.Data.Migrations
                         .HasMaxLength(128)
                         .HasColumnType("TEXT");
 
-                    b.Property<Guid>("PolicyId")
+                    b.Property<Guid?>("PolicyId")
                         .HasColumnType("TEXT");
 
                     b.Property<string>("PolicyName")
@@ -874,9 +912,15 @@ namespace MkFw.Server.Data.Migrations
                         .HasMaxLength(32)
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("TargetAgentVersion")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
                     b.HasKey("Id");
 
                     b.HasIndex("CreatedAtUtc");
+
+                    b.HasIndex("Kind");
 
                     b.HasIndex("PolicyId");
 

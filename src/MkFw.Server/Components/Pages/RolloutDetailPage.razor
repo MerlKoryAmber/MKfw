@@ -31,18 +31,30 @@ else
     <div class="panel-card">
         <div class="form-actions" style="justify-content:space-between;flex-wrap:wrap;gap:8px;">
             <div>
-                <h2 style="margin:0;">Выкатка «@_d.PolicyName»</h2>
+                <h2 style="margin:0;">@(_isUpdate ? "Обновление агента" : $"Выкатка «{_d.PolicyName}»")</h2>
                 <p class="muted" style="margin:4px 0 0;">
                     @_d.CreatedBy · @FormatMsk(_d.CreatedAtUtc) ·
-                    <a href="@($"/policies")">к политикам</a>
+                    @if (_isUpdate)
+                    {
+                        <a href="/hosts">к хостам</a>
+                    }
+                    else
+                    {
+                        <a href="/policies">к политикам</a>
+                    }
                 </p>
             </div>
             <a class="btn btn-secondary btn-sm" href="/rollouts">Все выкатки</a>
         </div>
 
         <div class="stat-grid" style="margin-top:12px;">
+            <div class="stat-item"><span class="label">Вид</span><span class="value">@_d.KindRu</span></div>
+            @if (_isUpdate)
+            {
+                <div class="stat-item"><span class="label">Целевая версия агента</span><span class="value">@(_d.TargetAgentVersion ?? "—")</span></div>
+            }
             <div class="stat-item"><span class="label">Статус</span><span class="value">@_d.StatusRu</span></div>
-            <div class="stat-item"><span class="label">Прогресс</span><span class="value">Применено @_d.HostApplied из @_d.HostTotal@(FailLabel())</span></div>
+            <div class="stat-item"><span class="label">Прогресс</span><span class="value">@(_isUpdate ? "Обновлено" : "Применено") @_d.HostApplied из @_d.HostTotal@(FailLabel())</span></div>
             <div class="stat-item"><span class="label">Порция</span><span class="value">@_d.BatchSize</span></div>
         </div>
         @if (!string.IsNullOrEmpty(_d.PauseReason))
@@ -80,7 +92,7 @@ else
                         <tr>
                             <th>Хост</th>
                             <th>Статус</th>
-                            <th>Версия</th>
+                            <th>@(_isUpdate ? "Целевая версия" : "Версия")</th>
                             <th>Отправлено</th>
                             <th>Итог</th>
                             <th>Ошибка</th>
@@ -101,7 +113,7 @@ else
                                 }
                             </td>
                             <td>@h.StatusRu</td>
-                            <td>@(h.RequestedVersion > 0 ? h.RequestedVersion.ToString() : "—")</td>
+                            <td>@(_isUpdate ? (_d.TargetAgentVersion ?? "—") : (h.RequestedVersion > 0 ? h.RequestedVersion.ToString() : "—"))</td>
                             <td>@FormatMsk(h.SentAtUtc)</td>
                             <td>@FormatMsk(h.FinishedAtUtc)</td>
                             <td>@(h.Error ?? "—")</td>
@@ -125,6 +137,7 @@ else
 
     private readonly RolloutDetailPollModel _poll = new();
     private RolloutDetail? _d;
+    private bool _isUpdate => _d?.Kind == RolloutKind.AgentUpdate;
     private bool _canApply;
     private string _actor = "";
     private UserRole _actorRole = UserRole.ReadOnly;
@@ -291,7 +304,9 @@ else
     {
         if (_confirm is null) return;
         await _confirm.ShowAsync(
-            "Отменить выкатку? Уже применившие хосты не откатываются; остальные будут пропущены.",
+            (_isUpdate
+                ? "Отменить обновление агентов? Уже обновлённые хосты остаются на новой версии; остальные будут пропущены."
+                : "Отменить выкатку? Уже применившие хосты не откатываются; остальные будут пропущены."),
             async () =>
             {
                 _busy = true;
@@ -310,7 +325,7 @@ else
                     _busy = false;
                 }
             },
-            title: "Отмена выкатки",
+            title: _isUpdate ? "Отмена обновления агентов" : "Отмена выкатки",
             confirmText: "Отменить");
     }
 

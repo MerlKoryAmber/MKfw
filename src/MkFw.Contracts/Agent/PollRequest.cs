@@ -18,5 +18,8 @@ public sealed class PollRequest
 
     /// <summary>SHA-256 hex последнего отправленного снимка портов.</summary>
     public string? PortsHash { get; init; }
+
+    /// <summary>Формат установленного пакета: msi | rpm | deb. Старые агенты не шлют.</summary>
+    public string? PackageFormat { get; init; }
 }
 

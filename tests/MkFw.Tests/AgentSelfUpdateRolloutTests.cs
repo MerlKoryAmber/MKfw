@@ -1,0 +1,562 @@
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using MkFw.Server.Agents;
+using MkFw.Server.Agents.Apply;
+using MkFw.Server.Audit;
+using MkFw.Server.Data;
+using MkFw.Server.Data.Entities;
+using MkFw.Server.Settings;
+using MkFw.Server.Users;
+
+namespace MkFw.Tests;
+
+/// <summary>Выкатка «Обновление агента» (Kind=AgentUpdate): цели, успех, сбой, таймаут, пауза, «Продолжить», автообновление.</summary>
+[Collection("Stage5c")] // общие RolloutTestHooks с Stage5c: не параллелить
+public sealed class AgentSelfUpdateRolloutTests : IClassFixture<MkFwWebApplicationFactory>, IDisposable
+{
+    private const string ServerVersion = "98.1.0";
+    private const string OldAgent = "0.13.0";
+
+    private readonly MkFwWebApplicationFactory _factory;
+    private readonly string _packagePath;
+    private readonly IDisposable _versionScope;
+
+    public AgentSelfUpdateRolloutTests(MkFwWebApplicationFactory factory)
+    {
+        _factory = factory;
+        var root = AgentInstallScripts.PackagesRoot();
+        Directory.CreateDirectory(root);
+        _packagePath = Path.Combine(root, AgentInstallScripts.RpmFileName(ServerVersion));
+        File.WriteAllBytes(_packagePath, [1, 2, 3, 4, 5]);
+        _versionScope = AgentInstallScripts.OverrideProductVersionForTests(ServerVersion);
+    }
+
+    public void Dispose()
+    {
+        _versionScope.Dispose();
+        try
+        {
+            File.Delete(_packagePath);
+        }
+        catch (IOException)
+        {
+            // best-effort
+        }
+    }
+
+    // ───────── цели ─────────
+
+    [Fact]
+    public async Task Цели_только_принятые_не_отозванные_с_версией_ниже_сервера_и_форматом()
+    {
+        await ResetAsync();
+        var ok = await AddHostAsync("t-ok", OldAgent, "rpm");
+        var manual = await AddHostAsync("t-manual", "0.12.8", "rpm");
+        var noFormat = await AddHostAsync("t-noformat", OldAgent, null);
+        var current = await AddHostAsync("t-current", ServerVersion, "rpm");
+        var noPackage = await AddHostAsync("t-nopkg", OldAgent, "deb"); // deb-пакета версии сервера нет
+        var revoked = await AddHostAsync("t-revoked", OldAgent, "rpm", h => h.IsRevoked = true);
+        var pending = await AddHostAsync("t-pending", OldAgent, "rpm", h => h.ApprovalState = ApprovalState.Pending);
+
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var rollout = scope.ServiceProvider.GetRequiredService<RolloutService>();
+        var candidates = (await rollout.GetAgentUpdateCandidatesAsync(null)).ToDictionary(c => c.HostId);
+
+        Assert.True(candidates[ok.Id].Eligible);
+        Assert.Contains("устарел", candidates[ok.Id].NoteRu, StringComparison.Ordinal);
+        Assert.False(candidates[manual.Id].Eligible);
+        Assert.Contains("вручную", candidates[manual.Id].NoteRu, StringComparison.Ordinal);
+        Assert.False(candidates[noFormat.Id].Eligible);
+        Assert.Contains("вручную", candidates[noFormat.Id].NoteRu, StringComparison.Ordinal);
+        Assert.False(candidates[current.Id].Eligible);
+        Assert.Contains("актуален", candidates[current.Id].NoteRu, StringComparison.Ordinal);
+        Assert.False(candidates[noPackage.Id].Eligible);
+        Assert.Contains("нет пакета", candidates[noPackage.Id].NoteRu, StringComparison.Ordinal);
+        Assert.DoesNotContain(revoked.Id, candidates.Keys);
+        Assert.DoesNotContain(pending.Id, candidates.Keys);
+
+        var id = await rollout.StartAgentUpdateAsync([ok.Id], 20, "admin", UserRole.Admin);
+        var d = (await rollout.GetAsync(id))!;
+        Assert.Equal(RolloutKind.AgentUpdate, d.Kind);
+        Assert.Equal(ServerVersion, d.TargetAgentVersion);
+        Assert.Null(d.PolicyId);
+        Assert.Equal(RolloutStatus.Running, d.Status);
+        Assert.Equal(ok.Id, Assert.Single(d.Hosts).HostId);
+    }
+
+    [Fact]
+    public async Task Нет_целей_или_пробный_не_цель_старт_отклоняется()
+    {
+        await ResetAsync();
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var rollout = scope.ServiceProvider.GetRequiredService<RolloutService>();
+        var none = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            rollout.StartAgentUpdateAsync([Guid.NewGuid()], 20, "admin", UserRole.Admin));
+        Assert.Contains("Нет хостов для обновления", none.Message, StringComparison.Ordinal);
+
+        var ok = await AddHostAsync("t-ok2", OldAgent, "rpm");
+        var manual = await AddHostAsync("t-man2", "0.12.0", "rpm");
+        var notTarget = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            rollout.StartAgentUpdateAsync([ok.Id, manual.Id], 20, "admin", UserRole.Admin));
+        Assert.Contains("Пробный хост не входит в цели", notTarget.Message, StringComparison.Ordinal);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            rollout.StartAgentUpdateAsync([], 20, "admin", UserRole.Admin));
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            rollout.StartAgentUpdateAsync([ok.Id], 0, "admin", UserRole.Admin));
+    }
+
+    [Fact]
+    public async Task Группа_ограничивает_цели()
+    {
+        await ResetAsync();
+        var a = await AddHostAsync("g-a", OldAgent, "rpm");
+        var b = await AddHostAsync("g-b", OldAgent, "rpm");
+        var c = await AddHostAsync("g-c", OldAgent, "rpm");
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var groups = scope.ServiceProvider.GetRequiredService<HostGroupService>();
+        var rollout = scope.ServiceProvider.GetRequiredService<RolloutService>();
+        var g = await groups.CreateAsync(
+            new HostGroupDraft("G-" + Guid.NewGuid().ToString("N")[..6], null, 0, null, null, null, null, null, [a.Id, b.Id], []),
+            "admin", UserRole.Admin);
+
+        var id = await rollout.StartAgentUpdateAsync([a.Id], 20, "admin", UserRole.Admin, groupId: g.Id);
+        var ids = (await rollout.GetAsync(id))!.Hosts.Select(h => h.HostId).ToHashSet();
+        Assert.Equal(new Guid?[] { a.Id, b.Id }.ToHashSet(), ids);
+        Assert.DoesNotContain((Guid?)c.Id, ids);
+    }
+
+    [Fact]
+    public async Task Хост_в_активной_выкатке_обновления_второй_раз_не_берётся()
+    {
+        await ResetAsync();
+        var h = await AddHostAsync("c-1", OldAgent, "rpm");
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var rollout = scope.ServiceProvider.GetRequiredService<RolloutService>();
+        await rollout.StartAgentUpdateAsync([h.Id], 20, "admin", UserRole.Admin);
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            rollout.StartAgentUpdateAsync([h.Id], 20, "admin", UserRole.Admin));
+        Assert.Contains("активной выкатке", ex.Message, StringComparison.Ordinal);
+    }
+
+    // ───────── пробные → успех → «Продолжить» ─────────
+
+    [Fact]
+    public async Task Пробные_отправлены_запрос_на_хосте_порции_ждут()
+    {
+        await ResetAsync();
+        var hosts = await SeedAsync(4);
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var rollout = scope.ServiceProvider.GetRequiredService<RolloutService>();
+        var id = await rollout.StartAgentUpdateAsync([hosts[0].Id, hosts[1].Id], 2, "admin", UserRole.Admin);
+        await rollout.TickAsync();
+
+        var d = (await rollout.GetAsync(id))!;
+        Assert.All(d.Hosts.Where(h => h.Stage == 0), h => Assert.Equal(RolloutHostStatus.Sent, h.Status));
+        Assert.All(d.Hosts.Where(h => h.Stage > 0), h => Assert.Equal(RolloutHostStatus.Queued, h.Status));
+
+        var pilot = await GetHostAsync(hosts[0].Id);
+        Assert.NotNull(pilot.UpdateRequestId);
+        Assert.Equal(ServerVersion, pilot.UpdateTargetVersion);
+        Assert.Equal(HostUpdateStatus.Pending, pilot.UpdateStatus);
+        Assert.NotNull(pilot.UpdateRequestedAtUtc);
+        Assert.Null((await GetHostAsync(hosts[2].Id)).UpdateRequestId);
+    }
+
+    [Fact]
+    public async Task Отправленный_запрос_превращается_в_AgentUpdate_ответа_poll_с_AllowNoRollback()
+    {
+        await ResetAsync();
+        var hosts = await SeedAsync(2);
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var rollout = scope.ServiceProvider.GetRequiredService<RolloutService>();
+        await rollout.StartAgentUpdateAsync(
+            [hosts[0].Id], 20, "admin", UserRole.Admin, allowNoRollbackHosts: new HashSet<Guid> { hosts[0].Id });
+        await rollout.TickAsync();
+
+        var host = await GetHostAsync(hosts[0].Id);
+        var dto = await AgentUpdatePollBuilder.TryBuildAsync(
+            host,
+            scope.ServiceProvider.GetRequiredService<AgentUpdatePackageService>(),
+            scope.ServiceProvider.GetRequiredService<ISettingsService>(),
+            default);
+        Assert.NotNull(dto);
+        Assert.Equal(host.UpdateRequestId, dto.RequestId);
+        Assert.Equal(ServerVersion, dto.Version);
+        Assert.Equal("rpm", dto.Format);
+        Assert.Equal(5, dto.Size);
+        Assert.True(dto.AllowNoRollback);
+        Assert.Null(dto.RollbackUrl); // пакета 0.13.0 на сервере нет
+    }
+
+    [Fact]
+    public async Task Успех_пробных_хост_Installed_выкатка_ждёт_Продолжить_потом_порции_уходят()
+    {
+        await ResetAsync();
+        var hosts = await SeedAsync(3);
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var rollout = scope.ServiceProvider.GetRequiredService<RolloutService>();
+        var id = await rollout.StartAgentUpdateAsync([hosts[0].Id], 2, "admin", UserRole.Admin);
+        await rollout.TickAsync();
+
+        await SetUpdateResultAsync(hosts[0].Id, HostUpdateStatus.Installed, agentVersion: ServerVersion);
+        await rollout.TickAsync();
+        var d = (await rollout.GetAsync(id))!;
+        Assert.Equal(RolloutHostStatus.Applied, d.Hosts.Single(h => h.HostId == hosts[0].Id).Status);
+        Assert.Equal(RolloutStatus.WaitingApproval, d.Status);
+        Assert.All(d.Hosts.Where(h => h.Stage > 0), h => Assert.Equal(RolloutHostStatus.Queued, h.Status));
+
+        // сколько ни тикай — сами порции не уходят
+        await rollout.TickAsync();
+        await rollout.TickAsync();
+        d = (await rollout.GetAsync(id))!;
+        Assert.Equal(RolloutStatus.WaitingApproval, d.Status);
+        Assert.Null((await GetHostAsync(hosts[1].Id)).UpdateRequestId);
+
+        await rollout.ContinueAsync(id, "admin", UserRole.Admin);
+        await rollout.TickAsync();
+        d = (await rollout.GetAsync(id))!;
+        Assert.Equal(RolloutStatus.Running, d.Status);
+        Assert.All(d.Hosts.Where(h => h.Stage > 0), h => Assert.Equal(RolloutHostStatus.Sent, h.Status));
+        Assert.NotNull((await GetHostAsync(hosts[1].Id)).UpdateRequestId);
+
+        foreach (var h in hosts.Skip(1))
+        {
+            await SetUpdateResultAsync(h.Id, HostUpdateStatus.Installed, agentVersion: ServerVersion);
+        }
+
+        await rollout.TickAsync();
+        d = (await rollout.GetAsync(id))!;
+        Assert.Equal(RolloutStatus.Completed, d.Status);
+        Assert.All(d.Hosts, h => Assert.Equal(RolloutHostStatus.Applied, h.Status));
+    }
+
+    [Fact]
+    public async Task Успех_засчитывается_и_по_версии_агента_на_опросе()
+    {
+        await ResetAsync();
+        var hosts = await SeedAsync(1);
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var rollout = scope.ServiceProvider.GetRequiredService<RolloutService>();
+        var id = await rollout.StartAgentUpdateAsync([hosts[0].Id], 20, "admin", UserRole.Admin);
+        await rollout.TickAsync();
+
+        // отчёт Installed не дошёл, но агент опросился уже целевой версией
+        await using (var s = _factory.Services.CreateAsyncScope())
+        {
+            var db = s.ServiceProvider.GetRequiredService<MkFwDbContext>();
+            (await db.Hosts.SingleAsync(h => h.Id == hosts[0].Id)).AgentVersion = ServerVersion;
+            await db.SaveChangesAsync();
+        }
+
+        await rollout.TickAsync();
+        var d = (await rollout.GetAsync(id))!;
+        Assert.Equal(RolloutHostStatus.Applied, d.Hosts[0].Status);
+        Assert.Equal(RolloutStatus.Completed, d.Status);
+    }
+
+    // ───────── сбой / пауза ─────────
+
+    [Theory]
+    [InlineData(HostUpdateStatus.Failed, "HashMismatch", "Хэш пакета не совпал")]
+    [InlineData(HostUpdateStatus.RolledBack, "InstallFailed", "Установка не удалась")]
+    [InlineData(HostUpdateStatus.Failed, "NoRollbackPackage", "Нет пакета для отката")]
+    public async Task Сбой_хоста_пауза_с_причиной_по_русски_без_кодов(HostUpdateStatus status, string reason, string ru)
+    {
+        await ResetAsync();
+        var hosts = await SeedAsync(2);
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var rollout = scope.ServiceProvider.GetRequiredService<RolloutService>();
+        var id = await rollout.StartAgentUpdateAsync([hosts[0].Id], 20, "admin", UserRole.Admin);
+        await rollout.TickAsync();
+
+        await SetUpdateResultAsync(hosts[0].Id, status, reason);
+        await rollout.TickAsync();
+        var d = (await rollout.GetAsync(id))!;
+        Assert.Equal(RolloutStatus.Paused, d.Status);
+        var row = d.Hosts.Single(h => h.HostId == hosts[0].Id);
+        Assert.Equal(RolloutHostStatus.Failed, row.Status);
+        Assert.Contains(ru, row.Error ?? "", StringComparison.Ordinal);
+        Assert.DoesNotContain(reason, row.Error ?? "", StringComparison.Ordinal);
+        Assert.Contains("Сбой на хосте", d.PauseReason ?? "", StringComparison.Ordinal);
+        Assert.All(d.Hosts.Where(h => h.Stage > 0), h => Assert.Equal(RolloutHostStatus.Queued, h.Status));
+        Assert.Null((await GetHostAsync(hosts[1].Id)).UpdateRequestId);
+    }
+
+    [Fact]
+    public async Task Продолжить_после_сбоя_пробного_пропускает_его_и_снова_ждёт_шлюз()
+    {
+        await ResetAsync();
+        var hosts = await SeedAsync(2);
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var rollout = scope.ServiceProvider.GetRequiredService<RolloutService>();
+        var id = await rollout.StartAgentUpdateAsync([hosts[0].Id], 20, "admin", UserRole.Admin);
+        await rollout.TickAsync();
+        await SetUpdateResultAsync(hosts[0].Id, HostUpdateStatus.Failed, "DiskSpace");
+        await rollout.TickAsync();
+        Assert.Equal(RolloutStatus.Paused, (await rollout.GetAsync(id))!.Status);
+
+        await rollout.ContinueAsync(id, "admin", UserRole.Admin);
+        await rollout.TickAsync();
+        var d = (await rollout.GetAsync(id))!;
+        Assert.Equal(RolloutHostStatus.Skipped, d.Hosts.Single(h => h.HostId == hosts[0].Id).Status);
+        Assert.Equal(RolloutStatus.WaitingApproval, d.Status); // ни один пробный не обновился — порции не уходят
+        Assert.Null((await GetHostAsync(hosts[1].Id)).UpdateRequestId);
+    }
+
+    [Fact]
+    public async Task Повтор_сбойных_шлёт_новый_запрос_с_другим_RequestId()
+    {
+        await ResetAsync();
+        var hosts = await SeedAsync(1);
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var rollout = scope.ServiceProvider.GetRequiredService<RolloutService>();
+        var id = await rollout.StartAgentUpdateAsync([hosts[0].Id], 20, "admin", UserRole.Admin);
+        await rollout.TickAsync();
+        var first = (await GetHostAsync(hosts[0].Id)).UpdateRequestId;
+        await SetUpdateResultAsync(hosts[0].Id, HostUpdateStatus.RolledBack, "InstallFailed");
+        await rollout.TickAsync();
+        Assert.Equal(RolloutStatus.Paused, (await rollout.GetAsync(id))!.Status);
+
+        await rollout.RetryFailedAsync(id, "admin", UserRole.Admin);
+        await rollout.TickAsync();
+        var host = await GetHostAsync(hosts[0].Id);
+        Assert.NotNull(host.UpdateRequestId);
+        Assert.NotEqual(first, host.UpdateRequestId); // агент повторяет только по новому запросу
+        Assert.Equal(HostUpdateStatus.Pending, host.UpdateStatus);
+        Assert.Null(host.UpdateReason);
+        var d = (await rollout.GetAsync(id))!;
+        Assert.Equal(RolloutStatus.Running, d.Status);
+        Assert.Equal(RolloutHostStatus.Sent, d.Hosts[0].Status);
+    }
+
+    // ───────── таймаут ─────────
+
+    [Fact]
+    public async Task Таймаут_обновления_хоста_пауза_до_срока_ждём()
+    {
+        await ResetAsync();
+        var hosts = await SeedAsync(1);
+        await AuthTestHelper.SetSettingAsync(_factory, SettingRegistry.AgentUpdateTimeoutMinutesKey, "20");
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var rollout = scope.ServiceProvider.GetRequiredService<RolloutService>();
+        var id = await rollout.StartAgentUpdateAsync([hosts[0].Id], 20, "admin", UserRole.Admin);
+        await rollout.TickAsync();
+
+        await SetSentAtAsync(id, DateTimeOffset.UtcNow.AddMinutes(-15));
+        await rollout.TickAsync();
+        Assert.Equal(RolloutHostStatus.Sent, (await rollout.GetAsync(id))!.Hosts[0].Status);
+
+        await SetSentAtAsync(id, DateTimeOffset.UtcNow.AddMinutes(-21));
+        await rollout.TickAsync();
+        var d = (await rollout.GetAsync(id))!;
+        Assert.Equal(RolloutHostStatus.TimedOut, d.Hosts[0].Status);
+        Assert.Equal(RolloutStatus.Paused, d.Status);
+    }
+
+    [Fact]
+    public async Task Таймаут_берётся_из_настройки_agent_update_timeout_minutes()
+    {
+        await ResetAsync();
+        var hosts = await SeedAsync(1);
+        await AuthTestHelper.SetSettingAsync(_factory, SettingRegistry.AgentUpdateTimeoutMinutesKey, "5");
+        try
+        {
+            await using var scope = _factory.Services.CreateAsyncScope();
+            var rollout = scope.ServiceProvider.GetRequiredService<RolloutService>();
+            var id = await rollout.StartAgentUpdateAsync([hosts[0].Id], 20, "admin", UserRole.Admin);
+            await rollout.TickAsync();
+            await SetSentAtAsync(id, DateTimeOffset.UtcNow.AddMinutes(-6)); // меньше дефолта 20, больше настройки 5
+            await rollout.TickAsync();
+            Assert.Equal(RolloutHostStatus.TimedOut, (await rollout.GetAsync(id))!.Hosts[0].Status);
+        }
+        finally
+        {
+            await AuthTestHelper.SetSettingAsync(
+                _factory, SettingRegistry.AgentUpdateTimeoutMinutesKey, SettingRegistry.AgentUpdateTimeoutMinutesDefault.ToString());
+        }
+    }
+
+    // ───────── автообновление ─────────
+
+    [Fact]
+    public async Task Автообновление_выключено_выкатка_не_создаётся()
+    {
+        await ResetAsync();
+        await SeedAsync(3);
+        await AuthTestHelper.SetSettingAsync(_factory, SettingRegistry.AgentAutoUpdateKey, "false");
+        await RunAutoUpdateAsync();
+        Assert.Empty(await ActiveAgentUpdatesAsync());
+    }
+
+    [Fact]
+    public async Task Автообновление_заводит_выкатку_system_и_после_пробных_ждёт_Продолжить()
+    {
+        await ResetAsync();
+        var hosts = await SeedAsync(4);
+        await AuthTestHelper.SetSettingAsync(_factory, SettingRegistry.AgentAutoUpdateKey, "true");
+        try
+        {
+            await RunAutoUpdateAsync();
+            var created = Assert.Single(await ActiveAgentUpdatesAsync());
+            Assert.Equal("system", created.CreatedBy);
+            Assert.Equal(ServerVersion, created.TargetAgentVersion);
+
+            // второй проход при активной выкатке — новой не заводит
+            await RunAutoUpdateAsync();
+            Assert.Single(await ActiveAgentUpdatesAsync());
+
+            await using var scope = _factory.Services.CreateAsyncScope();
+            var rollout = scope.ServiceProvider.GetRequiredService<RolloutService>();
+            await rollout.TickAsync();
+            var d = (await rollout.GetAsync(created.Id))!;
+            var pilots = d.Hosts.Where(h => h.Stage == 0).ToList();
+            Assert.Equal(2, pilots.Count);
+            Assert.All(pilots, p => Assert.Equal(RolloutHostStatus.Sent, p.Status));
+            Assert.All(d.Hosts.Where(h => h.Stage > 0), h => Assert.Equal(RolloutHostStatus.Queued, h.Status));
+
+            foreach (var p in pilots)
+            {
+                await SetUpdateResultAsync(p.HostId!.Value, HostUpdateStatus.Installed, agentVersion: ServerVersion);
+            }
+
+            for (var i = 0; i < 3; i++)
+            {
+                await rollout.TickAsync();
+            }
+
+            d = (await rollout.GetAsync(created.Id))!;
+            Assert.Equal(RolloutStatus.WaitingApproval, d.Status); // сама не продолжает
+            Assert.All(d.Hosts.Where(h => h.Stage > 0), h => Assert.Equal(RolloutHostStatus.Queued, h.Status));
+            foreach (var h in hosts.Where(h => !pilots.Any(p => p.HostId == h.Id)))
+            {
+                Assert.Null((await GetHostAsync(h.Id)).UpdateRequestId);
+            }
+
+            await rollout.ContinueAsync(created.Id, "admin", UserRole.Admin);
+            await rollout.TickAsync();
+            d = (await rollout.GetAsync(created.Id))!;
+            Assert.All(d.Hosts.Where(h => h.Stage > 0), h => Assert.Equal(RolloutHostStatus.Sent, h.Status));
+
+            await using var auditScope = _factory.Services.CreateAsyncScope();
+            var audit = auditScope.ServiceProvider.GetRequiredService<MkFwDbContext>().AuditEntries.AsNoTracking();
+            Assert.Contains(
+                await audit.Where(a => a.Action == AuditActions.AgentAutoUpdateStart).ToListAsync(),
+                a => a.Actor == "system" && a.Target == created.Id.ToString("D"));
+        }
+        finally
+        {
+            await AuthTestHelper.SetSettingAsync(_factory, SettingRegistry.AgentAutoUpdateKey, "false");
+        }
+    }
+
+    // ───────── helpers ─────────
+
+    private async Task RunAutoUpdateAsync()
+    {
+        var worker = new AgentAutoUpdateWorker(
+            _factory.Services.GetRequiredService<IServiceScopeFactory>(),
+            NullLogger<AgentAutoUpdateWorker>.Instance);
+        await worker.TryStartAsync(default);
+    }
+
+    private async Task<List<Rollout>> ActiveAgentUpdatesAsync()
+    {
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<MkFwDbContext>();
+        var active = RolloutDisplay.ActiveStatuses;
+        return await db.Rollouts.AsNoTracking()
+            .Where(r => r.Kind == RolloutKind.AgentUpdate && active.Contains(r.Status))
+            .ToListAsync();
+    }
+
+    /// <summary>Чистый старт: отменить активные выкатки, остальные хосты — «актуальные» (не цели).</summary>
+    private async Task ResetAsync()
+    {
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var rollout = scope.ServiceProvider.GetRequiredService<RolloutService>();
+        foreach (var r in await rollout.ListAsync(activeOnly: true))
+        {
+            await rollout.CancelAsync(r.Id, "admin", UserRole.Admin);
+        }
+
+        var db = scope.ServiceProvider.GetRequiredService<MkFwDbContext>();
+        await db.Hosts.ExecuteUpdateAsync(s => s.SetProperty(h => h.AgentVersion, ServerVersion));
+    }
+
+    private async Task<List<Host>> SeedAsync(int count)
+    {
+        var list = new List<Host>();
+        var suffix = Guid.NewGuid().ToString("N")[..5];
+        for (var i = 0; i < count; i++)
+        {
+            list.Add(await AddHostAsync($"su-{suffix}-{i:D2}", OldAgent, "rpm"));
+        }
+
+        return list.OrderBy(h => h.Hostname, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    private async Task<Host> AddHostAsync(string name, string agentVersion, string? format, Action<Host>? tweak = null)
+    {
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<MkFwDbContext>();
+        var h = new Host
+        {
+            Id = Guid.NewGuid(),
+            MachineId = "m-" + name + Guid.NewGuid().ToString("N")[..6],
+            Hostname = name,
+            OsFamily = OsFamily.Linux,
+            OsName = "Linux",
+            OsVersion = "1",
+            IpAddresses = "[\"10.0.0.8\"]",
+            AgentVersion = agentVersion,
+            PackageFormat = format,
+            EnrolledAtUtc = DateTimeOffset.UtcNow,
+            LastSeenAtUtc = DateTimeOffset.UtcNow,
+            Mode = HostMode.MonitorOnly,
+            InboundDefault = InboundDefault.AsIs,
+        };
+        tweak?.Invoke(h);
+        db.Hosts.Add(h);
+        await db.SaveChangesAsync();
+        return h;
+    }
+
+    private async Task<Host> GetHostAsync(Guid id)
+    {
+        await using var scope = _factory.Services.CreateAsyncScope();
+        return await scope.ServiceProvider.GetRequiredService<MkFwDbContext>().Hosts.AsNoTracking()
+            .SingleAsync(h => h.Id == id);
+    }
+
+    /// <summary>Имитация итога на стороне сервера (как делает AgentUpdateResultService/PollService).</summary>
+    private async Task SetUpdateResultAsync(
+        Guid hostId, HostUpdateStatus status, string? reason = null, string? agentVersion = null)
+    {
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<MkFwDbContext>();
+        var h = await db.Hosts.SingleAsync(x => x.Id == hostId);
+        h.UpdateStatus = status;
+        h.UpdateReason = reason;
+        h.UpdateFinishedAtUtc = DateTimeOffset.UtcNow;
+        if (agentVersion is not null)
+        {
+            h.AgentVersion = agentVersion;
+        }
+
+        await db.SaveChangesAsync();
+    }
+
+    private async Task SetSentAtAsync(Guid rolloutId, DateTimeOffset sentAt)
+    {
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<MkFwDbContext>();
+        foreach (var rh in await db.RolloutHosts.Where(h => h.RolloutId == rolloutId && h.Status == RolloutHostStatus.Sent).ToListAsync())
+        {
+            rh.SentAtUtc = sentAt;
+        }
+
+        await db.SaveChangesAsync();
+    }
+}

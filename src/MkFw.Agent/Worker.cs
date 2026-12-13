@@ -6,6 +6,7 @@ using System.Text.Json;
 using Microsoft.Extensions.Options;
 using MkFw.Agent.Configuration;
 using MkFw.Agent.Monitoring;
+using MkFw.Agent.Update;
 using MkFw.Contracts.Agent;
 
 namespace MkFw.Agent;
@@ -26,6 +27,7 @@ public sealed class Worker(
     private DateTimeOffset _lastApprovalLogUtc;
     private TimeSpan _errorBackoff = TimeSpan.FromSeconds(5);
     private MonitoringRuntime? _monitoring;
+    private AgentUpdater? _updater;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -239,6 +241,7 @@ public sealed class Worker(
             IpAddresses = AgentIdentity.GetLocalIps(),
             RulesHash = _monitoring?.LastRulesHash,
             PortsHash = _monitoring?.LastPortsHash,
+            PackageFormat = PackageFormatDetector.Current,
         };
 
         using var response = await http.PostAsJsonAsync("api/agent/poll", pollBody, JsonOptions, ct)
@@ -264,6 +267,14 @@ public sealed class Worker(
         _jitterPercent = Math.Clamp(poll.JitterPercent, 0, 50);
         logger.LogDebug("poll OK: interval={Interval}s renew={Renew} sendState={Send}",
             poll.PollIntervalSeconds, poll.RenewCertificate, poll.SendState);
+
+        // Опрос прошёл: незавершённое самообновление сверяем с версией сразу (до применения правил),
+        // чтобы сбой apply не оставил новую версию без отметки update-ok и не вызвал откат сторожем.
+        var updater = GetUpdater(opts, dataDir);
+        await RunUpdateStepAsync(
+                () => updater.ReconcileAsync(http, AgentIdentity.GetAgentVersion(), ct),
+                "сверка состояния обновления")
+            .ConfigureAwait(false);
 
         if (poll.AwaitingApproval)
         {
@@ -295,9 +306,30 @@ public sealed class Worker(
 
         await TryApplyAsync(opts, dataDir, http, poll, ct).ConfigureAwait(false);
 
+        // самообновление — после применения правил; сбой обновления не должен ломать опрос
+        await RunUpdateStepAsync(
+                () => updater.HandleAsync(http, poll.AgentUpdate, AgentIdentity.GetAgentVersion(), ct),
+                "самообновление агента")
+            .ConfigureAwait(false);
+
         if (poll.RenewCertificate)
         {
             await RenewAsync(opts, dataDir, ct).ConfigureAwait(false);
+        }
+    }
+
+    private AgentUpdater GetUpdater(AgentOptions opts, string dataDir) =>
+        _updater ??= new AgentUpdater(opts, dataDir, logger, PackageFormatDetector.Current);
+
+    private async Task RunUpdateStepAsync(Func<Task> step, string what)
+    {
+        try
+        {
+            await step().ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "Сбой: {Step}", what);
         }
     }
 

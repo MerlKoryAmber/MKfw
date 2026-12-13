@@ -117,8 +117,9 @@ public sealed class RolloutProgressor(
             return null;
         }
 
-        var timeout = await settings.GetIntAsync(SettingRegistry.RolloutHostTimeoutSecondsKey, ct)
-            .ConfigureAwait(false);
+        var timeout = r.Kind == RolloutKind.AgentUpdate
+            ? await settings.GetIntAsync(SettingRegistry.AgentUpdateTimeoutMinutesKey, ct).ConfigureAwait(false) * 60
+            : await settings.GetIntAsync(SettingRegistry.RolloutHostTimeoutSecondsKey, ct).ConfigureAwait(false);
         var now = DateTimeOffset.UtcNow;
         var hostIds = r.Hosts.Where(h => h.HostId is not null).Select(h => h.HostId!.Value).Distinct().ToList();
         var hostMap = await db.Hosts.AsNoTracking()
@@ -149,11 +150,14 @@ public sealed class RolloutProgressor(
             return null;
         }
 
-        var policyCheck = await EvaluatePolicyAsync(r, ct).ConfigureAwait(false);
-        if (policyCheck is not null)
+        if (r.Kind == RolloutKind.Policy)
         {
-            await RolloutSender.PauseAsync(db, audit, r, policyCheck, ct).ConfigureAwait(false);
-            return null;
+            var policyCheck = await EvaluatePolicyAsync(r, ct).ConfigureAwait(false);
+            if (policyCheck is not null)
+            {
+                await RolloutSender.PauseAsync(db, audit, r, policyCheck, ct).ConfigureAwait(false);
+                return null;
+            }
         }
 
         var fail = r.Hosts.FirstOrDefault(h => RolloutDisplay.IsFailure(h.Status));
@@ -209,15 +213,24 @@ public sealed class RolloutProgressor(
             return null;
         }
 
-        if (await RolloutSender.ResolveSendActorAsync(db, r, ct).ConfigureAwait(false) is null)
+        if (r.Kind != RolloutKind.AgentUpdate
+            || !string.Equals(r.CreatedBy, "system", StringComparison.OrdinalIgnoreCase))
         {
-            await RolloutSender.PauseAsync(db, audit, r, RolloutSender.NoActorPauseReason, ct)
-                .ConfigureAwait(false);
-            return null;
+            if (await RolloutSender.ResolveSendActorAsync(db, r, ct).ConfigureAwait(false) is null)
+            {
+                await RolloutSender.PauseAsync(db, audit, r, RolloutSender.NoActorPauseReason, ct)
+                    .ConfigureAwait(false);
+                return null;
+            }
         }
 
-        // Diff один раз на порцию.
-        var diffs = await effective.DiffPolicyImpactAsync(r.PolicyId, ct).ConfigureAwait(false);
+        // Diff один раз на порцию (для AgentUpdate — пустой список).
+        IReadOnlyList<AffectedHostDiff> diffs = Array.Empty<AffectedHostDiff>();
+        if (r.Kind == RolloutKind.Policy && r.PolicyId is Guid policyId)
+        {
+            diffs = await effective.DiffPolicyImpactAsync(policyId, ct).ConfigureAwait(false);
+        }
+
         var queued = r.Hosts
             .Where(h => h.Stage == currentStage && h.Status == RolloutHostStatus.Queued)
             .Select(h => h.Id)
@@ -238,10 +251,15 @@ public sealed class RolloutProgressor(
 
     private async Task<string?> EvaluatePolicyAsync(Rollout r, CancellationToken ct)
     {
+        if (r.PolicyId is not Guid policyId)
+        {
+            return "Политика удалена";
+        }
+
         var policy = await db.Policies.AsNoTracking()
             .Include(p => p.Rules)
             .Include(p => p.Assignments)
-            .FirstOrDefaultAsync(p => p.Id == r.PolicyId, ct)
+            .FirstOrDefaultAsync(p => p.Id == policyId, ct)
             .ConfigureAwait(false);
         if (policy is null)
         {

@@ -148,6 +148,8 @@ builder.Services.AddRateLimiter(options =>
 builder.Services.AddSingleton<AgentCertificateIssuer>();
 builder.Services.AddScoped<EnrollService>();
 builder.Services.AddScoped<PollService>();
+builder.Services.AddSingleton<AgentUpdatePackageService>();
+builder.Services.AddScoped<AgentUpdateResultService>();
 builder.Services.AddScoped<EnrollTokenService>();
 builder.Services.AddSingleton<IEnrollTokenProtector, EnrollTokenProtector>();
 builder.Services.AddScoped<HostApprovalService>();
@@ -176,6 +178,7 @@ if (!builder.Environment.IsEnvironment("Testing"))
 {
     builder.Services.AddHostedService<EnrollMaintenanceWorker>();
     builder.Services.AddHostedService<MkFw.Server.Agents.Apply.RolloutWorker>();
+    builder.Services.AddHostedService<MkFw.Server.Agents.AgentAutoUpdateWorker>();
 }
 
 builder.Services

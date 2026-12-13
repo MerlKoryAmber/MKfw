@@ -81,6 +81,13 @@ internal static class RolloutSender
         }
 
         var hostMap = await LoadHostMapAsync(db, r, ct).ConfigureAwait(false);
+
+        if (r.Kind == RolloutKind.AgentUpdate)
+        {
+            return await SendOneAgentUpdateAsync(db, audit, r, rh, hostMap, rolloutId, ct)
+                .ConfigureAwait(false);
+        }
+
         var actor = await ResolveSendActorAsync(db, r, ct).ConfigureAwait(false);
         if (actor is null)
         {
@@ -191,6 +198,128 @@ internal static class RolloutSender
             return false;
         }
     }
+
+    private static async Task<bool> SendOneAgentUpdateAsync(
+        MkFwDbContext db,
+        IAuditService audit,
+        Rollout r,
+        RolloutHost rh,
+        Dictionary<Guid, Data.Entities.Host> hostMap,
+        Guid rolloutId,
+        CancellationToken ct)
+    {
+        // system-авто: актёр не обязателен до «Продолжить»; отправка полей — серверная.
+        if (!string.Equals(r.CreatedBy, "system", StringComparison.OrdinalIgnoreCase)
+            && await ResolveSendActorAsync(db, r, ct).ConfigureAwait(false) is null)
+        {
+            await PauseAsync(db, audit, r, NoActorPauseReason, ct).ConfigureAwait(false);
+            return false;
+        }
+
+        if (rh.HostId is null)
+        {
+            rh.Status = RolloutHostStatus.Skipped;
+            rh.FinishedAtUtc = DateTimeOffset.UtcNow;
+            rh.Error = "Хост удалён";
+            Bump(r);
+            await db.SaveChangesAsync(ct).ConfigureAwait(false);
+            return true;
+        }
+
+        var hostId = rh.HostId.Value;
+        if (!hostMap.TryGetValue(hostId, out var snap))
+        {
+            rh.Status = RolloutHostStatus.Failed;
+            rh.FinishedAtUtc = DateTimeOffset.UtcNow;
+            rh.Error = "Хост удалён";
+            Bump(r);
+            await db.SaveChangesAsync(ct).ConfigureAwait(false);
+            return false;
+        }
+
+        var target = r.TargetAgentVersion ?? "";
+        if (!Contracts.Agent.AgentVersion.IsValid(target)
+            || !Contracts.Agent.AgentVersion.IsPackageFormat(snap.PackageFormat))
+        {
+            rh.Status = RolloutHostStatus.Failed;
+            rh.FinishedAtUtc = DateTimeOffset.UtcNow;
+            rh.Error = "Нет формата пакета или целевой версии";
+            Bump(r);
+            await db.SaveChangesAsync(ct).ConfigureAwait(false);
+            var name0 = DisplayNameSafe(rh, hostMap);
+            await PauseAsync(db, audit, r, $"Сбой на хосте «{name0}»: {rh.Error}", ct).ConfigureAwait(false);
+            return false;
+        }
+
+        var displayName = RolloutSentProbe.DisplayName(rh, hostMap);
+        var sentAt = DateTimeOffset.UtcNow;
+        var requestId = Guid.NewGuid();
+
+        var claimed = await db.RolloutHosts
+            .Where(h => h.Id == rh.Id && h.Status == RolloutHostStatus.Queued)
+            .ExecuteUpdateAsync(
+                s => s
+                    .SetProperty(h => h.Status, RolloutHostStatus.Sent)
+                    .SetProperty(h => h.SentAtUtc, sentAt)
+                    .SetProperty(h => h.RequestedVersion, 1L)
+                    .SetProperty(h => h.Error, (string?)null),
+                ct)
+            .ConfigureAwait(false);
+        if (claimed == 0)
+        {
+            return true;
+        }
+
+        try
+        {
+            var host = await db.Hosts.FirstOrDefaultAsync(h => h.Id == hostId, ct).ConfigureAwait(false);
+            if (host is null)
+            {
+                throw new InvalidOperationException("Хост удалён");
+            }
+
+            host.UpdateRequestId = requestId;
+            host.UpdateTargetVersion = target;
+            host.UpdateStatus = HostUpdateStatus.Pending;
+            host.UpdateReason = null;
+            host.UpdateDetail = null;
+            host.UpdateRequestedAtUtc = sentAt;
+            host.UpdateFinishedAtUtc = null;
+            // UpdateAllowNoRollback мог быть выставлен при старте / кнопкой
+            await db.SaveChangesAsync(ct).ConfigureAwait(false);
+            await TryBumpRolloutAsync(db, rolloutId, ct).ConfigureAwait(false);
+            RolloutTestHooks.NotifyHostSent();
+            return true;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            var err = RolloutSentProbe.Truncate(ex.Message, 1024);
+            var finished = DateTimeOffset.UtcNow;
+            await db.RolloutHosts
+                .Where(h => h.Id == rh.Id && h.Status == RolloutHostStatus.Sent)
+                .ExecuteUpdateAsync(
+                    s => s
+                        .SetProperty(h => h.Status, RolloutHostStatus.Failed)
+                        .SetProperty(h => h.FinishedAtUtc, finished)
+                        .SetProperty(h => h.Error, err),
+                    ct)
+                .ConfigureAwait(false);
+
+            db.ChangeTracker.Clear();
+            var fresh = await db.Rollouts.FirstOrDefaultAsync(x => x.Id == rolloutId, ct)
+                .ConfigureAwait(false);
+            if (fresh is not null)
+            {
+                await PauseAsync(db, audit, fresh, $"Сбой на хосте «{displayName}»: {err}", ct)
+                    .ConfigureAwait(false);
+            }
+
+            return false;
+        }
+    }
+
+    private static string DisplayNameSafe(RolloutHost rh, Dictionary<Guid, Data.Entities.Host> hostMap) =>
+        RolloutSentProbe.DisplayName(rh, hostMap);
 
     /// <summary>Инкремент Revision без зависимости от уже захваченного хоста.</summary>
     private static async Task TryBumpRolloutAsync(MkFwDbContext db, Guid rolloutId, CancellationToken ct)

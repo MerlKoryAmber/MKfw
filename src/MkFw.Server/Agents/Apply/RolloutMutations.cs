@@ -67,6 +67,7 @@ internal static class RolloutMutations
         var rollout = new Rollout
         {
             Id = Guid.NewGuid(),
+            Kind = RolloutKind.Policy,
             PolicyId = policy.Id,
             PolicyName = policy.Name,
             PolicyHash = RolloutPlanner.ComputePolicyHash(policy, objects),
@@ -101,6 +102,151 @@ internal static class RolloutMutations
             .ConfigureAwait(false);
 
         // Тик — снаружи семафора мутации (см. RolloutService), чтобы отпускать lock между хостами.
+        return rollout.Id;
+    }
+
+    public static async Task<Guid> StartAgentUpdateAsync(
+        IServiceProvider sp,
+        IReadOnlyList<Guid> pilotHostIds,
+        int batchSize,
+        string actorLogin,
+        UserRole actorRole,
+        Guid? groupId,
+        IReadOnlySet<Guid>? allowNoRollbackHosts,
+        bool skipPermissionCheck,
+        CancellationToken ct)
+    {
+        var db = sp.GetRequiredService<MkFwDbContext>();
+        var audit = sp.GetRequiredService<IAuditService>();
+        var packages = sp.GetRequiredService<AgentUpdatePackageService>();
+
+        if (!skipPermissionCheck)
+        {
+            await ActorGuard.RequirePermissionAsync(db, actorLogin, actorRole, PanelPermissions.ApplyRequest, ct)
+                .ConfigureAwait(false);
+        }
+
+        if (pilotHostIds is null || pilotHostIds.Count == 0)
+        {
+            throw new InvalidOperationException("Выберите хотя бы один пробный хост.");
+        }
+
+        if (batchSize is < 1 or > 500)
+        {
+            throw new InvalidOperationException("Размер порции — от 1 до 500.");
+        }
+
+        var serverVersion = AgentInstallScripts.ProductVersion();
+        if (!Contracts.Agent.AgentVersion.IsValid(serverVersion))
+        {
+            throw new InvalidOperationException("Версия сервера не распознана.");
+        }
+
+        var minAgent = new Version(0, 13, 0);
+        var q = db.Hosts.AsNoTracking()
+            .Where(h => !h.IsRevoked && h.ApprovalState == ApprovalState.Approved);
+        if (groupId is Guid gid)
+        {
+            q = q.Where(h => h.GroupMemberships.Any(m => m.HostGroupId == gid));
+        }
+
+        var hosts = await q.ToListAsync(ct).ConfigureAwait(false);
+        var targets = new List<(Guid HostId, string Hostname)>();
+        foreach (var h in hosts)
+        {
+            if (!Contracts.Agent.AgentVersion.TryParse(h.AgentVersion, out var ver) || ver < minAgent)
+            {
+                continue;
+            }
+
+            if (!Contracts.Agent.AgentVersion.IsPackageFormat(h.PackageFormat))
+            {
+                continue;
+            }
+
+            if (!Contracts.Agent.AgentVersion.IsLessThan(h.AgentVersion, serverVersion))
+            {
+                continue;
+            }
+
+            if (!packages.HasPackage(serverVersion, h.PackageFormat!))
+            {
+                continue;
+            }
+
+            targets.Add((h.Id, h.Hostname));
+        }
+
+        if (targets.Count == 0)
+        {
+            throw new InvalidOperationException(
+                "Нет хостов для обновления (нужны агент ≥ 0.13.0 с форматом пакета и версией ниже сервера).");
+        }
+
+        var targetIds = targets.Select(t => t.HostId).ToHashSet();
+        var pilots = pilotHostIds.Distinct().ToList();
+        if (pilots.Any(id => !targetIds.Contains(id)))
+        {
+            throw new InvalidOperationException("Пробный хост не входит в цели обновления.");
+        }
+
+        await EnsureNoActiveConflictAsync(db, targetIds, ct).ConfigureAwait(false);
+
+        var nameById = targets.ToDictionary(t => t.HostId, t => t.Hostname);
+        var stages = RolloutPlanner.BuildStages(targets, pilots.ToHashSet(), batchSize);
+        var allowSet = allowNoRollbackHosts ?? new HashSet<Guid>();
+        var rollout = new Rollout
+        {
+            Id = Guid.NewGuid(),
+            Kind = RolloutKind.AgentUpdate,
+            PolicyId = null,
+            PolicyName = $"Обновление агента → {serverVersion}",
+            PolicyHash = $"agent-update:{serverVersion}",
+            TargetAgentVersion = serverVersion,
+            BatchSize = batchSize,
+            Status = RolloutStatus.Running,
+            CreatedBy = actorLogin.Trim(),
+            LastActor = skipPermissionCheck ? null : actorLogin.Trim(),
+            Revision = 1,
+            CreatedAtUtc = DateTimeOffset.UtcNow,
+        };
+        foreach (var (hostId, stage) in stages)
+        {
+            rollout.Hosts.Add(new RolloutHost
+            {
+                Id = Guid.NewGuid(),
+                RolloutId = rollout.Id,
+                HostId = hostId,
+                HostName = nameById.GetValueOrDefault(hostId, hostId.ToString("D")),
+                Stage = stage,
+                Status = RolloutHostStatus.Queued,
+            });
+        }
+
+        db.Rollouts.Add(rollout);
+
+        // пометить allow-no-rollback заранее на хостах-пилотах/целях (остальные — при Send)
+        var hostEntities = await db.Hosts
+            .Where(h => targetIds.Contains(h.Id))
+            .ToListAsync(ct)
+            .ConfigureAwait(false);
+        foreach (var h in hostEntities)
+        {
+            if (allowSet.Contains(h.Id))
+            {
+                h.UpdateAllowNoRollback = true;
+            }
+        }
+
+        await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        await audit.WriteAsync(
+                actorLogin,
+                AuditActions.RolloutStart,
+                rollout.Id.ToString("D"),
+                after: $"Выкатка обновления агента → {serverVersion}: пробных {pilots.Count}, всего {stages.Count}, порция {batchSize}",
+                cancellationToken: ct)
+            .ConfigureAwait(false);
+
         return rollout.Id;
     }
 

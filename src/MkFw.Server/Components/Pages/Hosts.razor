@@ -28,6 +28,10 @@
         <h2 style="margin:0;">Список хостов</h2>
         <div>
             <a class="btn btn-secondary btn-sm" href="/tokens">Токены</a>
+            @if (_canUpdateAgents)
+            {
+                <button type="button" class="btn btn-secondary btn-sm" @onclick="OpenAgentUpdateAsync">Обновить агентов</button>
+            }
             @if (_isAdmin)
             {
                 <a class="btn btn-primary btn-sm" href="/hosts/add">Добавить хост</a>
@@ -94,6 +98,7 @@
                         <th></th>
                     }
                     <th>ОС</th>
+                    <th>Агент</th>
                     <th>Группы</th>
                     <th>Теги</th>
                     <th>IP</th>
@@ -105,7 +110,7 @@
             <tbody>
             @if (Filtered.Count == 0)
             {
-                <tr><td colspan="9" class="muted">Хостов пока нет. Добавьте через токен регистрации.</td></tr>
+                <tr><td colspan="10" class="muted">Хостов пока нет. Добавьте через токен регистрации.</td></tr>
             }
             @foreach (var row in TableRows)
             {
@@ -153,6 +158,7 @@
                         </td>
                     }
                     <td>@OsLabel(h)</td>
+                    <td>@(string.IsNullOrEmpty(h.AgentVersion) ? "—" : h.AgentVersion)@if (!string.IsNullOrEmpty(h.AgentVersionNoteRu)) { <span class="muted"> (@h.AgentVersionNoteRu)</span> }</td>
                     <td>@(h.Groups is { Count: > 0 } ? string.Join(", ", h.Groups) : "—")</td>
                     <td>@(h.Tags is { Count: > 0 } ? string.Join(", ", h.Tags) : "—")</td>
                     <td>@string.Join(", ", h.IpAddresses)</td>
@@ -174,6 +180,7 @@
                 OnRevoke="ConfirmRevoke"
                 OnDelete="ConfirmDelete"
                 OnChanged="ReloadAsync"
+                ActorRole="@_actorRole"
                 ShowMachineId="@_showMachineId"
                 OnApprove="() => ApproveOneAsync(_selected.Id)"
                 OnApproveThumb="ApproveThumbAsync"
@@ -181,6 +188,7 @@
 }
 
 <ConfirmDialog @ref="_confirm" Completed="() => { }" />
+<AgentUpdateStartDialog @ref="_agentUpdate" />
 
 @code {
     [Parameter] public Guid? HostId { get; set; }
@@ -188,6 +196,8 @@
     private List<HostListItem> _items = [];
     private HostListItem? _selected;
     private bool _isAdmin;
+    private bool _canUpdateAgents;
+    private AgentUpdateStartDialog? _agentUpdate;
     private UserRole _actorRole = UserRole.ReadOnly;
     private string? _error;
     private string? _ok;
@@ -246,6 +256,7 @@
         _actorRole = PanelClaims.GetRole(state.User) ?? UserRole.ReadOnly;
         _isAdmin = PanelPermissions.Has(_actorRole, PanelPermissions.HostsEdit);
         _showMachineId = _actorRole == UserRole.Admin;
+        _canUpdateAgents = PanelPermissions.Has(_actorRole, PanelPermissions.ApplyRequest);
         var uri = Nav.ToAbsoluteUri(Nav.Uri);
         if (Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(uri.Query).ContainsKey("pending"))
         {
@@ -312,6 +323,20 @@
     }
 
     private void Open(Guid id) => Nav.NavigateTo($"/hosts/{id}");
+
+    private async Task OpenAgentUpdateAsync()
+    {
+        if (_agentUpdate is null) return;
+        try
+        {
+            _error = null;
+            await _agentUpdate.ShowAsync(_actor, _actorRole);
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+    }
 
     private async Task ApproveSelectedAsync()
     {

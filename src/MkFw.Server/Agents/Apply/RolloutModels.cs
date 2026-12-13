@@ -7,8 +7,11 @@ namespace MkFw.Server.Agents.Apply;
 
 public sealed record RolloutListItem(
     Guid Id,
-    Guid PolicyId,
+    RolloutKind Kind,
+    string KindRu,
+    Guid? PolicyId,
     string PolicyName,
+    string? TargetAgentVersion,
     RolloutStatus Status,
     string StatusRu,
     string CreatedBy,
@@ -21,8 +24,11 @@ public sealed record RolloutListItem(
 
 public sealed record RolloutDetail(
     Guid Id,
-    Guid PolicyId,
+    RolloutKind Kind,
+    string KindRu,
+    Guid? PolicyId,
     string PolicyName,
+    string? TargetAgentVersion,
     string PolicyHash,
     int BatchSize,
     RolloutStatus Status,
@@ -38,6 +44,17 @@ public sealed record RolloutDetail(
     int HostSkipped,
     int HostSuperseded,
     IReadOnlyList<RolloutHostRow> Hosts);
+
+public sealed record AgentUpdateHostCandidate(
+    Guid HostId,
+    string Hostname,
+    OsFamily OsFamily,
+    string AgentVersion,
+    string? PackageFormat,
+    bool Online,
+    bool Eligible,
+    string NoteRu,
+    bool DefaultPilot);
 
 public sealed record RolloutHostRow(
     Guid? HostId,
@@ -110,6 +127,13 @@ public static class RolloutDisplay
 
     public static string StageRu(int stage) =>
         stage <= 0 ? "Пробные" : $"Порция {stage}";
+
+    public static string KindRu(RolloutKind k) => k switch
+    {
+        RolloutKind.Policy => "Политика",
+        RolloutKind.AgentUpdate => "Обновление агента",
+        _ => "Выкатка",
+    };
 
     public static bool IsTerminalOk(RolloutHostStatus s) =>
         s is RolloutHostStatus.Applied or RolloutHostStatus.Skipped or RolloutHostStatus.Superseded;
@@ -234,7 +258,8 @@ public static class RolloutPlanner
         var applied = r.Hosts.Count(h => h.Status == RolloutHostStatus.Applied);
         var failed = r.Hosts.Count(h => RolloutDisplay.IsFailure(h.Status));
         return new RolloutListItem(
-            r.Id, r.PolicyId, r.PolicyName, r.Status, RolloutDisplay.StatusRu(r.Status),
+            r.Id, r.Kind, RolloutDisplay.KindRu(r.Kind), r.PolicyId, r.PolicyName, r.TargetAgentVersion,
+            r.Status, RolloutDisplay.StatusRu(r.Status),
             r.CreatedBy, r.CreatedAtUtc, r.FinishedAtUtc,
             r.Hosts.Count, applied, failed, RolloutDisplay.ActiveStatuses.Contains(r.Status));
     }
@@ -258,7 +283,8 @@ public static class RolloutPlanner
                 h.Error))
             .ToList();
         return new RolloutDetail(
-            r.Id, r.PolicyId, r.PolicyName, r.PolicyHash, r.BatchSize, r.Status,
+            r.Id, r.Kind, RolloutDisplay.KindRu(r.Kind), r.PolicyId, r.PolicyName, r.TargetAgentVersion,
+            r.PolicyHash, r.BatchSize, r.Status,
             RolloutDisplay.StatusRu(r.Status), r.PauseReason, r.CreatedBy, r.CreatedAtUtc, r.FinishedAtUtc,
             r.Hosts.Count,
             r.Hosts.Count(h => h.Status == RolloutHostStatus.Applied),
