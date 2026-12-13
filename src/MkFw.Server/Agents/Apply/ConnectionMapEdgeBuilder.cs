@@ -12,7 +12,6 @@ internal static class ConnectionMapEdgeBuilder
         IReadOnlyDictionary<string, string> collapseMap,
         bool collapse,
         Guid? expand,
-        IReadOnlySet<string> knownBroadcasts,
         out int serviceEdgeHits)
     {
         serviceEdgeHits = 0;
@@ -30,9 +29,10 @@ internal static class ConnectionMapEdgeBuilder
                 continue;
             }
 
+            var rowBc = ConnectionMapSubnetLabels.BroadcastsForHost(ctx);
             var remoteId = ConnectionMapEndpoint.ResolveRemoteNodeId(
                 row.RemoteAddress, ipToHosts, collapseMap, out _, out var kind, out var bucketKey,
-                knownBroadcasts);
+                rowBc);
             if (remoteId is null)
             {
                 continue;

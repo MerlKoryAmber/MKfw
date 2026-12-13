@@ -1,16 +1,20 @@
 # Handoff — MK FW
 
-## 13.12.2026 ~19:10 МСК — карта связей раунд 3: РЕАЛИЗОВАНО НО НЕ ПРИНЯТО — ветка `fix/map-ui`, без push
+## 13.12.2026 ~19:40 МСК — карта связей раунд 4: РЕАЛИЗОВАНО НО НЕ ПРИНЯТО — ветка `fix/map-ui`, без push
 
-**Срез:** версия **0.11.4**, `dist/0.11.4/`. Cursor-строитель. ТЗ `docs/cursor/TASK-cursor-stage5d-round3.md`, отчёт `docs/agent_reports/stage5d/REPORT.md` (раздел «Раунд 3»), скриншоты `docs/agent_reports/stage5d/shots/round3-*.png`. Эталон `docs/design/map-demo-5d.html`.
+**Срез:** версия **0.11.5**, `dist/0.11.5/`. Cursor-строитель. ТЗ `docs/cursor/TASK-cursor-stage5d-round4.md`, отчёт `docs/agent_reports/stage5d/REPORT.md` (раздел «Раунд 4»), скриншоты `docs/agent_reports/stage5d/shots/round4-*.png`. Эталон `docs/design/map-demo-5d.html` / `round3-demo.png`.
 
-**Сделано:** боковая панель только по щелчку (×/Esc/пусто); «?»; плашка выделения; стили/раскладка как в образце; broadcast только limited+свои подсети; `_cts.Dispose`; тест без temp-файла; GraphBuilder ≤350 (`ConnectionMapEdgeBuilder`); graphify через `tools\graphify.ps1` — сработал.
+**Сделано:** подписи подсетей (объект/адрес/CIDR·N); размеры узлов; preset-раскладка как в образце; throttle подписей связей; толщина mapData; selection state; fit/Esc; edge classes; broadcast per-host; resize при открытии панели; additive selection; §23 split MapPage.
 
-**Проверки:** build 0/0; test Failed 0, Passed 320, Skipped 1; publish 0.11.4; dist оставлены 0.11.3+0.11.4.
+**Проверки:** build 0/0; test Failed 0, Passed 324, Skipped 1; publish 0.11.5; dist оставлены 0.11.4+0.11.5.
 
 **Не делалось:** push, merge в main, лаба.
 
 **Следующее:** верификация Claude (§26); приёмка владельцем; merge/push — по команде.
+
+## 13.12.2026 ~19:10 МСК — карта связей раунд 3: РЕАЛИЗОВАНО НО НЕ ПРИНЯТО — ветка `fix/map-ui`, без push (архив)
+
+**Срез:** версия **0.11.4**, `dist/0.11.4/`. ТЗ round3. См. раунд 4 выше.
 
 ## 13.12.2026 ~18:10 МСК — пользователи в настройках + сертификат панели: РЕАЛИЗОВАНО НО НЕ ПРИНЯТО — влито в main
 
@@ -250,7 +254,7 @@
 
 | Агент | Задача | Ветка | Файлы |
 |-------|--------|-------|-------|
-| Cursor | Карта: вид как в образце, панель по щелчку (ТЗ `docs/cursor/TASK-cursor-stage5d-round3.md`) | `fix/map-ui` | Pages/Map*, wwwroot/js/map.js, mk.css, ConnectionMap* |
+| Cursor | Карта раунд 4 (ТЗ `docs/cursor/TASK-cursor-stage5d-round4.md`) | `fix/map-ui` | MapPage*, map.js, ConnectionMap*, shots/round4-* |
 | Claude | Ревью раунда 3, выкладка 0.5.1, lab188 (docker-порты + снятие) | `feature/stage3-apply-linux` | не автор |
 
 **Старт следующего агента:** `tools\rehydrate.ps1` → этот файл → `docs/agent_reports/stage3/REPORT.md` (§ Раунд 3) → ревью/lab188 (не автор кода). Коммит — по команде владельца.

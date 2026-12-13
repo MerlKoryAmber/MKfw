@@ -31,8 +31,12 @@ internal static class ConnectionMapGraphBuilder
         var unparsed = 0;
         foreach (var row in rows)
         {
+            contexts.TryGetValue(row.HostId, out var rowCtx);
+            var rowBc = rowCtx is not null
+                ? ConnectionMapSubnetLabels.BroadcastsForHost(rowCtx)
+                : knownBroadcasts;
             var cls = ConnectionMapEndpoint.ClassifyRemote(
-                row.RemoteAddress, ipToHosts, out var ip, out _, knownBroadcasts);
+                row.RemoteAddress, ipToHosts, out var ip, out _, rowBc);
             if (cls == RemoteClass.Unparsed)
             {
                 unparsed++;
@@ -70,7 +74,7 @@ internal static class ConnectionMapGraphBuilder
         }
 
         var edges = ConnectionMapEdgeBuilder.Build(
-            rows, contexts, ipToHosts, collapseMap, collapse, expand, knownBroadcasts,
+            rows, contexts, ipToHosts, collapseMap, collapse, expand,
             out var serviceCount);
         return new BuildResult
         {
@@ -89,8 +93,10 @@ internal static class ConnectionMapGraphBuilder
         bool collapse,
         BuildResult build,
         IReadOnlyDictionary<string, IReadOnlyList<Guid>> ipToHosts,
-        IReadOnlyDictionary<Guid, string>? hostNames = null) =>
-        ConnectionMapNodeBuilder.Build(edges, contexts, collapse, build, ipToHosts, hostNames);
+        IReadOnlyDictionary<Guid, string>? hostNames = null,
+        IReadOnlyList<NetObject>? addressObjects = null) =>
+        ConnectionMapNodeBuilder.Build(
+            edges, contexts, collapse, build, ipToHosts, hostNames, addressObjects);
 
     public static string MapNodeId(ConnectionMapHostContext ctx, bool collapse, Guid? expand)
     {

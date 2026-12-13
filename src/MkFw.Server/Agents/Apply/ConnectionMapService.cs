@@ -162,6 +162,11 @@ public sealed class ConnectionMapService(
 
         var collapse = query.CollapseGroups ?? contexts.Count > threshold;
         var expand = query.ExpandGroupId;
+        var addressObjects = await db.NetObjects.AsNoTracking()
+            .Where(o => o.Kind == NetObjectKind.Addresses)
+            .ToListAsync(ct)
+            .ConfigureAwait(false);
+
         var build = ConnectionMapGraphBuilder.Build(
             rows, contexts, ipToHosts, collapse, expand, hostNames);
         var edges = build.Edges;
@@ -179,12 +184,12 @@ public sealed class ConnectionMapService(
         }
 
         var nodes = ConnectionMapGraphBuilder.BuildNodes(
-            edges, contexts, collapse, build, ipToHosts, hostNames);
+            edges, contexts, collapse, build, ipToHosts, hostNames, addressObjects);
         // Рамка единственной группы «Без группы» не рисуется.
         nodes = PruneLoneNoGroupFrame(nodes, collapse);
 
         var layout = nodes.Count(n => n.Kind is not "group" || collapse) <= 40
-            ? "concentric"
+            ? "preset"
             : "fcose";
 
         return new ConnectionMapGraph

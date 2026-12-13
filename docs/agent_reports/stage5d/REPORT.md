@@ -182,3 +182,85 @@ error: uv trampoline failed to canonicalize script path
 ### Не делалось
 
 - push, merge в main, деплой на лабу.
+
+---
+
+## Раунд 4 — 13.12.2026 ~19:40 МСК
+
+**Кто:** Cursor (строитель)  
+**Ветка:** `fix/map-ui`  
+**Версия:** 0.11.5  
+**ТЗ:** `docs/cursor/TASK-cursor-stage5d-round4.md`  
+**Эталон:** `docs/design/map-demo-5d.html` / `shots/round3-demo.png`  
+**Статус:** РЕАЛИЗОВАНО НО НЕ ПРИНЯТО (верификация стенда — Claude)
+
+### Исправления
+
+| # | Что |
+|---|-----|
+| 1 | Подписи подсетей: объект панели («Офис») или адрес; вторая строка `CIDR · N адр.`; одиночный адрес — сам адрес |
+| 2 | Размеры узлов при zoom≈1: хост 36, подсеть 38, интернет 46; `fit` не ниже 0.85 при ≤40 узлах; `minZoom` 0.35 / `maxZoom` 2.5 |
+| 3 | Раскладка ≤40: preset — внешние слева колонкой, хосты справа (compound-группы); >40 — fcose |
+| 4 | Подписи связей при >15 — класс `labels-throttled` / hover / select / zoom≥1.2 (не `ed.style` на каждую) |
+| 5 | Толщина связи `mapData(cnt, 1, 20000, 1.5, 6)`; стрелка; цвета классами `ok/deny/none/closing` |
+| 6 | `MapSelectionState` — порты = текущее выделение (не накопление); `ReloadAsync` чистит выделение |
+| 7 | `fit` при закрытии панели только если панель была открыта; Esc игнорируется при `.modal-backdrop` / фокусе в input |
+| 8 | Стили связей — классы в stylesheet; `edge:selected` белая подсветка работает |
+| 9 | §23: JS-мост → `MapPageJsBridge` + `MapSelectionState` + `MapPage.Helpers`; `MapPage.razor` ≤500 |
+| 10 | Broadcast — по своим подсетям **источника** строки, не общим множеством |
+| 11 | При открытии панели — `cy.resize()` (`resize` export) |
+| 12 | `selectionType: 'additive'`; простой щелчок по связи — только панель (снятие выделения) |
+| 13 | `updateEdgeLabels` → смена режима классов один раз; hover — одна связь |
+| 14 | Комментарии: свой scope, устаревший `_gen`, `?host=`, черновики с сервера |
+
+### Сверка со скрином-эталоном (глазами)
+
+| Пункт | round3-demo.png | round4-panel.png | round4-groups.png |
+|-------|-----------------|------------------|-------------------|
+| Подписи подсетей | «Офис»+CIDR | «Офис\n192.168.0.0/24 · 16 адр.», одиночные IP без «сеть» | «Офис»/«VPN»+CIDR |
+| Размер хоста | ~30–36 | **36 px** (meta `__hostW`) | 36 |
+| Zoom после fit | — | **1.16** (≥0.85) | 1.42 |
+| Раскладка | внешние слева, группы справа | внешние слева, 3 хоста справа | compound web/db/РС |
+| Подписи связей при 25 | в демо ≤18 и подписаны | **скрыты** (25 рёбер) | 14 рёбер — подписи видны |
+| Толщина / стрелки | mapData | mapData + triangle | то же |
+
+Сырые meta скриншота (puppeteer): panel `{edges:25, zoom:1.16, hostW:36}`; groups `{edges:14, zoom:1.42, hostW:36}`.
+
+### Скриншоты
+
+| Файл | Содержание |
+|------|------------|
+| `round4-panel.png` | 3 хоста без групп, /24×16, 3 одиночных, Служебные, Интернет, 25 связей |
+| `round4-groups.png` | с группами как в образце |
+| `round4-synth.html` | генератор синтетики (для пересъёмки) |
+
+### Проверки (сырые числа)
+
+| Проверка | Числа |
+|----------|-------|
+| `dotnet build -c Release` | **0 Error(s), 0 Warning(s)** |
+| `dotnet test -c Release` | **Failed: 0, Passed: 324, Skipped: 1, Total: 325**, Duration ~1 m 14 s |
+| Stage5d Round4 | 4 теста (selection / label / broadcast-per-host / object label) — зелёные |
+| `tools\publish.ps1` | `dist/0.11.5/` |
+| `dist/` | оставлены **0.11.4** и **0.11.5** |
+
+### Размеры (§23)
+
+| Файл | строк |
+|------|-------|
+| `MapPage.razor` | 486 |
+| `MapPageJsBridge.cs` | 122 |
+| `MapSelectionState.cs` | 48 |
+| `map.js` | 461 |
+| `ConnectionMapNodeBuilder.cs` | 257 |
+| `ConnectionMapGraphBuilder.cs` | 115 |
+| `ConnectionMapService.cs` | 356 (чуть >350 — запрос объектов адресов) |
+
+### Хвосты
+
+- Живая сверка стенда — Claude (§26).
+- `graphify update .` через обёртку: «No code files found» (query работает).
+
+### Не делалось
+
+- push, merge в main, деплой на лабу.

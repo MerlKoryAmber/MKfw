@@ -86,39 +86,39 @@
     <div class="map-wrap">
         <div class="map-stage">
             <div id="cy-map" class="map-cy"></div>
-            @if (_selEdges.Count > 0)
+            @if (_selection.EdgeCount > 0)
             {
-                <MapSelectionFloat EdgeCount="@_selEdges.Count" PortCount="@_portSelected.Count"
+                <MapSelectionFloat EdgeCount="@_selection.EdgeCount" PortCount="@_selection.PortCount"
                                    CanCreate="@_canCreate" OnCreate="OpenDraftsAsync" OnClear="ClearSelectionAsync" />
             }
             @if (_loading)
             {
                 <p class="muted" style="position:absolute;left:12px;bottom:8px;margin:0;z-index:5;">Загрузка…</p>
             }
-            else if (!string.IsNullOrEmpty(_graph?.EmptyReasonRu) && (_graph.Edges.Count == 0) && _sideHost is null && _sideEdge is null)
+            else if (!string.IsNullOrEmpty(_graph?.EmptyReasonRu) && (_graph.Edges.Count == 0) && _jsBridge.SideHost is null && _jsBridge.SideEdge is null)
             {
                 <p class="muted" style="position:absolute;left:12px;bottom:8px;margin:0;z-index:5;">@_graph.EmptyReasonRu</p>
             }
         </div>
-        @if (_sideHost is not null || _sideEdge is not null)
+        @if (_jsBridge.SideHost is not null || _jsBridge.SideEdge is not null)
         {
             <aside class="map-side">
                 <button type="button" class="map-side-close" title="Закрыть" aria-label="Закрыть" @onclick="ClearSideAsync">×</button>
-                @if (_sideHost is not null)
+                @if (_jsBridge.SideHost is not null)
                 {
-                    <MapHostSidePanel Node="@_sideHost" Graph="@_graph" View="@_view" CanCreate="@_canCreate"
-                                      Selected="@_portSelected" OnToggle="TogglePort"
+                    <MapHostSidePanel Node="@_jsBridge.SideHost" Graph="@_graph" View="@_view" CanCreate="@_canCreate"
+                                      Selected="@_selection.PortKeys" OnToggle="TogglePort"
                                       OnExpandGroup="ExpandGroupAsync" OnClose="ClearSideAsync" />
                 }
-                else if (_sideEdge is not null)
+                else if (_jsBridge.SideEdge is not null)
                 {
-                    <MapEdgeSidePanel Edge="@_sideEdge" View="@_view" CanCreate="@_canCreate"
-                                      Selected="@_portSelected" OnToggle="TogglePort" OnClose="ClearSideAsync" />
+                    <MapEdgeSidePanel Edge="@_jsBridge.SideEdge" View="@_view" CanCreate="@_canCreate"
+                                      Selected="@_selection.PortKeys" OnToggle="TogglePort" OnClose="ClearSideAsync" />
                 }
-                @if (_canCreate && _sideHost is null && _sideEdge is not null)
+                @if (_canCreate && _jsBridge.SideHost is null && _jsBridge.SideEdge is not null)
                 {
                     <p style="margin-top:12px;">
-                        <button type="button" class="btn btn-primary" disabled="@(_portSelected.Count == 0)" @onclick="OpenDraftsAsync">
+                        <button type="button" class="btn btn-primary" disabled="@(_selection.PortCount == 0)" @onclick="OpenDraftsAsync">
                             Создать правила…
                         </button>
                     </p>
@@ -139,12 +139,6 @@
 
 @code {
     private const string MultiGroup = "multi";
-
-    private static readonly JsonSerializerOptions JsonOpts = new()
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        PropertyNameCaseInsensitive = true,
-    };
 
     private IJSObjectReference? _module;
     private DotNetObjectReference<MapPage>? _self;
@@ -171,10 +165,8 @@
     private string _actor = "";
     private UserRole _actorRole = UserRole.ReadOnly;
     private bool _canCreate;
-    private MapSideNode? _sideHost;
-    private MapSideEdge? _sideEdge;
-    private List<MapSideEdge> _selEdges = [];
-    private readonly HashSet<string> _portSelected = [];
+    private readonly MapSelectionState _selection = new();
+    private MapPageJsBridge _jsBridge = null!;
     private bool _draftsVisible;
     private List<HostRuleDraft> _drafts = [];
     private List<Guid?> _draftHostIds = [];
@@ -182,6 +174,13 @@
 
     protected override async Task OnInitializedAsync()
     {
+        _jsBridge = new MapPageJsBridge(
+            _selection,
+            (h, e) => h is not null || e is not null,
+            () => InvokeAsync(StateHasChanged),
+            () => _module,
+            v => _helpOpen = v,
+            EnrichSideNode);
         var auth = await AuthState.GetAuthenticationStateAsync();
         _actor = auth.User.Identity?.Name ?? "";
         _actorRole = PanelClaims.GetRole(auth.User) ?? UserRole.ReadOnly;
@@ -237,6 +236,7 @@
         });
     }
 
+    /// <summary>Параметры из адреса: <c>?group=</c>, <c>?host=</c>, <c>view=will</c>, <c>diff=1</c>.</summary>
     private void ApplyQueryString()
     {
         var q = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(Nav.ToAbsoluteUri(Nav.Uri).Query);
@@ -273,8 +273,8 @@
         _loading = true;
         _error = null;
         _ok = null;
-        _sideHost = null;
-        _sideEdge = null;
+        _jsBridge.SetSide(null, null);
+        _selection.Clear();
         StateHasChanged();
         try
         {
@@ -296,6 +296,7 @@
                 OnlyClosing = _onlyDiff,
             };
             ConnectionMapGraph graph;
+            // Свой scope — длинный BuildAsync не держит DbContext страницы; устаревший ответ отбрасывается по _gen.
             await using (var scope = ScopeFactory.CreateAsyncScope())
             {
                 var svc = scope.ServiceProvider.GetRequiredService<ConnectionMapService>();
@@ -313,10 +314,9 @@
                 _collapse = graph.CollapseApplied;
             }
 
-            _portSelected.Clear();
             if (_jsReady && _module is not null)
             {
-                await _module.InvokeVoidAsync("setGraph", JsonSerializer.Serialize(graph, JsonOpts), _view);
+                await _module.InvokeVoidAsync("setGraph", JsonSerializer.Serialize(graph, MapPageJson.Options), _view);
             }
         }
         catch (OperationCanceledException)
@@ -383,117 +383,54 @@
         await ReloadAsync();
     }
 
-    private string HostFilterLabel() =>
-        _graph?.Nodes.FirstOrDefault(n => n.HostId == _filterHostId)?.Label ?? "выбранный";
-
-    private void ResetHostFilter()
-    {
-        _filterHostId = null;
-        Nav.NavigateTo(Nav.GetUriWithQueryParameter("host", (string?)null), replace: true);
-    }
-
     private async Task ClearSideAsync()
     {
-        _sideHost = null;
-        _sideEdge = null;
+        _jsBridge.SetSide(null, null);
         if (_module is not null)
         {
             await _module.InvokeVoidAsync("fit");
         }
+
+        await InvokeAsync(StateHasChanged);
     }
 
     private async Task ClearSelectionAsync()
     {
-        _selEdges = [];
-        _portSelected.Clear();
+        _selection.Clear();
         if (_module is not null)
         {
             await _module.InvokeVoidAsync("clearSelection");
         }
+
+        await InvokeAsync(StateHasChanged);
     }
 
     private Task TogglePort((string Key, bool On) a)
     {
-        if (a.On) _portSelected.Add(a.Key); else _portSelected.Remove(a.Key);
+        _selection.TogglePort(a.Key, a.On);
         return Task.CompletedTask;
     }
 
     [JSInvokable]
-    public Task OnNodeClick(string json)
-    {
-        var n = JsonSerializer.Deserialize<MapSideNode>(json, JsonOpts);
-        if (n is not null && _graph?.Nodes.FirstOrDefault(x => x.Id == n.Id) is { } gn)
-        {
-            n.MonitorOnly = gn.MonitorOnly;
-            n.NowUnavailable = gn.NowUnavailable;
-            n.AmbiguousHosts = gn.AmbiguousHosts?.ToList() ?? n.AmbiguousHosts;
-            n.InternetMembers = gn.InternetMembers?.ToList() ?? n.InternetMembers;
-            n.Label = gn.Label;
-        }
-
-        _sideHost = n;
-        _sideEdge = null;
-        _helpOpen = false;
-        return InvokeAsync(StateHasChanged);
-    }
+    public Task OnNodeClick(string json) => _jsBridge.OnNodeClick(json, _graph);
 
     [JSInvokable]
-    public Task OnEdgeClick(string json)
-    {
-        _sideEdge = JsonSerializer.Deserialize<MapSideEdge>(json, JsonOpts);
-        _sideHost = null;
-        _helpOpen = false;
-        return InvokeAsync(StateHasChanged);
-    }
+    public Task OnEdgeClick(string json) => _jsBridge.OnEdgeClick(json);
 
     [JSInvokable]
-    public Task OnBackgroundClick()
-    {
-        _sideHost = null;
-        _sideEdge = null;
-        _helpOpen = false;
-        return InvokeAsync(async () =>
-        {
-            StateHasChanged();
-            if (_module is not null)
-            {
-                await _module.InvokeVoidAsync("fit");
-            }
-        });
-    }
+    public Task OnBackgroundClick() => _jsBridge.OnBackgroundClick();
 
     [JSInvokable]
-    public Task OnEscape()
-    {
-        _sideHost = null;
-        _sideEdge = null;
-        _helpOpen = false;
-        return InvokeAsync(async () =>
-        {
-            StateHasChanged();
-            if (_module is not null)
-            {
-                await _module.InvokeVoidAsync("fit");
-            }
-        });
-    }
+    public Task OnEscape() => _jsBridge.OnEscape();
 
     [JSInvokable]
-    public Task OnSelectionChanged(string json)
-    {
-        _selEdges = JsonSerializer.Deserialize<List<MapSideEdge>>(json, JsonOpts) ?? [];
-        foreach (var p in _selEdges.SelectMany(e => e.Ports ?? []).Where(p => !p.IsOutbound))
-        {
-            _portSelected.Add(p.Key);
-        }
-
-        return InvokeAsync(StateHasChanged);
-    }
+    public Task OnSelectionChanged(string json) => _jsBridge.OnSelectionChanged(json);
 
     private async Task OpenDraftsAsync()
     {
         _error = null;
-        var ports = _graph is null ? [] : MapSvc.ResolvePortKeys(_graph, _portSelected);
+        // Состав портов для черновиков — с сервера по ключам, не из JS.
+        var ports = _graph is null ? [] : MapSvc.ResolvePortKeys(_graph, _selection.PortKeys);
         var (drafts, hostIds) = MapDraftFactory.Build(ports);
 
         if (drafts.Count == 0)
@@ -521,7 +458,7 @@
     private Task OnDraftsSaved(string msg)
     {
         _ok = msg;
-        _portSelected.Clear();
+        _selection.Clear();
         return Task.CompletedTask;
     }
 

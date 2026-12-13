@@ -11,7 +11,8 @@ internal static class ConnectionMapNodeBuilder
         bool collapse,
         ConnectionMapGraphBuilder.BuildResult build,
         IReadOnlyDictionary<string, IReadOnlyList<Guid>> ipToHosts,
-        IReadOnlyDictionary<Guid, string>? hostNames = null)
+        IReadOnlyDictionary<Guid, string>? hostNames = null,
+        IReadOnlyList<NetObject>? addressObjects = null)
     {
         var ids = new HashSet<string>(StringComparer.Ordinal);
         foreach (var e in edges)
@@ -20,7 +21,7 @@ internal static class ConnectionMapNodeBuilder
             ids.Add(e.Target);
         }
 
-        var addrCounts = CountRemoteAddresses(build, ipToHosts);
+        var addrCounts = CountRemoteAddresses(build, contexts, ipToHosts);
         var nodes = new List<MapNodeDto>();
         var internetMembers = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
 
@@ -120,7 +121,7 @@ internal static class ConnectionMapNodeBuilder
                 {
                     Id = id,
                     Kind = "subnet",
-                    Label = $"сеть\n{n} адр.",
+                    Label = ConnectionMapSubnetLabels.ForSubnet(display, n, addressObjects),
                     MemberCount = n,
                 });
             }
@@ -154,9 +155,10 @@ internal static class ConnectionMapNodeBuilder
         {
             foreach (var row in build.Rows)
             {
+                var rowBc = BroadcastsForRow(build, contexts, row.HostId);
                 var rid = ConnectionMapEndpoint.ResolveRemoteNodeId(
                     row.RemoteAddress, ipToHosts, build.PrivateCollapseMap, out _, out _, out var bucket,
-                    build.KnownBroadcasts);
+                    rowBc);
                 if (rid != ConnectionMapEndpoint.InternetId || bucket is null)
                 {
                     continue;
@@ -211,16 +213,31 @@ internal static class ConnectionMapNodeBuilder
     }
 
     /// <summary>Уникальные удалённые адреса по id узла (для подписи «N адр.»).</summary>
+    private static IReadOnlySet<string> BroadcastsForRow(
+        ConnectionMapGraphBuilder.BuildResult build,
+        Dictionary<Guid, ConnectionMapHostContext> contexts,
+        Guid hostId)
+    {
+        if (contexts.TryGetValue(hostId, out var ctx))
+        {
+            return ConnectionMapSubnetLabels.BroadcastsForHost(ctx);
+        }
+
+        return build.KnownBroadcasts;
+    }
+
     private static Dictionary<string, int> CountRemoteAddresses(
         ConnectionMapGraphBuilder.BuildResult build,
+        Dictionary<Guid, ConnectionMapHostContext> contexts,
         IReadOnlyDictionary<string, IReadOnlyList<Guid>> ipToHosts)
     {
         var sets = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         foreach (var row in build.Rows)
         {
+            var rowBc = BroadcastsForRow(build, contexts, row.HostId);
             var rid = ConnectionMapEndpoint.ResolveRemoteNodeId(
                 row.RemoteAddress, ipToHosts, build.PrivateCollapseMap, out _, out _, out _,
-                build.KnownBroadcasts);
+                rowBc);
             if (rid is null || string.IsNullOrWhiteSpace(row.RemoteAddress))
             {
                 continue;
