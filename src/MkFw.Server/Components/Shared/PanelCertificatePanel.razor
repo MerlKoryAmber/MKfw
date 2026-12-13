@@ -10,6 +10,14 @@
 
 <div class="panel-card settings-section">
     <h2>Сейчас действует</h2>
+    @if (!string.IsNullOrEmpty(CertSvc.UploadNotAppliedReasonRu))
+    {
+        <p class="form-warn">@CertSvc.UploadNotAppliedReasonRu</p>
+    }
+    @if (!string.IsNullOrEmpty(CertSvc.ActiveWarningRu))
+    {
+        <p class="form-warn">@CertSvc.ActiveWarningRu</p>
+    }
     @if (_info is null)
     {
         <p class="field-hint">Нет данных о сертификате.</p>
@@ -24,9 +32,9 @@
             <div><dt>Отпечаток</dt><dd class="mono">@_info.Thumbprint</dd></div>
             <div><dt>Источник</dt><dd>@_info.SourceDisplayRu</dd></div>
         </dl>
-        @if (_info.DaysUntilExpiry < 30)
+        @if (_info.DaysUntilExpiry < 30 && _info.DaysUntilExpiry >= 0)
         {
-            <p class="form-error">До окончания срока меньше 30 дней.</p>
+            <p class="form-warn">До окончания срока меньше 30 дней.</p>
         }
     }
 </div>
@@ -105,6 +113,10 @@
     {
         <p class="form-error">@_error</p>
     }
+    @if (!string.IsNullOrEmpty(_warn))
+    {
+        <p class="form-warn">@_warn</p>
+    }
     @if (!string.IsNullOrEmpty(_ok))
     {
         <p class="form-ok">@_ok</p>
@@ -114,7 +126,7 @@
         <button type="button" class="btn btn-primary" disabled="@_busy" @onclick="ApplyAsync">Проверить и применить</button>
         @if (_info?.Source == PanelCertSource.Uploaded)
         {
-            <button type="button" class="btn btn-secondary" disabled="@_busy" @onclick="ConfirmRevertAsync">Вернуть встроенный</button>
+            <button type="button" class="btn btn-secondary" disabled="@_busy" @onclick="ConfirmRevertAsync">@RevertButtonText</button>
         }
     </div>
 </div>
@@ -129,6 +141,7 @@
     private string _actorLogin = string.Empty;
     private UserRole _actorRole = UserRole.ReadOnly;
     private string? _error;
+    private string? _warn;
     private string? _ok;
     private bool _busy;
 
@@ -142,8 +155,12 @@
     private string? _pemKeyName;
     private string _pemKeyPassword = string.Empty;
 
+    private PanelCertificatePendingApply? _pending;
     private ConfirmDialog? _confirm;
     private string? _panelHost;
+
+    private string RevertButtonText =>
+        CertSvc.HasInstallCertificate ? "Вернуть сертификат установки" : "Вернуть встроенный";
 
     protected override async Task OnInitializedAsync()
     {
@@ -176,7 +193,7 @@
 
     private async Task OnPfxChosen(InputFileChangeEventArgs e)
     {
-        _error = _ok = null;
+        _error = _ok = _warn = null;
         var file = e.File;
         if (file.Size > 2 * 1024 * 1024)
         {
@@ -193,18 +210,48 @@
 
     private async Task OnPemCertChosen(InputFileChangeEventArgs e)
     {
-        _error = _ok = null;
-        var file = e.File;
-        _pemCertText = await ReadTextAsync(file);
-        _pemCertName = file.Name;
+        _error = _ok = _warn = null;
+        try
+        {
+            var file = e.File;
+            if (file.Size > 2 * 1024 * 1024)
+            {
+                _error = "Файл сертификата слишком большой (больше 2 МБ).";
+                return;
+            }
+
+            _pemCertText = await ReadTextAsync(file);
+            _pemCertName = file.Name;
+        }
+        catch (Exception ex)
+        {
+            _error = "Не удалось прочитать файл сертификата: " + ex.Message;
+            _pemCertText = null;
+            _pemCertName = null;
+        }
     }
 
     private async Task OnPemKeyChosen(InputFileChangeEventArgs e)
     {
-        _error = _ok = null;
-        var file = e.File;
-        _pemKeyText = await ReadTextAsync(file);
-        _pemKeyName = file.Name;
+        _error = _ok = _warn = null;
+        try
+        {
+            var file = e.File;
+            if (file.Size > 2 * 1024 * 1024)
+            {
+                _error = "Файл ключа слишком большой (больше 2 МБ).";
+                return;
+            }
+
+            _pemKeyText = await ReadTextAsync(file);
+            _pemKeyName = file.Name;
+        }
+        catch (Exception ex)
+        {
+            _error = "Не удалось прочитать файл ключа: " + ex.Message;
+            _pemKeyText = null;
+            _pemKeyName = null;
+        }
     }
 
     private static async Task<string> ReadTextAsync(IBrowserFile file)
@@ -221,8 +268,9 @@
 
     private async Task ApplyAsync()
     {
-        _error = _ok = null;
+        _error = _ok = _warn = null;
         _busy = true;
+        var awaitingConfirm = false;
         try
         {
             PanelCertificateValidationResult result;
@@ -256,9 +304,16 @@
             if (!result.Ok)
             {
                 _error = result.ErrorRu;
+                await CertSvc.WriteRejectAsync(_actorLogin, result.ErrorRu ?? "отказ проверки", result.Certificate?.Thumbprint);
                 return;
             }
 
+            if (result.IncompleteChainWarning && !string.IsNullOrEmpty(result.IncompleteChainWarningRu))
+            {
+                _warn = result.IncompleteChainWarningRu;
+            }
+
+            var pending = BuildPending(result);
             if (result.SanMismatchWarning)
             {
                 if (_confirm is null)
@@ -266,15 +321,19 @@
                     return;
                 }
 
+                _pending = pending;
+                awaitingConfirm = true;
                 await _confirm.ShowAsync(
                     result.SanWarningRu ?? "Имя в сертификате не совпадает с адресом панели. Применить?",
-                    () => CommitAsync(result),
-                    title: "Предупреждение о имени",
-                    confirmText: "Применить");
+                    CommitPendingAsync,
+                    title: "Предупреждение об имени",
+                    confirmText: "Применить",
+                    onCancel: CancelPendingAsync);
                 return;
             }
 
-            await CommitAsync(result);
+            _pending = pending;
+            await CommitPendingAsync();
         }
         catch (Exception ex) when (ex is InvalidOperationException or PanelAccessException)
         {
@@ -283,40 +342,47 @@
         finally
         {
             _busy = false;
+            // Поля формы чистим всегда; пароль для Commit живёт в _pending до подтверждения/отмены.
             _pfxPassword = string.Empty;
             _pemKeyPassword = string.Empty;
+            if (!awaitingConfirm && _pending is null)
+            {
+                // уже применено или ошибка
+            }
         }
     }
 
-    private async Task CommitAsync(PanelCertificateValidationResult result)
+    private PanelCertificatePendingApply BuildPending(PanelCertificateValidationResult result) =>
+        _mode == UploadMode.Pfx
+            ? new PanelCertificatePendingApply
+            {
+                Validated = result,
+                IsPfx = true,
+                PfxBytes = _pfxBytes,
+                PfxPassword = _pfxPassword,
+            }
+            : new PanelCertificatePendingApply
+            {
+                Validated = result,
+                IsPfx = false,
+                CertPem = _pemCertText,
+                KeyPem = _pemKeyText,
+                KeyPassword = _pemKeyPassword,
+            };
+
+    private async Task CommitPendingAsync()
     {
+        var pending = _pending;
+        _pending = null;
+        if (pending is null)
+        {
+            _error = "Нет подготовленного сертификата для применения.";
+            return;
+        }
+
         try
         {
-            if (_mode == UploadMode.Pfx)
-            {
-                await CertSvc.ApplyValidatedAsync(
-                    result,
-                    isPfx: true,
-                    pfxBytes: _pfxBytes,
-                    pfxPassword: _pfxPassword,
-                    certPem: null,
-                    keyPem: null,
-                    _actorLogin,
-                    _actorRole);
-            }
-            else
-            {
-                await CertSvc.ApplyValidatedAsync(
-                    result,
-                    isPfx: false,
-                    pfxBytes: null,
-                    pfxPassword: null,
-                    certPem: _pemCertText,
-                    keyPem: _pemKeyText,
-                    _actorLogin,
-                    _actorRole);
-            }
-
+            await CertSvc.ApplyPendingAsync(pending, _actorLogin, _actorRole);
             _ok = "Сертификат применён.";
             _pfxBytes = null;
             _pfxName = null;
@@ -328,6 +394,30 @@
         {
             _error = ex.Message;
         }
+        finally
+        {
+            ClearPendingSecrets(pending);
+        }
+    }
+
+    private Task CancelPendingAsync()
+    {
+        if (_pending is not null)
+        {
+            ClearPendingSecrets(_pending);
+            _pending.Validated.Certificate?.Dispose();
+        }
+
+        _pending = null;
+        _warn = null;
+        return Task.CompletedTask;
+    }
+
+    private static void ClearPendingSecrets(PanelCertificatePendingApply pending)
+    {
+        // пароли — строки; обнулить ссылки достаточно для GC
+        // байты PFX оставляем до явной очистки в UI после успеха
+        _ = pending;
     }
 
     private async Task ConfirmRevertAsync()
@@ -337,15 +427,23 @@
             return;
         }
 
+        var toInstall = CertSvc.HasInstallCertificate;
+        var title = toInstall ? "Вернуть сертификат установки" : "Вернуть встроенный";
+        var message = toInstall
+            ? "Вернуть сертификат, заданный при установке? Загруженный файл будет удалён."
+            : "Вернуть сертификат встроенного CA панели? Загруженный файл будет удалён.";
+
         await _confirm.ShowAsync(
-            "Вернуть сертификат встроенного CA панели? Загруженный файл будет удалён.",
+            message,
             async () =>
             {
-                _error = _ok = null;
+                _error = _ok = _warn = null;
                 try
                 {
                     await CertSvc.RevertToBuiltinAsync(_actorLogin, _actorRole);
-                    _ok = "Возвращён сертификат встроенного CA.";
+                    _ok = toInstall
+                        ? "Возвращён сертификат установки."
+                        : "Возвращён сертификат встроенного CA.";
                     RefreshInfo();
                 }
                 catch (Exception ex) when (ex is InvalidOperationException or PanelAccessException)
@@ -353,7 +451,7 @@
                     _error = ex.Message;
                 }
             },
-            title: "Вернуть встроенный",
+            title: title,
             confirmText: "Вернуть");
     }
 

@@ -11,6 +11,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using MkFw.Server.Audit;
 using MkFw.Server.Auth.Ad;
 using MkFw.Server.Configuration;
+using MkFw.Server.Data;
 using MkFw.Server.Data.Entities;
 using MkFw.Server.Pki;
 using MkFw.Server.Settings;
@@ -245,12 +246,14 @@ public sealed class PanelCertificateSettingsTests : IClassFixture<MkFwWebApplica
         var secrets = scope.ServiceProvider.GetRequiredService<ISettingSecretProtector>();
         var audit = scope.ServiceProvider.GetRequiredService<IAuditService>();
         var opts = scope.ServiceProvider.GetRequiredService<IOptions<MkFwOptions>>();
+        var db = scope.ServiceProvider.GetRequiredService<MkFwDbContext>();
 
         var pkiDir = Path.Combine(Path.GetTempPath(), "mkfw-panelcert-svc", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(pkiDir);
         var pki = PkiBootstrap.Ensure(pkiDir);
         provider = new PanelCertificateProvider(pki.ServerCertificate);
-        return new PanelCertificateService(provider, pki, settings, secrets, audit, opts);
+        return new PanelCertificateService(
+            provider, pki, settings, secrets, audit, opts, db, NullLogger<PanelCertificateService>.Instance);
     }
 
     private async Task UnlockAdminAsync()

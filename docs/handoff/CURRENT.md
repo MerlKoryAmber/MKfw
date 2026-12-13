@@ -1,14 +1,18 @@
 # Handoff — MK FW
 
-## 13.12.2026 ~15:50 МСК — пользователи в настройках + сертификат панели: РЕАЛИЗОВАНО НО НЕ ПРИНЯТО — ветка, без push
+## 13.12.2026 ~16:05 МСК — сертификат панели раунд 2: РЕАЛИЗОВАНО НО НЕ ПРИНЯТО — ветка, без push
 
-**Срез:** Cursor-строитель, ветка `feature/settings-users-cert`, версия **0.11.0**, `dist/0.11.0/`. ТЗ `docs/cursor/TASK-cursor-settings-users-cert.md`, отчёт `docs/agent_reports/settings-users-cert/REPORT.md`. Стенд/лаба/main/push — не трогали.
+**Срез:** Cursor-строитель, ветка `feature/settings-users-cert`, версия **0.11.1**, `dist/0.11.1/`. ТЗ `docs/cursor/TASK-cursor-settings-users-cert-round2.md`, отчёт `docs/agent_reports/settings-users-cert/REPORT.md` (раздел «Раунд 2»). Стенд/лаба/main/push — не трогали.
 
-**Сделано:** меню «Пользователи» убрано; вкладка Settings → Пользователи (`UsersPanel`); `/users` → `/settings?tab=users`; вкладка «Сертификат панели» (PFX/PEM, `.file-pick`, hot-swap Kestrel, Data Protection пароля, audit); приоритет uploaded > install > builtin.
+**Сделано (р.2):** пароль PFX в `PanelCertificatePendingApply` до Confirm; ActorGuard первой строкой; цепочка/лист PEM; reject в UI; LoadStored с причиной; Kestrel `PanelHttpsExtensions`; LOW (SslContext cache, 600/700, SemaphoreSlim, тексты, tabs scroll). Тесты Round2: 9; полный suite 311+1 skip; build 0/0.
 
-**Хвосты:** graphify через `tools\graphify.ps1` — **нет** (python tool не установлен; fallback на `graphify.exe` → `uv trampoline failed to canonicalize script path`); верификация — Claude Code (§26); живая загрузка сертификата на стенде — владелец.
+**Хвосты:** живая загрузка на стенде — владелец; верификация — Claude Code (§26).
 
-**Не делать:** коммит уже на ветке по ТЗ; push/мерж/деплой без команды.
+**Не делать:** push/мерж/деплой без команды.
+
+## 13.12.2026 ~15:50 МСК — пользователи в настройках + сертификат панели: РЕАЛИЗОВАНО НО НЕ ПРИНЯТО — ветка (архив р.1)
+
+**Срез:** версия **0.11.0**, `dist/0.11.0/`. ТЗ `TASK-cursor-settings-users-cert.md`. См. раунд 2 выше.
 
 ## 13.12.2026 ~15:40 МСК — этап 5d (карта связей): РЕАЛИЗОВАНО НО НЕ ПРИНЯТО — влит в main
 

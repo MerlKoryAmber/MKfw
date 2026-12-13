@@ -66,7 +66,16 @@ public static class PanelCertificateValidator
                 "Браузер покажет предупреждение. Применить всё равно?";
         }
 
-        return PanelCertificateValidationResult.Success(certificate, chain, sanMismatch, sanWarning);
+        _ = PanelCertificateMaterial.TryBuildChainOrder(certificate, chain, out var incompleteRu);
+        var incomplete = incompleteRu is not null;
+
+        return PanelCertificateValidationResult.Success(
+            certificate,
+            chain,
+            sanMismatch,
+            sanWarning,
+            incomplete,
+            incompleteRu);
     }
 
     public static bool HasServerAuth(X509Certificate2 certificate)

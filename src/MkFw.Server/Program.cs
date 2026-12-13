@@ -184,22 +184,8 @@ if (!isTesting)
     {
         options.ListenAnyIP(mkfwOptions.PanelPort, listen =>
         {
-            // Селектор + SslStreamCertificateContext — подмена сертификата без перезапуска.
-            listen.UseHttps(new TlsHandshakeCallbackOptions
-            {
-                OnConnection = context =>
-                {
-                    var snap = panelCertProvider.Current;
-                    var ssl = new SslServerAuthenticationOptions
-                    {
-                        ServerCertificateContext = SslStreamCertificateContext.Create(
-                            snap.Certificate,
-                            snap.Chain,
-                            offline: true),
-                    };
-                    return new ValueTask<SslServerAuthenticationOptions>(ssl);
-                },
-            });
+            // Селектор + кэш SslStreamCertificateContext — подмена без перезапуска (см. PanelHttpsExtensions).
+            listen.UsePanelCertificateHttps(panelCertProvider);
         });
 
         options.ListenAnyIP(mkfwOptions.AgentPort, listen =>

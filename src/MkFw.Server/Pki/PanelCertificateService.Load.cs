@@ -1,0 +1,211 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using MkFw.Server.Audit;
+
+namespace MkFw.Server.Pki;
+
+public sealed partial class PanelCertificateService
+{
+    public async Task LoadStoredAsync(CancellationToken cancellationToken = default)
+    {
+        _uploadNotAppliedReasonRu = null;
+
+        var metaRaw = await settings.GetStringAsync(MetaKey, cancellationToken).ConfigureAwait(false);
+        PanelCertMeta? meta = null;
+        if (!string.IsNullOrWhiteSpace(metaRaw))
+        {
+            try
+            {
+                meta = JsonSerializer.Deserialize<PanelCertMeta>(metaRaw);
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "Метаданные сертификата панели повреждены");
+                meta = null;
+            }
+        }
+
+        if (meta is not null
+            && string.Equals(meta.Source, nameof(PanelCertSource.Uploaded), StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                var loaded = await LoadUploadedFromDiskAsync(meta, cancellationToken).ConfigureAwait(false);
+                if (loaded is not null)
+                {
+                    if (loaded.DaysUntilExpiry < 0)
+                    {
+                        var expiredMsg =
+                            $"Загруженный сертификат истёк ({loaded.NotAfter:dd.MM.yyyy}) — предупреждение при старте.";
+                        logger.LogWarning("{Message}", expiredMsg);
+                        _activeWarningRu =
+                            $"Срок действия загруженного сертификата истёк ({loaded.NotAfter:dd.MM.yyyy}).";
+                        await WriteRejectAsync("system", expiredMsg, loaded.Thumbprint, cancellationToken)
+                            .ConfigureAwait(false);
+                    }
+
+                    provider.Replace(loaded);
+                    RefreshActiveWarning(provider.Current);
+                    return;
+                }
+
+                await FailUploadedAsync(
+                        "файлы загруженного сертификата отсутствуют",
+                        meta.Thumbprint,
+                        cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                var reason = DescribeLoadFailure(ex);
+                logger.LogWarning(ex, "Загруженный сертификат панели не применён при старте: {Reason}", reason);
+                await FailUploadedAsync(reason, meta.Thumbprint, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        FallBackToInstallOrBuiltin();
+    }
+
+    private async Task FailUploadedAsync(string reason, string? thumbprint, CancellationToken cancellationToken)
+    {
+        var message = "загруженный сертификат не применён при старте: " + reason;
+        _uploadNotAppliedReasonRu = message;
+        await WriteRejectAsync("system", message, thumbprint, cancellationToken).ConfigureAwait(false);
+    }
+
+    private void FallBackToInstallOrBuiltin()
+    {
+        var install = TryLoadInstall(options.Value);
+        if (install is not null)
+        {
+            provider.Replace(install);
+            RefreshActiveWarning(provider.Current);
+            return;
+        }
+
+        provider.Replace(new PanelCertificateInfo
+        {
+            Certificate = pki.ServerCertificate,
+            Source = PanelCertSource.Builtin,
+        });
+        RefreshActiveWarning(provider.Current);
+    }
+
+    private async Task<PanelCertificateInfo?> LoadUploadedFromDiskAsync(
+        PanelCertMeta meta,
+        CancellationToken cancellationToken)
+    {
+        var pkiDir = pki.PkiDirectory;
+        var pfxPath = Path.Combine(pkiDir, PanelCertificateMaterial.UploadedPfxFileName);
+        var certPath = Path.Combine(pkiDir, PanelCertificateMaterial.UploadedCertPemFileName);
+        var keyPath = Path.Combine(pkiDir, PanelCertificateMaterial.UploadedKeyPemFileName);
+
+        if (string.Equals(meta.Format, "pfx", StringComparison.OrdinalIgnoreCase) && File.Exists(pfxPath)
+            || File.Exists(pfxPath) && !File.Exists(certPath))
+        {
+            if (!File.Exists(pfxPath))
+            {
+                return null;
+            }
+
+            var rawPassword = await settings.GetStringAsync(PfxPasswordKey, cancellationToken).ConfigureAwait(false);
+            string? password;
+            if (string.IsNullOrEmpty(rawPassword))
+            {
+                password = null;
+            }
+            else
+            {
+                password = secrets.Unprotect(rawPassword);
+                if (password is null)
+                {
+                    throw new InvalidOperationException(
+                        "не удалось расшифровать пароль PFX (ключ Data Protection потерян или сменён)");
+                }
+            }
+
+            byte[] bytes;
+            try
+            {
+                bytes = await File.ReadAllBytesAsync(pfxPath, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                throw new InvalidOperationException("повреждён или недоступен файл PFX", ex);
+            }
+
+            if (bytes.Length < 4 || bytes[0] == 0 && bytes[1] == 0)
+            {
+                throw new InvalidOperationException("повреждён файл PFX");
+            }
+
+            try
+            {
+                var (cert, chain) = PanelCertificateMaterial.LoadPfx(bytes, password, durable: true);
+                return new PanelCertificateInfo
+                {
+                    Certificate = cert,
+                    Chain = chain,
+                    Source = PanelCertSource.Uploaded,
+                    UploadedBy = meta.UploadedBy,
+                    UploadedAt = meta.UploadedAtUtc,
+                };
+            }
+            catch (InvalidOperationException ex)
+            {
+                throw new InvalidOperationException("не удалось открыть PFX: " + ex.Message, ex);
+            }
+        }
+
+        if (File.Exists(certPath) && File.Exists(keyPath))
+        {
+            try
+            {
+                var certPem = await File.ReadAllTextAsync(certPath, cancellationToken).ConfigureAwait(false);
+                var keyPem = await File.ReadAllTextAsync(keyPath, cancellationToken).ConfigureAwait(false);
+                // Legacy PEM: ключ мог быть открытым; если защищён DP-обёрткой — снимем.
+                if (secrets.LooksProtected(keyPem))
+                {
+                    keyPem = secrets.Unprotect(keyPem)
+                             ?? throw new InvalidOperationException(
+                                 "не удалось расшифровать PEM-ключ (ключ Data Protection потерян или сменён)");
+                }
+
+                var (cert, chain) = PanelCertificateMaterial.LoadPem(certPem, keyPem, keyPassword: null, durable: true);
+                return new PanelCertificateInfo
+                {
+                    Certificate = cert,
+                    Chain = chain,
+                    Source = PanelCertSource.Uploaded,
+                    UploadedBy = meta.UploadedBy,
+                    UploadedAt = meta.UploadedAtUtc,
+                };
+            }
+            catch (InvalidOperationException)
+            {
+                throw;
+            }
+            catch (CryptographicException ex)
+            {
+                throw new InvalidOperationException(
+                    "не удалось расшифровать PEM-ключ (ключ Data Protection потерян или сменён)", ex);
+            }
+            catch (Exception ex)
+            {
+                throw new InvalidOperationException("повреждены файлы PEM загруженного сертификата", ex);
+            }
+        }
+
+        return null;
+    }
+
+    private static string DescribeLoadFailure(Exception ex)
+    {
+        if (ex is InvalidOperationException ioe && !string.IsNullOrWhiteSpace(ioe.Message))
+        {
+            return ioe.Message;
+        }
+
+        return ex.GetType().Name + ": " + ex.Message;
+    }
+}

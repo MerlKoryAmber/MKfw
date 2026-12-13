@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using Microsoft.Extensions.Options;
@@ -5,6 +6,7 @@ using MkFw.Server.Audit;
 using MkFw.Server.Auth;
 using MkFw.Server.Auth.Ad;
 using MkFw.Server.Configuration;
+using MkFw.Server.Data;
 using MkFw.Server.Data.Entities;
 using MkFw.Server.Settings;
 using MkFw.Server.Users;
@@ -15,6 +17,15 @@ public interface IPanelCertificateService
 {
     PanelCertificateInfo GetCurrent();
 
+    /// <summary>Почему загруженный не действует (старт / повреждение) — для шапки вкладки.</summary>
+    string? UploadNotAppliedReasonRu { get; }
+
+    /// <summary>Предупреждения по действующему сертификату (срок и т.п.).</summary>
+    string? ActiveWarningRu { get; }
+
+    /// <summary>Есть сертификат установки — кнопка «Вернуть…» ведёт на него.</summary>
+    bool HasInstallCertificate { get; }
+
     PanelCertificateValidationResult ValidatePfx(byte[] pfxBytes, string? password, string? panelHostHint);
 
     PanelCertificateValidationResult ValidatePem(
@@ -22,6 +33,12 @@ public interface IPanelCertificateService
         string keyPem,
         string? keyPassword,
         string? panelHostHint);
+
+    Task WriteRejectAsync(
+        string actorLogin,
+        string reasonRu,
+        string? thumbprint = null,
+        CancellationToken cancellationToken = default);
 
     Task ApplyValidatedAsync(
         PanelCertificateValidationResult validated,
@@ -34,37 +51,69 @@ public interface IPanelCertificateService
         UserRole actorRole,
         CancellationToken cancellationToken = default);
 
+    Task ApplyPendingAsync(
+        PanelCertificatePendingApply pending,
+        string actorLogin,
+        UserRole actorRole,
+        CancellationToken cancellationToken = default);
+
     Task RevertToBuiltinAsync(string actorLogin, UserRole actorRole, CancellationToken cancellationToken = default);
 
     Task LoadStoredAsync(CancellationToken cancellationToken = default);
 }
 
-public sealed class PanelCertificateService(
+public sealed partial class PanelCertificateService(
     PanelCertificateProvider provider,
     PkiBootstrap pki,
     ISettingsService settings,
     ISettingSecretProtector secrets,
     IAuditService audit,
-    IOptions<MkFwOptions> options) : IPanelCertificateService
+    IOptions<MkFwOptions> options,
+    MkFwDbContext db,
+    ILogger<PanelCertificateService> logger) : IPanelCertificateService
 {
-    // Ключи — в SettingRegistry (CustomUi), группа «Сертификат панели».
     public static string MetaKey => SettingRegistry.PanelCertMetaKey;
     public static string PfxPasswordKey => SettingRegistry.PanelCertPfxPasswordKey;
 
-    public PanelCertificateInfo GetCurrent() => provider.Current;
+    private readonly SemaphoreSlim _mutateGate = new(1, 1);
+    private string? _uploadNotAppliedReasonRu;
+    private string? _activeWarningRu;
+
+    public string? UploadNotAppliedReasonRu => _uploadNotAppliedReasonRu;
+
+    public string? ActiveWarningRu => _activeWarningRu;
+
+    public bool HasInstallCertificate =>
+        !string.IsNullOrWhiteSpace(options.Value.PanelCertificatePath);
+
+    public PanelCertificateInfo GetCurrent()
+    {
+        var info = provider.Current;
+        RefreshActiveWarning(info);
+        return info;
+    }
 
     public PanelCertificateValidationResult ValidatePfx(byte[] pfxBytes, string? password, string? panelHostHint)
     {
         try
         {
-            var (cert, chain) = PanelCertificateMaterial.LoadPfx(pfxBytes, password);
-            var result = PanelCertificateValidator.ValidateLoaded(cert, chain, panelHostHint);
-            if (!result.Ok)
+            // EphemeralKeySet при проверке — где поддерживается (*nix). На Windows SslStream
+            // с ephemeral-ключом рвёт пробное рукопожатие → сразу durable (UserKeySet).
+            if (!OperatingSystem.IsWindows())
             {
-                cert.Dispose();
+                var (probe, probeChain) = PanelCertificateMaterial.LoadPfx(pfxBytes, password, durable: false);
+                using (probe)
+                {
+                    var probed = PanelCertificateValidator.ValidateLoaded(probe, probeChain, panelHostHint);
+                    if (!probed.Ok)
+                    {
+                        return probed;
+                    }
+                }
             }
 
-            return result;
+            var (cert, chain) = PanelCertificateMaterial.LoadPfx(pfxBytes, password, durable: true);
+            return PanelCertificateValidator.ValidateLoaded(cert, chain, panelHostHint);
         }
         catch (InvalidOperationException ex)
         {
@@ -80,19 +129,57 @@ public sealed class PanelCertificateService(
     {
         try
         {
-            var (cert, chain) = PanelCertificateMaterial.LoadPem(certPem, keyPem, keyPassword);
-            var result = PanelCertificateValidator.ValidateLoaded(cert, chain, panelHostHint);
-            if (!result.Ok)
+            if (!OperatingSystem.IsWindows())
             {
-                cert.Dispose();
+                var (probe, probeChain) = PanelCertificateMaterial.LoadPem(certPem, keyPem, keyPassword, durable: false);
+                using (probe)
+                {
+                    var probed = PanelCertificateValidator.ValidateLoaded(probe, probeChain, panelHostHint);
+                    if (!probed.Ok)
+                    {
+                        return probed;
+                    }
+                }
             }
 
-            return result;
+            var (cert, chain) = PanelCertificateMaterial.LoadPem(certPem, keyPem, keyPassword, durable: true);
+            return PanelCertificateValidator.ValidateLoaded(cert, chain, panelHostHint);
         }
         catch (InvalidOperationException ex)
         {
             return PanelCertificateValidationResult.Fail(ex.Message);
         }
+    }
+
+    public Task WriteRejectAsync(
+        string actorLogin,
+        string reasonRu,
+        string? thumbprint = null,
+        CancellationToken cancellationToken = default) =>
+        audit.WriteAsync(
+            string.IsNullOrWhiteSpace(actorLogin) ? "system" : actorLogin,
+            AuditActions.PanelCertReject,
+            thumbprint,
+            after: TruncateAudit(reasonRu),
+            cancellationToken: cancellationToken);
+
+    public Task ApplyPendingAsync(
+        PanelCertificatePendingApply pending,
+        string actorLogin,
+        UserRole actorRole,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(pending);
+        return ApplyValidatedAsync(
+            pending.Validated,
+            pending.IsPfx,
+            pending.PfxBytes,
+            pending.PfxPassword,
+            pending.CertPem,
+            pending.KeyPem,
+            actorLogin,
+            actorRole,
+            cancellationToken);
     }
 
     public async Task ApplyValidatedAsync(
@@ -106,83 +193,93 @@ public sealed class PanelCertificateService(
         UserRole actorRole,
         CancellationToken cancellationToken = default)
     {
-        EnsureAdmin(actorRole);
+        // Права по БД — первой строкой, до любых файловых операций.
+        await ActorGuard.RequirePermissionAsync(
+                db, actorLogin, actorRole, PanelPermissions.SettingsEdit, cancellationToken)
+            .ConfigureAwait(false);
 
         if (!validated.Ok || validated.Certificate is null)
         {
-            await audit.WriteAsync(
+            await WriteRejectAsync(
                     actorLogin,
-                    AuditActions.PanelCertReject,
+                    validated.ErrorRu ?? "отказ проверки",
                     validated.Certificate?.Thumbprint,
-                    after: validated.ErrorRu ?? "отказ проверки",
-                    cancellationToken: cancellationToken)
+                    cancellationToken)
                 .ConfigureAwait(false);
             throw new InvalidOperationException(validated.ErrorRu ?? "Сертификат не прошёл проверку.");
         }
 
-        var cert = validated.Certificate;
-        var chain = validated.Chain;
-        var pkiDir = pki.PkiDirectory;
-        Directory.CreateDirectory(pkiDir);
-
-        ClearUploadFiles(pkiDir);
-
-        if (isPfx)
+        await _mutateGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
         {
-            ArgumentNullException.ThrowIfNull(pfxBytes);
+            var cert = validated.Certificate;
+            var chain = validated.Chain;
+            var pkiDir = pki.PkiDirectory;
+            PanelCertificateMaterial.EnsurePkiDirectoryPermissions(pkiDir);
+
+            // Единый формат на диске: PFX + пароль в Data Protection (PEM тоже сохраняем как PFX).
+            byte[] storePfx;
+            string storePassword;
+            if (isPfx)
+            {
+                ArgumentNullException.ThrowIfNull(pfxBytes);
+                storePfx = pfxBytes;
+                storePassword = pfxPassword ?? string.Empty;
+            }
+            else
+            {
+                storePassword = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+                storePfx = PanelCertificateMaterial.ExportPfx(cert, chain, storePassword);
+            }
+
             var pfxPath = Path.Combine(pkiDir, PanelCertificateMaterial.UploadedPfxFileName);
-            await File.WriteAllBytesAsync(pfxPath, pfxBytes, cancellationToken).ConfigureAwait(false);
-            PanelCertificateMaterial.RestrictFilePermissions(pfxPath);
-            await settings.SetAsync(PfxPasswordKey, pfxPassword ?? string.Empty, actorLogin, actorRole, cancellationToken)
+            await PanelCertificateMaterial.WriteBytesAtomicAsync(pfxPath, storePfx, cancellationToken)
+                .ConfigureAwait(false);
+
+            // Пароль → метаданные (после атомарной записи файла).
+            await settings.SetAsync(PfxPasswordKey, storePassword, actorLogin, actorRole, cancellationToken)
+                .ConfigureAwait(false);
+
+            RemoveLegacyPemUploads(pkiDir);
+
+            var uploadedAt = DateTimeOffset.UtcNow;
+            var meta = new PanelCertMeta
+            {
+                Source = nameof(PanelCertSource.Uploaded),
+                Format = "pfx",
+                Thumbprint = cert.Thumbprint,
+                Subject = cert.Subject,
+                NotAfterUtc = cert.NotAfter.ToUniversalTime(),
+                UploadedBy = actorLogin,
+                UploadedAtUtc = uploadedAt,
+            };
+            await settings.SetAsync(MetaKey, JsonSerializer.Serialize(meta), actorLogin, actorRole, cancellationToken)
+                .ConfigureAwait(false);
+
+            provider.Replace(new PanelCertificateInfo
+            {
+                Certificate = cert,
+                Chain = chain,
+                Source = PanelCertSource.Uploaded,
+                UploadedBy = actorLogin,
+                UploadedAt = uploadedAt,
+            });
+
+            _uploadNotAppliedReasonRu = null;
+            RefreshActiveWarning(provider.Current);
+
+            await audit.WriteAsync(
+                    actorLogin,
+                    AuditActions.PanelCertUpload,
+                    cert.Thumbprint,
+                    after: $"{cert.Subject}; до {cert.NotAfter:dd.MM.yyyy}",
+                    cancellationToken: cancellationToken)
                 .ConfigureAwait(false);
         }
-        else
+        finally
         {
-            ArgumentException.ThrowIfNullOrEmpty(certPem);
-            ArgumentException.ThrowIfNullOrEmpty(keyPem);
-            var certPath = Path.Combine(pkiDir, PanelCertificateMaterial.UploadedCertPemFileName);
-            var keyPath = Path.Combine(pkiDir, PanelCertificateMaterial.UploadedKeyPemFileName);
-            // Сохраняем уже проверенный материал: цепочка + ключ без шифрования (каталог 600).
-            var leafPem = PanelCertificateMaterial.ExportLeafChainPem(cert, chain);
-            await File.WriteAllTextAsync(certPath, leafPem, cancellationToken).ConfigureAwait(false);
-            // Исходный ключ как загружен (может быть encrypted) — для надёжности экспортируем открытый PKCS8 из загруженного cert.
-            await File.WriteAllTextAsync(keyPath, ExportPrivateKeyPem(cert), cancellationToken).ConfigureAwait(false);
-            PanelCertificateMaterial.RestrictFilePermissions(certPath);
-            PanelCertificateMaterial.RestrictFilePermissions(keyPath);
-            await settings.SetAsync(PfxPasswordKey, string.Empty, actorLogin, actorRole, cancellationToken)
-                .ConfigureAwait(false);
+            _mutateGate.Release();
         }
-
-        var uploadedAt = DateTimeOffset.UtcNow;
-        var meta = new PanelCertMeta
-        {
-            Source = nameof(PanelCertSource.Uploaded),
-            Format = isPfx ? "pfx" : "pem",
-            Thumbprint = cert.Thumbprint,
-            Subject = cert.Subject,
-            NotAfterUtc = cert.NotAfter.ToUniversalTime(),
-            UploadedBy = actorLogin,
-            UploadedAtUtc = uploadedAt,
-        };
-        await settings.SetAsync(MetaKey, JsonSerializer.Serialize(meta), actorLogin, actorRole, cancellationToken)
-            .ConfigureAwait(false);
-
-        provider.Replace(new PanelCertificateInfo
-        {
-            Certificate = cert,
-            Chain = chain,
-            Source = PanelCertSource.Uploaded,
-            UploadedBy = actorLogin,
-            UploadedAt = uploadedAt,
-        });
-
-        await audit.WriteAsync(
-                actorLogin,
-                AuditActions.PanelCertUpload,
-                cert.Thumbprint,
-                after: $"{cert.Subject}; до {cert.NotAfter:dd.MM.yyyy}",
-                cancellationToken: cancellationToken)
-            .ConfigureAwait(false);
     }
 
     public async Task RevertToBuiltinAsync(
@@ -190,145 +287,116 @@ public sealed class PanelCertificateService(
         UserRole actorRole,
         CancellationToken cancellationToken = default)
     {
-        EnsureAdmin(actorRole);
-
-        ClearUploadFiles(pki.PkiDirectory);
-        await settings.SetAsync(PfxPasswordKey, string.Empty, actorLogin, actorRole, cancellationToken)
+        await ActorGuard.RequirePermissionAsync(
+                db, actorLogin, actorRole, PanelPermissions.SettingsEdit, cancellationToken)
             .ConfigureAwait(false);
 
-        var install = TryLoadInstall(options.Value);
-        if (install is not null)
+        await _mutateGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
         {
-            var metaInstall = new PanelCertMeta
-            {
-                Source = nameof(PanelCertSource.Install),
-                Format = "pem",
-                Thumbprint = install.Certificate.Thumbprint,
-                Subject = install.Certificate.Subject,
-                NotAfterUtc = install.Certificate.NotAfter.ToUniversalTime(),
-            };
-            await settings.SetAsync(MetaKey, JsonSerializer.Serialize(metaInstall), actorLogin, actorRole, cancellationToken)
+            ClearUploadFiles(pki.PkiDirectory);
+            await settings.SetAsync(PfxPasswordKey, string.Empty, actorLogin, actorRole, cancellationToken)
                 .ConfigureAwait(false);
-            provider.Replace(install);
+
+            var install = TryLoadInstall(options.Value);
+            if (install is not null)
+            {
+                var metaInstall = new PanelCertMeta
+                {
+                    Source = nameof(PanelCertSource.Install),
+                    Format = "pem",
+                    Thumbprint = install.Certificate.Thumbprint,
+                    Subject = install.Certificate.Subject,
+                    NotAfterUtc = install.Certificate.NotAfter.ToUniversalTime(),
+                };
+                await settings.SetAsync(MetaKey, JsonSerializer.Serialize(metaInstall), actorLogin, actorRole, cancellationToken)
+                    .ConfigureAwait(false);
+                provider.Replace(install);
+            }
+            else
+            {
+                var meta = new PanelCertMeta
+                {
+                    Source = nameof(PanelCertSource.Builtin),
+                    Format = "",
+                    Thumbprint = pki.ServerCertificate.Thumbprint,
+                    Subject = pki.ServerCertificate.Subject,
+                    NotAfterUtc = pki.ServerCertificate.NotAfter.ToUniversalTime(),
+                };
+                await settings.SetAsync(MetaKey, JsonSerializer.Serialize(meta), actorLogin, actorRole, cancellationToken)
+                    .ConfigureAwait(false);
+                provider.Replace(new PanelCertificateInfo
+                {
+                    Certificate = pki.ServerCertificate,
+                    Source = PanelCertSource.Builtin,
+                });
+            }
+
+            _uploadNotAppliedReasonRu = null;
+            RefreshActiveWarning(provider.Current);
+
+            await audit.WriteAsync(
+                    actorLogin,
+                    AuditActions.PanelCertRevert,
+                    provider.Current.Thumbprint,
+                    after: provider.Current.SourceDisplayRu,
+                    cancellationToken: cancellationToken)
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            _mutateGate.Release();
+        }
+    }
+
+    private void RefreshActiveWarning(PanelCertificateInfo info)
+    {
+        if (info.DaysUntilExpiry < 0)
+        {
+            _activeWarningRu =
+                $"Срок действия действующего сертификата истёк ({info.NotAfter:dd.MM.yyyy}).";
+        }
+        else if (info.DaysUntilExpiry < 30)
+        {
+            _activeWarningRu = "До окончания срока меньше 30 дней.";
         }
         else
         {
-            var meta = new PanelCertMeta
-            {
-                Source = nameof(PanelCertSource.Builtin),
-                Format = "",
-                Thumbprint = pki.ServerCertificate.Thumbprint,
-                Subject = pki.ServerCertificate.Subject,
-                NotAfterUtc = pki.ServerCertificate.NotAfter.ToUniversalTime(),
-            };
-            await settings.SetAsync(MetaKey, JsonSerializer.Serialize(meta), actorLogin, actorRole, cancellationToken)
-                .ConfigureAwait(false);
-            provider.Replace(new PanelCertificateInfo
-            {
-                Certificate = pki.ServerCertificate,
-                Source = PanelCertSource.Builtin,
-            });
+            _activeWarningRu = null;
         }
-
-        await audit.WriteAsync(
-                actorLogin,
-                AuditActions.PanelCertRevert,
-                provider.Current.Thumbprint,
-                after: provider.Current.SourceDisplayRu,
-                cancellationToken: cancellationToken)
-            .ConfigureAwait(false);
     }
 
-    public async Task LoadStoredAsync(CancellationToken cancellationToken = default)
+    private static void RemoveLegacyPemUploads(string pkiDir)
     {
-        // Приоритет: загруженный в панели > заданный при установке > встроенный.
-        var metaRaw = await settings.GetStringAsync(MetaKey, cancellationToken).ConfigureAwait(false);
-        PanelCertMeta? meta = null;
-        if (!string.IsNullOrWhiteSpace(metaRaw))
+        foreach (var name in new[]
+                 {
+                     PanelCertificateMaterial.UploadedCertPemFileName,
+                     PanelCertificateMaterial.UploadedKeyPemFileName,
+                 })
         {
-            try
+            var path = Path.Combine(pkiDir, name);
+            if (File.Exists(path))
             {
-                meta = JsonSerializer.Deserialize<PanelCertMeta>(metaRaw);
-            }
-            catch
-            {
-                meta = null;
+                try { File.Delete(path); } catch { /* best-effort */ }
             }
         }
-
-        if (meta is not null
-            && string.Equals(meta.Source, nameof(PanelCertSource.Uploaded), StringComparison.OrdinalIgnoreCase))
-        {
-            try
-            {
-                var loaded = await LoadUploadedFromDiskAsync(meta, cancellationToken).ConfigureAwait(false);
-                if (loaded is not null)
-                {
-                    provider.Replace(loaded);
-                    return;
-                }
-            }
-            catch
-            {
-                // падаем на install/builtin
-            }
-        }
-
-        var install = TryLoadInstall(options.Value);
-        if (install is not null)
-        {
-            provider.Replace(install);
-            return;
-        }
-
-        provider.Replace(new PanelCertificateInfo
-        {
-            Certificate = pki.ServerCertificate,
-            Source = PanelCertSource.Builtin,
-        });
     }
 
-    private async Task<PanelCertificateInfo?> LoadUploadedFromDiskAsync(
-        PanelCertMeta meta,
-        CancellationToken cancellationToken)
+    private static void ClearUploadFiles(string pkiDir)
     {
-        var pkiDir = pki.PkiDirectory;
-        var pfxPath = Path.Combine(pkiDir, PanelCertificateMaterial.UploadedPfxFileName);
-        var certPath = Path.Combine(pkiDir, PanelCertificateMaterial.UploadedCertPemFileName);
-        var keyPath = Path.Combine(pkiDir, PanelCertificateMaterial.UploadedKeyPemFileName);
-
-        if (string.Equals(meta.Format, "pfx", StringComparison.OrdinalIgnoreCase) && File.Exists(pfxPath))
+        foreach (var name in new[]
+                 {
+                     PanelCertificateMaterial.UploadedPfxFileName,
+                     PanelCertificateMaterial.UploadedCertPemFileName,
+                     PanelCertificateMaterial.UploadedKeyPemFileName,
+                 })
         {
-            var rawPassword = await settings.GetStringAsync(PfxPasswordKey, cancellationToken).ConfigureAwait(false);
-            var password = string.IsNullOrEmpty(rawPassword) ? null : secrets.Unprotect(rawPassword);
-            var bytes = await File.ReadAllBytesAsync(pfxPath, cancellationToken).ConfigureAwait(false);
-            var (cert, chain) = PanelCertificateMaterial.LoadPfx(bytes, password);
-            return new PanelCertificateInfo
+            var path = Path.Combine(pkiDir, name);
+            if (File.Exists(path))
             {
-                Certificate = cert,
-                Chain = chain,
-                Source = PanelCertSource.Uploaded,
-                UploadedBy = meta.UploadedBy,
-                UploadedAt = meta.UploadedAtUtc,
-            };
+                try { File.Delete(path); } catch { /* best-effort */ }
+            }
         }
-
-        if (File.Exists(certPath) && File.Exists(keyPath))
-        {
-            var certPem = await File.ReadAllTextAsync(certPath, cancellationToken).ConfigureAwait(false);
-            var keyPem = await File.ReadAllTextAsync(keyPath, cancellationToken).ConfigureAwait(false);
-            var (cert, chain) = PanelCertificateMaterial.LoadPem(certPem, keyPem, keyPassword: null);
-            return new PanelCertificateInfo
-            {
-                Certificate = cert,
-                Chain = chain,
-                Source = PanelCertSource.Uploaded,
-                UploadedBy = meta.UploadedBy,
-                UploadedAt = meta.UploadedAtUtc,
-            };
-        }
-
-        return null;
     }
 
     private static PanelCertificateInfo? TryLoadInstall(MkFwOptions opts)
@@ -350,54 +418,8 @@ public sealed class PanelCertificateService(
         };
     }
 
-    private static void ClearUploadFiles(string pkiDir)
-    {
-        foreach (var name in new[]
-                 {
-                     PanelCertificateMaterial.UploadedPfxFileName,
-                     PanelCertificateMaterial.UploadedCertPemFileName,
-                     PanelCertificateMaterial.UploadedKeyPemFileName,
-                 })
-        {
-            var path = Path.Combine(pkiDir, name);
-            if (File.Exists(path))
-            {
-                try
-                {
-                    File.Delete(path);
-                }
-                catch
-                {
-                    // best-effort
-                }
-            }
-        }
-    }
-
-    private static void EnsureAdmin(UserRole actorRole)
-    {
-        if (!PanelPermissions.Has(actorRole, PanelPermissions.SettingsEdit))
-        {
-            throw new PanelAccessException(PanelPermissions.HintForMissing(PanelPermissions.SettingsEdit));
-        }
-    }
-
-    private static string ExportPrivateKeyPem(X509Certificate2 certificate)
-    {
-        using var rsa = certificate.GetRSAPrivateKey();
-        if (rsa is not null)
-        {
-            return rsa.ExportPkcs8PrivateKeyPem();
-        }
-
-        using var ec = certificate.GetECDsaPrivateKey();
-        if (ec is not null)
-        {
-            return ec.ExportPkcs8PrivateKeyPem();
-        }
-
-        throw new InvalidOperationException("Не удалось экспортировать закрытый ключ.");
-    }
+    private static string TruncateAudit(string text) =>
+        text.Length <= 500 ? text : text[..500];
 
     private sealed class PanelCertMeta
     {

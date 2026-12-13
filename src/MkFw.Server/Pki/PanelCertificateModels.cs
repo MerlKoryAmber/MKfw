@@ -1,3 +1,4 @@
+using System.Net.Security;
 using System.Security.Cryptography.X509Certificates;
 
 namespace MkFw.Server.Pki;
@@ -20,6 +21,9 @@ public sealed class PanelCertificateInfo
     public string? UploadedBy { get; init; }
 
     public DateTimeOffset? UploadedAt { get; init; }
+
+    /// <summary>Кэш контекста для Kestrel — создаётся при Replace, не на каждое рукопожатие.</summary>
+    public SslStreamCertificateContext? ServerCertificateContext { get; init; }
 
     public string Thumbprint => Certificate.Thumbprint;
 
@@ -56,6 +60,11 @@ public sealed class PanelCertificateValidationResult
 
     public string? SanWarningRu { get; init; }
 
+    /// <summary>Цепочка собрана не полностью — предупреждение, не запрет.</summary>
+    public bool IncompleteChainWarning { get; init; }
+
+    public string? IncompleteChainWarningRu { get; init; }
+
     public X509Certificate2? Certificate { get; init; }
 
     public X509Certificate2Collection? Chain { get; init; }
@@ -67,7 +76,9 @@ public sealed class PanelCertificateValidationResult
         X509Certificate2 certificate,
         X509Certificate2Collection? chain,
         bool sanMismatch = false,
-        string? sanWarningRu = null) =>
+        string? sanWarningRu = null,
+        bool incompleteChain = false,
+        string? incompleteChainWarningRu = null) =>
         new()
         {
             Ok = true,
@@ -75,5 +86,28 @@ public sealed class PanelCertificateValidationResult
             Chain = chain,
             SanMismatchWarning = sanMismatch,
             SanWarningRu = sanWarningRu,
+            IncompleteChainWarning = incompleteChain,
+            IncompleteChainWarningRu = incompleteChainWarningRu,
         };
+}
+
+/// <summary>
+/// Проверенный материал до подтверждения SAN / применения — пароль и байты живут здесь,
+/// а не в полях формы (ConfirmDialog возвращает управление сразу).
+/// </summary>
+public sealed class PanelCertificatePendingApply
+{
+    public required PanelCertificateValidationResult Validated { get; init; }
+
+    public required bool IsPfx { get; init; }
+
+    public byte[]? PfxBytes { get; init; }
+
+    public string? PfxPassword { get; init; }
+
+    public string? CertPem { get; init; }
+
+    public string? KeyPem { get; init; }
+
+    public string? KeyPassword { get; init; }
 }
