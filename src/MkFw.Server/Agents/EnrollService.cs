@@ -81,13 +81,13 @@ public sealed class EnrollService(
         var jitter = await settings.GetIntAsync(SettingRegistry.AgentPollJitterPercentKey, cancellationToken)
             .ConfigureAwait(false);
 
+        var provenThumb = "";
         var proven = existing is not null
-                     && EnrollOwnership.TryProve(clientCert, pki, certCache, existing, out _);
+                     && EnrollOwnership.TryProve(clientCert, pki, certCache, existing, out provenThumb);
         var rotateNow = proven && !existing!.IsRevoked && existing.ApprovalState == ApprovalState.Approved;
         var hostId = existing?.Id ?? Guid.NewGuid();
         var issued = issuer.IssueFromCsr(request.CsrPem, hostId, lifetime);
 
-        var revokedThumbs = new List<string>();
         var pendingReplacement = false;
         await using (var tx = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false))
         {
@@ -136,13 +136,6 @@ public sealed class EnrollService(
 
                 if (rotateNow)
                 {
-                    foreach (var old in host.Certificates.Where(c => c.RevokedAtUtc is null))
-                    {
-                        old.RevokedAtUtc = now;
-                        old.IsPendingReplacement = false;
-                        revokedThumbs.Add(old.Thumbprint);
-                    }
-
                     ApplyIdentity(host, request, osFamily, token.Id, now);
                     host.DuplicateSuspected = false;
                 }
@@ -156,15 +149,32 @@ public sealed class EnrollService(
                 }
             }
 
+            var appId = Guid.NewGuid();
+            var issuedAt = now;
+            if (rotateNow)
+            {
+                var current = host.Certificates.FirstOrDefault(c =>
+                    string.Equals(c.Thumbprint, provenThumb, StringComparison.OrdinalIgnoreCase));
+                if (current is not null)
+                {
+                    appId = current.ApplicationId != Guid.Empty ? current.ApplicationId : Guid.NewGuid();
+                    current.ApplicationId = appId;
+                    if (current.IssuedAtUtc >= issuedAt)
+                    {
+                        issuedAt = current.IssuedAtUtc.AddTicks(1);
+                    }
+                }
+            }
+
             db.AgentCertificates.Add(new AgentCertificate
             {
                 Thumbprint = issued.Thumbprint,
                 HostId = host.Id,
-                ApplicationId = Guid.NewGuid(),
+                ApplicationId = appId,
                 SerialNumber = issued.SerialNumber,
                 NotBeforeUtc = issued.NotBeforeUtc,
                 NotAfterUtc = issued.NotAfterUtc,
-                IssuedAtUtc = now,
+                IssuedAtUtc = issuedAt,
                 RevokedAtUtc = null,
                 IsPendingReplacement = pendingReplacement,
                 RequestedHostname = request.Hostname.Trim(),
@@ -189,11 +199,6 @@ public sealed class EnrollService(
 
             await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
             await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
-        }
-
-        foreach (var thumb in revokedThumbs)
-        {
-            certCache.Remove(thumb);
         }
 
         certCache.Upsert(issued.Thumbprint, hostId, pendingReplacement);

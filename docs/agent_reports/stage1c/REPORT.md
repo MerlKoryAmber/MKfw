@@ -277,3 +277,51 @@ PackageCode и ProductCode — UUID v5 (SHA-1, RFC 4122) от `token + address +
 
 - `HostApprovalService` ~360 строк — `RULE-EXCEPTION` §23.
 - `Hosts.razor` 521 — как в р.5.
+
+## Раунд 7 (13.12.2026 ~23:50 МСК)
+
+ТЗ: `docs/cursor/TASK-cursor-stage1c-round7.md`. Ветка `feature/stage1c-enroll`. Версия **0.12.6**.
+
+### Первые прогоны (сырые числа)
+
+| Прогон | Failed | Passed | Skipped | Total | Что упало |
+|--------|--------|--------|---------|-------|-----------|
+| `Stage1cRound7` до правок | **5** | **1** | **0** | **6** | `Принять_после_потерянного_renew…`: poll старым **Forbidden** (ожидали OK). `Потерянный_reenroll…`: `RevokedAtUtc` **2026-12-13T19:36:37.9169716+00:00** (ожидали null). `Пять_потерянных_renew…`: живых **6** (ожидали ≤2). `Принять_заявку_без_живого…`: исключение **не брошено**. `Миграция_ApplicationId…`: сначала `ArgumentOutOfRangeException` (длина Thumbprint в тесте — починен до повторного прогона). Прошёл: `Гонка_принять_P_и_renew_A…` (чужие заявки уже отзывались). |
+| `Миграция_ApplicationId…` после фикса Thumbprint, без миграции | **1** | **0** | **0** | **1** | EF `CountAsync` по `ApplicationId`: **Expected 1, Actual 0**. |
+| `Stage1cRound*` после правок (кроме r6 assert ≥3) | **1** | **38** | **0** | **39** | `Pending_renew_дважды…`: живых **2** (тест ждал ≥3; сироты renew — ожидаемо). Assert сменён на ≥2. |
+| `Stage1cRound*` повтор | **0** | **39** | **0** | **39** | |
+| Полный `dotnet test` Release | **0** | **374** | **1** | **375** | Duration **1 m 18 s** |
+
+### Что сделано (п.1–7)
+
+1. «Принять»: флаг ожидания снимается со всех живых сертификатов заявки; их не отзывают. Отзыв — только чужие заявки (включая прежний активный при замене). Лишние той же заявки — `RevokeOlderOfApplication` на poll новым.
+2. Renew: новому `LastPolledAtUtc = null`; отзыв сирот той же заявки (`IssuedAtUtc` позже текущего, poll не было).
+3. Renew: `host.ApprovalRevision++` — конкурентное «Принять»/renew ловит `DbUpdateConcurrencyException`.
+4. Enroll с mTLS (`rotateNow`): старый сертификат не отзывается в транзакции; тот же `ApplicationId`; отзыв при poll новым.
+5. Миграция `UpperCertApplicationIdStage1c`: `UPDATE … SET ApplicationId = upper(ApplicationId)`.
+6. `publish.ps1`: `wix msi validate` **после** штампа ProductCode; ICE кроме ICE61 — throw.
+7. Нет живых сертификатов заявки → `InvalidOperationException` «Заявка устарела: у неё нет действующего сертификата».
+
+### Проверки (сырые числа)
+
+| Проверка | Результат |
+|----------|-----------|
+| `dotnet build` Release | **0** ошибок, **0** предупреждений |
+| `dotnet test` Release | **Failed: 0**, **Passed: 374**, **Skipped: 1** (Etw smoke), **Total: 375**, Duration **1 m 18 s** |
+| `tools/publish.ps1` | Версия **0.12.6**; MSI **29 904.0 КБ**; RPM **35 200.8 КБ**; DEB **34 206.3 КБ**; server **378.7 МБ**; wix validate **WIX1076 ICE61** (после штампа, не сбой) |
+| `dist/` | Оставлены **0.12.5**, **0.12.6** (удалён **0.12.4**) |
+
+### ✅ Проверено автоматически
+
+- Сборка 0/0; полный тест 374+1 skip.
+- `Stage1cRound7Tests`: потерянный renew → «Принять» → poll старым 200 → renew → poll новым отзывает старые; 5 потерянных renew → ≤2 живых; гонка P и A; потерянный reenroll → повтор proof=mtls; миграция upper + SQL-фильтр; «Принять» без живого сертификата.
+- Publish: validate после штампа, ICE61 не роняет сборку.
+
+### 👀 Требует ручной проверки
+
+- msiexec / лаба — вне ТЗ.
+
+### Хвосты раунда 7
+
+- `HostApprovalService` **371** строк — `RULE-EXCEPTION` §23.
+- `Hosts.razor` 521 — как в р.5–6.

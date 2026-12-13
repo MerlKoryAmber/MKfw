@@ -263,6 +263,31 @@ public sealed class PollService(
         var issued = issuer.IssueFromCsr(request.CsrPem, host.Id, lifetime);
         var appId = current.ApplicationId != Guid.Empty ? current.ApplicationId : Guid.NewGuid();
         current.ApplicationId = appId;
+        var currentThumb = NormalizeThumb(current.Thumbprint);
+        var revokedOrphans = new List<string>();
+        foreach (var orphan in host.Certificates.Where(c =>
+                     c.RevokedAtUtc is null
+                     && c.ApplicationId == appId
+                     && c.IssuedAtUtc > current.IssuedAtUtc
+                     && c.LastPolledAtUtc is null
+                     && !string.Equals(NormalizeThumb(c.Thumbprint), currentThumb, StringComparison.Ordinal)))
+        {
+            orphan.RevokedAtUtc = now;
+            revokedOrphans.Add(orphan.Thumbprint);
+        }
+
+        var issuedAt = now;
+        var maxIssued = host.Certificates
+            .Where(c => c.ApplicationId == appId)
+            .Select(c => c.IssuedAtUtc)
+            .DefaultIfEmpty(now)
+            .Max();
+        if (maxIssued >= issuedAt)
+        {
+            issuedAt = maxIssued.AddTicks(1);
+        }
+
+        host.ApprovalRevision++;
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
         db.AgentCertificates.Add(new AgentCertificate
         {
@@ -272,7 +297,7 @@ public sealed class PollService(
             SerialNumber = issued.SerialNumber,
             NotBeforeUtc = issued.NotBeforeUtc,
             NotAfterUtc = issued.NotAfterUtc,
-            IssuedAtUtc = now,
+            IssuedAtUtc = issuedAt,
             RevokedAtUtc = null,
             IsPendingReplacement = pendingReplacement,
             RequestedHostname = current.RequestedHostname,
@@ -282,7 +307,7 @@ public sealed class PollService(
             RequestedAgentVersion = current.RequestedAgentVersion,
             RequestedIpAddresses = current.RequestedIpAddresses,
             RequestedAtUtc = current.RequestedAtUtc,
-            LastPolledAtUtc = current.LastPolledAtUtc,
+            LastPolledAtUtc = null,
             EnrollTokenId = current.EnrollTokenId,
         });
 
@@ -299,6 +324,11 @@ public sealed class PollService(
         }
 
         await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
+
+        foreach (var orphanThumb in revokedOrphans)
+        {
+            certCache.Remove(orphanThumb);
+        }
 
         certCache.Upsert(issued.Thumbprint, host.Id, pendingReplacement);
 

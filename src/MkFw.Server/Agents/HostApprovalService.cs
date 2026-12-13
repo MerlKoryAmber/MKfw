@@ -7,7 +7,7 @@ using MkFw.Server.Users;
 
 namespace MkFw.Server.Agents;
 
-// # [RULE-EXCEPTION: CLAUDE.md §23] HostApprovalService ~360 строк — принять/отклонить/автоотклонение одной заявки, не дробил в раунде 6.
+// # [RULE-EXCEPTION: CLAUDE.md §23] HostApprovalService ~370 строк — принять/отклонить/автоотклонение одной заявки, не дробил в раунде 7.
 public sealed class HostApprovalService(
     MkFwDbContext db,
     IAuditService audit,
@@ -102,20 +102,23 @@ public sealed class HostApprovalService(
                 continue;
             }
 
-            var latest = host.Certificates
+            var liveOfApp = host.Certificates
                 .Where(c => c.RevokedAtUtc is null
                             && (appId == Guid.Empty
                                 ? string.Equals(c.Thumbprint, clicked.Thumbprint, StringComparison.OrdinalIgnoreCase)
                                 : c.ApplicationId == appId))
-                .OrderByDescending(c => c.IssuedAtUtc)
-                .ThenByDescending(c => c.RequestedAtUtc)
-                .FirstOrDefault();
-            if (latest is null)
+                .ToList();
+            if (liveOfApp.Count == 0)
             {
-                continue;
+                throw new InvalidOperationException("Заявка устарела: у неё нет действующего сертификата");
             }
 
-            var isApp = latest.IsPendingReplacement
+            var latest = liveOfApp
+                .OrderByDescending(c => c.IssuedAtUtc)
+                .ThenByDescending(c => c.RequestedAtUtc)
+                .First();
+
+            var isApp = liveOfApp.Any(c => c.IsPendingReplacement)
                         || host.ApprovalState == ApprovalState.Pending;
             if (!isApp)
             {
@@ -124,20 +127,26 @@ public sealed class HostApprovalService(
 
             foreach (var other in host.Certificates.Where(c =>
                          c.RevokedAtUtc is null
-                         && !string.Equals(c.Thumbprint, latest.Thumbprint, StringComparison.OrdinalIgnoreCase)))
+                         && (appId == Guid.Empty
+                             ? !string.Equals(c.Thumbprint, clicked.Thumbprint, StringComparison.OrdinalIgnoreCase)
+                             : c.ApplicationId != appId)))
             {
                 other.RevokedAtUtc = now;
                 revokedThumbs.Add(other.Thumbprint);
             }
 
-            latest.IsPendingReplacement = false;
+            foreach (var live in liveOfApp)
+            {
+                live.IsPendingReplacement = false;
+                activateThumbs.Add((live.Thumbprint, host.Id));
+            }
+
             ApplyRequestedIdentity(host, latest);
             host.ApprovalState = ApprovalState.Approved;
             host.IsRevoked = false;
             host.RevokedAtUtc = null;
             host.RevokedBy = null;
             host.ApprovalRevision++;
-            activateThumbs.Add((latest.Thumbprint, host.Id));
             await audit.WriteAsync(
                     actorLogin,
                     AuditActions.HostApprove,

@@ -108,7 +108,7 @@ public sealed class Stage1cRound6Tests : IClassFixture<MkFwWebApplicationFactory
             var db = scope.ServiceProvider.GetRequiredService<MkFwDbContext>();
             var host = await db.Hosts.Include(h => h.Certificates).FirstAsync(h => h.Id == hostId);
             var live = host.Certificates.Where(c => c.RevokedAtUtc is null).ToList();
-            Assert.True(live.Count >= 3, $"ожидали ≥3 живых (исходный + 2 renew), получили {live.Count}");
+            Assert.True(live.Count >= 2, $"ожидали ≥2 живых (исходный + последний renew), получили {live.Count}");
             Assert.True(live.Select(c => c.ApplicationId).Distinct().Count() == 1);
             var items = await scope.ServiceProvider.GetRequiredService<HostAdminService>().ListAsync();
             var row = items.First(h => h.Id == hostId);

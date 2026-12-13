@@ -1,5 +1,17 @@
 # Handoff — MK FW
 
+## 13.12.2026 ~23:45 МСК — этап 1c раунд 7: РЕАЛИЗОВАНО НО НЕ ПРИНЯТО — ветка `feature/stage1c-enroll`, без push
+
+**Срез:** версия **0.12.6**, `dist/0.12.6/` (оставлен ещё `0.12.5`). Cursor-строитель. ТЗ `docs/cursor/TASK-cursor-stage1c-round7.md`, отчёт `docs/agent_reports/stage1c/REPORT.md` (раздел «Раунд 7»).
+
+**Сделано:** «Принять» не отзывает сертификаты принятой заявки; сироты renew; `ApprovalRevision` в renew; двухфазный reenroll с mTLS; `UpperCertApplicationIdStage1c`; validate MSI после штампа; отказ «Принять» без живого сертификата.
+
+**Проверки:** build 0/0; test Failed 0, Passed 374, Skipped 1; publish 0.12.6 (MSI 29904.0 КБ, RPM 35200.8 КБ, DEB 34206.3 КБ); dist 0.12.5+0.12.6.
+
+**Не делалось:** push, merge в main, лаба, msiexec на рабочей машине.
+
+**Следующее:** верификация Claude (§26); приёмка владельцем.
+
 ## 13.12.2026 ~23:30 МСК — этап 1c раунд 6: РЕАЛИЗОВАНО НО НЕ ПРИНЯТО — ветка `feature/stage1c-enroll`, без push
 
 **Срез:** версия **0.12.5**, `dist/0.12.5/` (оставлен ещё `0.12.4`). Cursor-строитель. ТЗ `docs/cursor/TASK-cursor-stage1c-round6.md`, отчёт `docs/agent_reports/stage1c/REPORT.md` (раздел «Раунд 6»).

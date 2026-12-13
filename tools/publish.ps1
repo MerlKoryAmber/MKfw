@@ -147,17 +147,25 @@ function Build-Msi {
         Pop-Location
     }
 
-    Write-Host "wix msi validate…"
-    & $dotnet wix msi validate $OutMsi
-    if ($LASTEXITCODE -ne 0) {
-        Write-Warning "wix msi validate вернул код $LASTEXITCODE (продолжаем)."
-    }
-
     Stamp-TemplateMsi -MsiPath $OutMsi -Version $Version
     $bytes = [System.IO.File]::ReadAllBytes($OutMsi)
     $ascii = [System.Text.Encoding]::ASCII.GetString($bytes)
     if ($ascii.Contains("A1B2C3D4-E5F6-4789-8BCD-111111111111")) {
         throw "В выпущенном MSI осталась заглушка ProductCode."
+    }
+
+    Write-Host "wix msi validate…"
+    $validateOut = & $dotnet wix msi validate $OutMsi 2>&1 | ForEach-Object { $_.ToString() }
+    $validateOut | ForEach-Object { Write-Host $_ }
+    $validateCode = $LASTEXITCODE
+    if ($validateCode -ne 0) {
+        $unexpected = @($validateOut | Where-Object {
+            $_ -match 'ICE\d+' -and $_ -notmatch 'ICE61'
+        })
+        if ($unexpected.Count -gt 0) {
+            throw "wix msi validate failed (код $validateCode): $($unexpected -join '; ')"
+        }
+        Write-Host "wix msi validate: ожидаемый ICE61 (код $validateCode)."
     }
 }
 

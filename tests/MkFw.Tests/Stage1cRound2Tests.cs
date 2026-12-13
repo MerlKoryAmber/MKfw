@@ -164,6 +164,13 @@ public sealed class Stage1cRound2Tests : IClassFixture<MkFwWebApplicationFactory
         req.Headers.Add(AgentMtlsMiddleware.TestClientCertHeader, Convert.ToBase64String(cert1.Export(X509ContentType.Cert)));
         var resp = await client.SendAsync(req);
         Assert.True(resp.IsSuccessStatusCode, await resp.Content.ReadAsStringAsync());
+        var enrollBody = JsonSerializer.Deserialize<EnrollResponse>(await resp.Content.ReadAsStringAsync(), JsonOptions)!;
+        using var newPem = X509Certificate2.CreateFromPem(enrollBody.CertificatePem);
+        using var newWithKey = newPem.CopyWithPrivateKey(ecdsa);
+        var newCert = X509CertificateLoader.LoadPkcs12(
+            newWithKey.Export(X509ContentType.Pfx),
+            null,
+            X509KeyStorageFlags.Exportable | X509KeyStorageFlags.UserKeySet);
 
         await using (var scope = _factory.Services.CreateAsyncScope())
         {
@@ -171,6 +178,24 @@ public sealed class Stage1cRound2Tests : IClassFixture<MkFwWebApplicationFactory
             var host = await db.Hosts.Include(h => h.Certificates).FirstAsync(h => h.Id == hostId);
             Assert.Equal(ApprovalState.Approved, host.ApprovalState);
             Assert.DoesNotContain(host.Certificates, c => c.RevokedAtUtc is null && c.IsPendingReplacement);
+            var oldThumb = Convert.ToHexString(cert1.GetCertHash(HashAlgorithmName.SHA256));
+            var old = host.Certificates.First(c => string.Equals(c.Thumbprint, oldThumb, StringComparison.OrdinalIgnoreCase));
+            Assert.Null(old.RevokedAtUtc);
+        }
+
+        var pollNew = await client.SendAsync(Mtls(newCert, HttpMethod.Post, "/api/agent/poll", new PollRequest
+        {
+            AgentVersion = "0.12.1",
+            Hostname = "same",
+            OsVersion = "6",
+            IpAddresses = ["10.0.0.1"],
+        }));
+        Assert.Equal(HttpStatusCode.OK, pollNew.StatusCode);
+
+        await using (var scope = _factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<MkFwDbContext>();
+            var host = await db.Hosts.Include(h => h.Certificates).FirstAsync(h => h.Id == hostId);
             var oldThumb = Convert.ToHexString(cert1.GetCertHash(HashAlgorithmName.SHA256));
             var old = host.Certificates.First(c => string.Equals(c.Thumbprint, oldThumb, StringComparison.OrdinalIgnoreCase));
             Assert.NotNull(old.RevokedAtUtc);
