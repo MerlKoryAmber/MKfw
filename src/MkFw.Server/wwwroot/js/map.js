@@ -192,9 +192,16 @@ function computePresetPositions(graph) {
 
   // Хосты (и свёрнутые группы) справа: по рамкам групп — колонка на группу; без группы — зигзаг.
   const columns = [];
+  // Не длиннее 8 узлов в колонке — иначе при большом числе узлов карта не влезает по высоте.
+  const MAX_COL = 8;
   const parents = graph.nodes().filter(nd => nd.isParent()).toArray();
+  let groupCols = 0;
   parents.forEach(p => {
-    columns.push(p.children().filter(c => !c.isParent()).toArray());
+    const kids = p.children().filter(c => !c.isParent()).toArray();
+    for (let i = 0; i < kids.length; i += MAX_COL) {
+      columns.push(kids.slice(i, i + MAX_COL));
+      groupCols++;
+    }
   });
   const loose = graph.nodes()
     .filter(nd => !EXTERNAL_KINDS.has(nd.data('kind')) && !nd.isParent() && !nd.parent().nonempty())
@@ -206,16 +213,24 @@ function computePresetPositions(graph) {
     columns.push(loose.slice(i, i + PER_COL));
   }
 
-  const tallest = Math.max(externals.length, ...columns.map(c => c.length), 1);
+  // Внешние — колонками по MAX_COL справа налево от x = 0 (ближняя к хостам колонка — первая).
+  const extCols = [];
+  for (let i = 0; i < externals.length; i += MAX_COL) {
+    extCols.push(externals.slice(i, i + MAX_COL));
+  }
+
+  const tallest = Math.max(...extCols.map(c => c.length), ...columns.map(c => c.length), 1);
   const midY = (tallest - 1) * STEP_Y / 2;
 
-  externals.forEach((nd, i) => {
-    pos.set(nd.id(), { x: 0, y: midY - (externals.length - 1) * STEP_Y / 2 + i * STEP_Y });
+  extCols.forEach((col, ci) => {
+    col.forEach((nd, i) => {
+      pos.set(nd.id(), { x: -ci * 220, y: midY - (col.length - 1) * STEP_Y / 2 + i * STEP_Y });
+    });
   });
 
   let x = 380;
   columns.forEach((col, ci) => {
-    const zigzag = ci >= parents.length && col.length > 1;
+    const zigzag = ci >= groupCols && col.length > 1;
     col.forEach((nd, i) => {
       pos.set(nd.id(), {
         x: x + (zigzag && i % 2 === 1 ? 170 : 0),
@@ -233,8 +248,11 @@ function fitView() {
   cy.resize();
   const nodeCount = cy.nodes().filter(nd => nd.data('kind') !== 'group' || !nd.isParent()).length;
   cy.fit(cy.elements(), 40);
-  // Не мельчить на широкой области; в узкой (открыта панель) — граф должен поместиться целиком.
-  if (nodeCount > 0 && nodeCount <= 40 && cy.zoom() < 0.85 && cy.width() >= 800) {
+  // Не мельчить на широкой области, но только если граф при 0.85 целиком влезает по высоте;
+  // в узкой (открыта панель) — граф должен поместиться целиком.
+  const bb = cy.elements().boundingBox();
+  const fitsAt085 = bb.h * 0.85 + 80 <= cy.height();
+  if (nodeCount > 0 && nodeCount <= 40 && cy.zoom() < 0.85 && cy.width() >= 800 && fitsAt085) {
     cy.zoom(0.85);
     cy.center(cy.elements());
   }
@@ -442,9 +460,11 @@ export async function init(dotNetRef, containerId) {
   cy.on('select unselect', 'edge', () => {
     if (!dotNet) return;
     refreshLabelThrottleMode();
-    cy.edges(':selected').forEach(ed => {
-      if (labelThrottle && !labelsZoomMode) ed.addClass('label-on');
-    });
+    if (labelThrottle && !labelsZoomMode) {
+      // Подпись — только у выделенных: снятые с выделения подписи не копятся.
+      cy.edges(':unselected').removeClass('label-on');
+      cy.edges(':selected').addClass('label-on');
+    }
     const edges = cy.edges(':selected').map(e => ({
       id: e.id(),
       ports: e.data('ports') || [],
@@ -485,10 +505,11 @@ export function fit() {
   fitView();
 }
 
+// Подгонка вида — только при реальной смене размера (ResizeObserver), чтобы щелчок по узлу/связи
+// при уже открытой панели не сбрасывал масштаб пользователя.
 export function resize() {
   if (cy) {
     cy.resize();
-    fitView();
   }
 }
 
