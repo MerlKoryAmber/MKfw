@@ -26,6 +26,9 @@ namespace MkFw.Server.Data.Migrations
                     b.Property<Guid>("HostId")
                         .HasColumnType("TEXT");
 
+                    b.Property<bool>("IsPendingReplacement")
+                        .HasColumnType("INTEGER");
+
                     b.Property<long>("IssuedAtUtc")
                         .HasColumnType("INTEGER");
 

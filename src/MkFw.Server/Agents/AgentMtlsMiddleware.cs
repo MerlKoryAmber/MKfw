@@ -49,7 +49,7 @@ public sealed class AgentMtlsMiddleware(
             return;
         }
 
-        using var clientCert = ResolveClientCertificate(context);
+        using var clientCert = TryPeekClientCertificate(context, env, configuration, logger);
         if (clientCert is null)
         {
             context.Response.StatusCode = StatusCodes.Status401Unauthorized;
@@ -73,7 +73,7 @@ public sealed class AgentMtlsMiddleware(
         }
 
         var thumb = Convert.ToHexString(clientCert.GetCertHash(HashAlgorithmName.SHA256)).ToUpperInvariant();
-        if (!certCache.TryGetHostId(thumb, out var hostId))
+        if (!certCache.TryGet(thumb, out var hostId, out var pendingReplacement))
         {
             // сертификат нашего CA, но не действующий: если он заменён перерегистрацией — признак клона ВМ
             await using (var scope = scopeFactory.CreateAsyncScope())
@@ -90,10 +90,26 @@ public sealed class AgentMtlsMiddleware(
 
         context.Items[PollService.HostIdItemKey] = hostId;
         context.Items[PollService.CertThumbprintItemKey] = thumb;
+        context.Items[HostApprovalGate.PendingReplacementItemKey] = pendingReplacement;
+
+        if (pendingReplacement && !IsAllowedWhilePendingReplacement(path))
+        {
+            context.Response.StatusCode = StatusCodes.Status403Forbidden;
+            await context.Response.WriteAsJsonAsync(
+                    new { error = "Ожидает подтверждения администратора в панели.", code = HostApprovalGate.AwaitingApprovalCode },
+                    context.RequestAborted)
+                .ConfigureAwait(false);
+            return;
+        }
+
         await next(context).ConfigureAwait(false);
     }
 
-    private X509Certificate2? ResolveClientCertificate(HttpContext context)
+    public static X509Certificate2? TryPeekClientCertificate(
+        HttpContext context,
+        IHostEnvironment env,
+        IConfiguration configuration,
+        ILogger? logger = null)
     {
         var fromConnection = context.Connection.ClientCertificate;
         if (fromConnection is not null)
@@ -119,7 +135,7 @@ public sealed class AgentMtlsMiddleware(
         }
         catch (Exception ex)
         {
-            logger.LogDebug(ex, "Не удалось разобрать тестовый клиентский сертификат");
+            logger?.LogDebug(ex, "Не удалось разобрать тестовый клиентский сертификат");
             return null;
         }
     }
@@ -147,4 +163,8 @@ public sealed class AgentMtlsMiddleware(
 
         return false;
     }
+
+    private static bool IsAllowedWhilePendingReplacement(PathString path) =>
+        path.Equals("/api/agent/poll", StringComparison.OrdinalIgnoreCase)
+        || path.Equals("/api/agent/renew", StringComparison.OrdinalIgnoreCase);
 }

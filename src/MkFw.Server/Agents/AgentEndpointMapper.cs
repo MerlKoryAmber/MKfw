@@ -6,6 +6,7 @@ using MkFw.Server.Agents.Monitoring;
 using MkFw.Server.Auth;
 using MkFw.Server.Configuration;
 using MkFw.Server.Data.Entities;
+using MkFw.Server.Users;
 using Microsoft.Extensions.Options;
 
 namespace MkFw.Server.Agents;
@@ -36,6 +37,9 @@ public static class AgentEndpointMapper
         group.MapPost("/enroll", async (
             HttpContext http,
             EnrollService enroll,
+            IHostEnvironment env,
+            IConfiguration configuration,
+            ILoggerFactory logFactory,
             CancellationToken ct) =>
         {
             EnrollRequest? body;
@@ -57,7 +61,9 @@ public static class AgentEndpointMapper
             try
             {
                 var ip = http.Connection.RemoteIpAddress?.ToString();
-                var result = await enroll.EnrollAsync(body, ip, ct).ConfigureAwait(false);
+                using var clientCert = AgentMtlsMiddleware.TryPeekClientCertificate(
+                    http, env, configuration, logFactory.CreateLogger("enroll"));
+                var result = await enroll.EnrollAsync(body, ip, clientCert, ct).ConfigureAwait(false);
                 return Results.Json(result, JsonOptions);
             }
             catch (AgentProtocolException ex)
@@ -234,13 +240,20 @@ public static class AgentEndpointMapper
                 return Results.Unauthorized();
             }
 
-            var desired = await apply.GetDesiredAsync(hostId, ct).ConfigureAwait(false);
-            if (desired is null)
+            try
             {
-                return Results.NoContent();
-            }
+                var desired = await apply.GetDesiredAsync(hostId, ct).ConfigureAwait(false);
+                if (desired is null)
+                {
+                    return Results.NoContent();
+                }
 
-            return Results.Json(desired, JsonOptions);
+                return Results.Json(desired, JsonOptions);
+            }
+            catch (AgentProtocolException ex)
+            {
+                return AgentError(ex);
+            }
         });
 
         group.MapPost("/apply-result", async (
@@ -354,16 +367,17 @@ public static class AgentEndpointMapper
                         return Results.NotFound();
                     }
 
+                    http.Response.Headers.CacheControl = "no-store";
                     try
                     {
                         var (bytes, fileName) = await packages
-                            .BuildAsync(
+                            .GetAsync(
                                 tokenId,
                                 format,
-                                http.Request.Host.Value,
                                 opts.Value.AgentPort,
                                 login,
                                 role,
+                                auditDownload: !sha,
                                 ct)
                             .ConfigureAwait(false);
                         if (sha)
@@ -374,13 +388,20 @@ public static class AgentEndpointMapper
 
                         return Results.File(bytes, "application/octet-stream", fileDownloadName: fileName);
                     }
-                    catch (UnauthorizedAccessException ex)
+                    catch (PanelAccessException ex)
                     {
                         return Results.Json(new { error = ex.Message }, JsonOptions, statusCode: StatusCodes.Status403Forbidden);
                     }
                     catch (InvalidOperationException ex)
                     {
                         return Results.Json(new { error = ex.Message }, JsonOptions, statusCode: StatusCodes.Status400BadRequest);
+                    }
+                    catch (Exception ex)
+                    {
+                        return Results.Json(
+                            new { error = "Не удалось собрать пакет: " + ex.Message },
+                            JsonOptions,
+                            statusCode: StatusCodes.Status400BadRequest);
                     }
                 })
             .RequireAuthorization();

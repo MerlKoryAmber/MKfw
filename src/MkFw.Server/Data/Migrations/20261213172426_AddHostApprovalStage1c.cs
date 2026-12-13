@@ -37,22 +37,13 @@ namespace MkFw.Server.Data.Migrations
                 table: "hosts",
                 column: "EnrollTokenId");
 
-            migrationBuilder.AddForeignKey(
-                name: "FK_hosts_enroll_tokens_EnrollTokenId",
-                table: "hosts",
-                column: "EnrollTokenId",
-                principalTable: "enroll_tokens",
-                principalColumn: "Id",
-                onDelete: ReferentialAction.SetNull);
+            // SQLite: AddForeignKey пересобирает таблицу и делает PRAGMA foreign_keys=OFF внутри транзакции (предупреждение EF).
+            // Связь остаётся в модели; ссылочная целостность — на уровне приложения.
         }
 
         /// <inheritdoc />
         protected override void Down(MigrationBuilder migrationBuilder)
         {
-            migrationBuilder.DropForeignKey(
-                name: "FK_hosts_enroll_tokens_EnrollTokenId",
-                table: "hosts");
-
             migrationBuilder.DropIndex(
                 name: "IX_hosts_EnrollTokenId",
                 table: "hosts");

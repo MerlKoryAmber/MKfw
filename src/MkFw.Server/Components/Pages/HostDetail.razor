@@ -21,6 +21,26 @@
 
 <div class="panel-card">
     <h2>Карточка — @Host.Hostname</h2>
+    @if (Host.ApprovalState == ApprovalState.Pending || Host.HasPendingReenroll)
+    {
+        <p class="form-error" style="margin-top:8px;">
+            @if (Host.HasPendingReenroll)
+            {
+                <text>Повторная регистрация существующего хоста «@Host.Hostname». Пока не подтвердите — действующий агент не отключается.</text>
+            }
+            else
+            {
+                <text>Хост ожидает подтверждения. Политики и правила не выдаются, пока администратор не нажмёт «Принять».</text>
+            }
+        </p>
+        @if (IsAdmin)
+        {
+            <div class="form-actions" style="margin-bottom:8px;">
+                <button type="button" class="btn btn-primary btn-sm" @onclick="OnApprove">Принять</button>
+                <button type="button" class="btn btn-secondary btn-sm" @onclick="OnReject">Отклонить</button>
+            </div>
+        }
+    }
     @if (_activeRollout is not null)
     {
         <p class="form-ok" style="margin-top:8px;">
@@ -53,13 +73,16 @@
                         <button type="button" class="btn btn-sm btn-secondary" @onclick="() => CopyTextAsync(Host.Id.ToString())">Копировать</button>
                     </span>
                 </div>
-                <div class="stat-item">
-                    <span class="label">ID машины</span>
-                    <span class="value" style="display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap;">
-                        <code>@Host.MachineId</code>
-                        <button type="button" class="btn btn-sm btn-secondary" @onclick="() => CopyTextAsync(Host.MachineId)">Копировать</button>
-                    </span>
-                </div>
+                @if (IsAdmin)
+                {
+                    <div class="stat-item">
+                        <span class="label">ID машины</span>
+                        <span class="value" style="display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap;">
+                            <code>@Host.MachineId</code>
+                            <button type="button" class="btn btn-sm btn-secondary" @onclick="() => CopyTextAsync(Host.MachineId)">Копировать</button>
+                        </span>
+                    </div>
+                }
             </div>
             @if (!string.IsNullOrEmpty(_copyHint))
             {
@@ -295,6 +318,8 @@
     [Parameter] public EventCallback OnRevoke { get; set; }
     [Parameter] public EventCallback OnDelete { get; set; }
     [Parameter] public EventCallback OnChanged { get; set; }
+    [Parameter] public EventCallback OnApprove { get; set; }
+    [Parameter] public EventCallback OnReject { get; set; }
 
     private static readonly (string Key, string Label)[] Tabs =
     [

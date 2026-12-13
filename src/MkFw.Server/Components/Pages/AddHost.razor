@@ -10,6 +10,7 @@
 @inject IOptions<MkFwOptions> MkFwOpts
 @inject IHttpContextAccessor Http
 @inject IJSRuntime Js
+@inject MkFw.Server.Settings.ISettingsService Settings
 @rendermode InteractiveServer
 
 <PageTitle>Добавить хост — MK FW</PageTitle>
@@ -24,6 +25,10 @@
     <div class="panel-card">
         <h2>Новый токен регистрации</h2>
         <p class="field-hint">Токен можно вшить в пакет установки. Новые хосты всё равно ждут подтверждения в панели.</p>
+        @if (_addressMissing)
+        {
+            <p class="form-error">Задайте адрес для агентов в «Настройки → Агенты». Иначе пакеты собрать нельзя.</p>
+        }
 
         <div class="field">
             <label for="token-name">Название</label>
@@ -129,6 +134,7 @@ else
     private string _linuxConfigure = "";
     private string _msiTemplate = "";
     private string? _copied;
+    private bool _addressMissing;
 
     private readonly List<PackRow> _packRows =
     [
@@ -145,6 +151,8 @@ else
         var role = PanelClaims.GetRole(state.User) ?? UserRole.ReadOnly;
         _isAdmin = PanelPermissions.Has(role, PanelPermissions.TokensManage);
         _msiTemplate = AgentInstallScripts.MsiFileName();
+        var addr = (await Settings.GetStringAsync(MkFw.Server.Settings.SettingRegistry.AgentPublicAddressKey)).Trim();
+        _addressMissing = string.IsNullOrWhiteSpace(addr);
     }
 
     private string EnrollUrl(string artifact, bool sha) =>
@@ -164,8 +172,7 @@ else
             var (entity, raw) = await TokenService.CreateAsync(actor, role, _name, uses, days);
 
             var fp = HostAdmin.GetCaFingerprint();
-            var host = Http.HttpContext?.Request.Host.Value;
-            var address = await HostAdmin.ResolvePublicAgentAddressAsync(host, MkFwOpts.Value.AgentPort);
+            var address = await HostAdmin.ResolvePublicAgentAddressAsync(null, MkFwOpts.Value.AgentPort);
             _createdTokenId = entity.Id;
             _createdRaw = raw;
             _winCmd = InstallCommandBuilder.BuildWindowsMsiexec(address, fp, raw);

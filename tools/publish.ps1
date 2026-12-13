@@ -18,6 +18,8 @@ $NfpmSha256 = "bff0281ea31e9606b203809750309073b7a721bac09e6d866b9b917125c73aa0"
 $NfpmUrl = "https://github.com/goreleaser/nfpm/releases/download/v$NfpmVersion/$NfpmZipName"
 $NfpmLinuxTar = "nfpm_${NfpmVersion}_Linux_x86_64.tar.gz"
 $NfpmLinuxUrl = "https://github.com/goreleaser/nfpm/releases/download/v$NfpmVersion/$NfpmLinuxTar"
+# SHA-256 архива linux amd64 (заполняется/проверяется при publish; ошибка скачивания — сбой).
+$NfpmLinuxSha256 = "494554fc9105c0bcea5c5e8e6cb9b4ac155ff5b22f27501c9e9e8d8803ca1c15"
 
 function Get-ProductVersion {
     $propsPath = Join-Path $repoRoot "Directory.Build.props"
@@ -248,25 +250,33 @@ if (Test-Path (Join-Path $repoRoot "installer\linux")) {
 
 $serverTools = Join-Path $serverDir "tools"
 New-Item -ItemType Directory -Path $serverTools -Force | Out-Null
-try {
-    $nfpmLinuxCache = Join-Path $repoRoot "tools\.cache\nfpm\$NfpmVersion"
-    $nfpmLinuxBin = Join-Path $nfpmLinuxCache "nfpm"
-    if (-not (Test-Path $nfpmLinuxBin)) {
-        New-Item -ItemType Directory -Path $nfpmLinuxCache -Force | Out-Null
-        $tarPath = Join-Path $nfpmLinuxCache $NfpmLinuxTar
-        Write-Host "Скачивание nFPM (linux x86_64) для сервера…"
+$nfpmLinuxCache = Join-Path $repoRoot "tools\.cache\nfpm\$NfpmVersion"
+$nfpmLinuxBin = Join-Path $nfpmLinuxCache "nfpm"
+$tarPath = Join-Path $nfpmLinuxCache $NfpmLinuxTar
+New-Item -ItemType Directory -Path $nfpmLinuxCache -Force | Out-Null
+if (-not (Test-Path $tarPath)) {
+    Write-Host "Скачивание nFPM (linux x86_64) для сервера…"
+    try {
         Invoke-WebRequest -Uri $NfpmLinuxUrl -OutFile $tarPath -UseBasicParsing
-        tar -xzf $tarPath -C $nfpmLinuxCache nfpm
     }
-    if (Test-Path $nfpmLinuxBin) {
-        Copy-Item -LiteralPath $nfpmLinuxBin -Destination (Join-Path $serverTools "nfpm") -Force
-        $nfpmSha = Get-FileSha256Hex (Join-Path $serverTools "nfpm")
-        Set-Content -LiteralPath (Join-Path $serverTools "nfpm.sha256.txt") -Value "$nfpmSha  nfpm v$NfpmVersion linux-x86_64" -Encoding UTF8
+    catch {
+        throw "Не удалось скачать nFPM linux ($NfpmLinuxUrl). $_"
     }
 }
-catch {
-    Write-Warning "nFPM linux для сервера не скопирован: $_"
+$actualTar = Get-FileSha256Hex $tarPath
+if ($actualTar -ne $NfpmLinuxSha256) {
+    Remove-Item -LiteralPath $tarPath -Force -ErrorAction SilentlyContinue
+    throw "SHA-256 nFPM linux не совпал (ожидалось $NfpmLinuxSha256, получено $actualTar)."
 }
+if (-not (Test-Path $nfpmLinuxBin)) {
+    tar -xzf $tarPath -C $nfpmLinuxCache nfpm
+}
+if (-not (Test-Path $nfpmLinuxBin)) {
+    throw "После распаковки не найден nFPM linux: $nfpmLinuxBin"
+}
+Copy-Item -LiteralPath $nfpmLinuxBin -Destination (Join-Path $serverTools "nfpm") -Force
+$nfpmSha = Get-FileSha256Hex (Join-Path $serverTools "nfpm")
+Set-Content -LiteralPath (Join-Path $serverTools "nfpm.sha256.txt") -Value "$nfpmSha  nfpm v$NfpmVersion linux-x86_64" -Encoding UTF8
 
 Write-Host "Готово:"
 Get-ChildItem -LiteralPath $outRoot -Directory | ForEach-Object {

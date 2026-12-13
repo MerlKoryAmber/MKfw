@@ -1,13 +1,17 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 using MkFw.MsiPatch;
 using MkFw.Server.Audit;
 using MkFw.Server.Auth;
+using MkFw.Server.Configuration;
 using MkFw.Server.Data;
 using MkFw.Server.Data.Entities;
+using MkFw.Server.IO;
 using MkFw.Server.Settings;
 using MkFw.Server.Users;
 
@@ -25,21 +29,24 @@ public sealed class AgentEnrollPackageService(
     IAuditService audit,
     IEnrollTokenProtector protector,
     HostAdminService hostAdmin,
+    ISettingsService settings,
+    IOptions<MkFwOptions> options,
     ILogger<AgentEnrollPackageService> logger)
 {
-    public async Task<(byte[] Bytes, string FileName)> BuildAsync(
+    private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
+
+    public async Task<(byte[] Bytes, string FileName)> GetAsync(
         Guid tokenId,
         EnrollPackageFormat format,
-        string? panelHost,
         int agentPort,
         string actorLogin,
         UserRole actorRole,
+        bool auditDownload,
         CancellationToken cancellationToken = default)
     {
-        if (actorRole != UserRole.Admin)
-        {
-            throw new UnauthorizedAccessException("Скачивание пакета с токеном — только администратор.");
-        }
+        await ActorGuard.RequirePermissionAsync(
+                db, actorLogin, actorRole, PanelPermissions.TokensManage, cancellationToken)
+            .ConfigureAwait(false);
 
         var token = await db.EnrollTokens.AsNoTracking()
             .FirstOrDefaultAsync(t => t.Id == tokenId, cancellationToken)
@@ -49,57 +56,101 @@ public sealed class AgentEnrollPackageService(
             throw new InvalidOperationException("Токен не найден.");
         }
 
+        var now = DateTimeOffset.UtcNow;
+        if (!EnrollTokenRules.IsValid(token, now))
+        {
+            throw new InvalidOperationException("Токен недействителен (отозван, истёк или исчерпан).");
+        }
+
         var raw = protector.Unprotect(token.TokenProtected);
         if (raw is null)
         {
             throw new InvalidOperationException("Для этого токена нельзя собрать пакет. Создайте новый токен.");
         }
 
-        var address = await hostAdmin.ResolvePublicAgentAddressAsync(panelHost, agentPort).ConfigureAwait(false);
+        var address = await hostAdmin.ResolvePublicAgentAddressAsync(null, agentPort, cancellationToken)
+            .ConfigureAwait(false);
         var fp = hostAdmin.GetCaFingerprint();
         var version = AgentInstallScripts.ProductVersion();
         var slug = MsiPropertyPatcher.SanitizeTokenSlug(token.Name);
+        var fileName = format switch
+        {
+            EnrollPackageFormat.Msi => $"mkfw-agent-{version}-{slug}-x64.msi",
+            EnrollPackageFormat.Rpm => $"mkfw-agent-{version}-{slug}.x86_64.rpm",
+            EnrollPackageFormat.Deb => $"mkfw-agent_{version}_{slug}_amd64.deb",
+            _ => throw new ArgumentOutOfRangeException(nameof(format)),
+        };
+
+        var ttlMin = await settings
+            .GetIntAsync(SettingRegistry.AgentPackageCacheMinutesKey, cancellationToken)
+            .ConfigureAwait(false);
+        var bytes = await GetOrBuildCachedAsync(
+                token.Id, format, version, address, fp, raw, ttlMin, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (auditDownload)
+        {
+            await audit.WriteAsync(
+                    actorLogin,
+                    AuditActions.AgentPackageDownload,
+                    token.Id.ToString("D"),
+                    after: $"{format}; name={token.Name}; file={fileName}",
+                    cancellationToken: cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        return (bytes, fileName);
+    }
+
+    public static string Sha256Hex(byte[] data) =>
+        Convert.ToHexString(SHA256.HashData(data)).ToLowerInvariant();
+
+    private async Task<byte[]> GetOrBuildCachedAsync(
+        Guid tokenId,
+        EnrollPackageFormat format,
+        string version,
+        string address,
+        string fp,
+        string raw,
+        int ttlMinutes,
+        CancellationToken cancellationToken)
+    {
+        var cacheDir = Path.Combine(options.Value.DataDir, "enroll-packages");
+        UnixFilePerms.Dir700(cacheDir);
+        var key = $"{tokenId:N}-{format}-{version}";
+        var cacheFile = Path.Combine(cacheDir, key + ".bin");
+        if (File.Exists(cacheFile)
+            && DateTime.UtcNow - File.GetLastWriteTimeUtc(cacheFile) < TimeSpan.FromMinutes(Math.Max(1, ttlMinutes)))
+        {
+            return await File.ReadAllBytesAsync(cacheFile, cancellationToken).ConfigureAwait(false);
+        }
 
         byte[] bytes;
-        string fileName;
         switch (format)
         {
             case EnrollPackageFormat.Msi:
-                fileName = $"mkfw-agent-{version}-{slug}-x64.msi";
-                bytes = BuildMsi(address, fp, raw, version);
+                bytes = BuildMsi(address, fp, raw);
                 break;
             case EnrollPackageFormat.Rpm:
-                fileName = $"mkfw-agent-{version}-{slug}.x86_64.rpm";
-                bytes = await BuildLinuxAsync(address, fp, raw, version, format, cancellationToken).ConfigureAwait(false);
-                break;
             case EnrollPackageFormat.Deb:
-                fileName = $"mkfw-agent_{version}_{slug}_amd64.deb";
-                bytes = await BuildLinuxAsync(address, fp, raw, version, format, cancellationToken).ConfigureAwait(false);
+                bytes = await BuildLinuxAsync(address, fp, raw, version, format, cancellationToken)
+                    .ConfigureAwait(false);
                 break;
             default:
                 throw new ArgumentOutOfRangeException(nameof(format));
         }
 
-        await audit.WriteAsync(
-                actorLogin,
-                AuditActions.AgentPackageDownload,
-                token.Id.ToString("D"),
-                after: $"{format}; name={token.Name}; file={fileName}",
-                cancellationToken: cancellationToken)
-            .ConfigureAwait(false);
-
-        return (bytes, fileName);
+        var tmp = cacheFile + ".tmp";
+        await File.WriteAllBytesAsync(tmp, bytes, cancellationToken).ConfigureAwait(false);
+        UnixFilePerms.File600(tmp);
+        File.Move(tmp, cacheFile, overwrite: true);
+        UnixFilePerms.File600(cacheFile);
+        return bytes;
     }
 
-    public static string Sha256Hex(byte[] data)
+    private byte[] BuildMsi(string address, string fp, string token)
     {
-        var hash = SHA256.HashData(data);
-        return Convert.ToHexString(hash).ToLowerInvariant();
-    }
-
-    private byte[] BuildMsi(string address, string fp, string token, string version)
-    {
-        var templatePath = Path.Combine(AgentInstallScripts.PackagesRoot(), AgentInstallScripts.MsiFileName(version));
+        var templatePath = Path.Combine(AgentInstallScripts.PackagesRoot(), AgentInstallScripts.MsiFileName());
         if (!File.Exists(templatePath))
         {
             throw new InvalidOperationException("Шаблон MSI не найден на сервере. Выполните publish.");
@@ -133,8 +184,9 @@ public sealed class AgentEnrollPackageService(
             throw new InvalidOperationException("На сервере нет nFPM (tools/nfpm). Выполните publish.");
         }
 
-        var work = Path.Combine(Path.GetTempPath(), "mkfw-enroll-pkg-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(work);
+        var work = Path.Combine(options.Value.DataDir, "tmp", "enroll-pkg-" + Guid.NewGuid().ToString("N"));
+        UnixFilePerms.Dir700(Path.Combine(options.Value.DataDir, "tmp"));
+        UnixFilePerms.Dir700(work);
         try
         {
             var agentBin = Path.Combine(AgentInstallScripts.AgentsRoot(), "linux-x64", "mkfw-agent");
@@ -151,18 +203,13 @@ public sealed class AgentEnrollPackageService(
                 token,
             });
             await File.WriteAllTextAsync(enrollJson, enroll, Utf8NoBom, cancellationToken).ConfigureAwait(false);
+            UnixFilePerms.File600(enrollJson);
 
             var yamlPath = Path.Combine(work, "nfpm.yaml");
             await WriteEnrollNfpmYamlAsync(yamlPath, agentBin, enrollJson, version, cancellationToken)
                 .ConfigureAwait(false);
 
-            var pkg = format switch
-            {
-                EnrollPackageFormat.Rpm => Path.Combine(work, "out.rpm"),
-                EnrollPackageFormat.Deb => Path.Combine(work, "out.deb"),
-                _ => throw new ArgumentOutOfRangeException(nameof(format)),
-            };
-
+            var pkg = Path.Combine(work, format == EnrollPackageFormat.Rpm ? "out.rpm" : "out.deb");
             var pack = format == EnrollPackageFormat.Rpm ? "rpm" : "deb";
             await RunNfpmAsync(nfpm, $"package -f \"{yamlPath}\" -p {pack} -t \"{pkg}\"", cancellationToken)
                 .ConfigureAwait(false);
@@ -182,8 +229,6 @@ public sealed class AgentEnrollPackageService(
         }
     }
 
-    private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
-
     private static async Task WriteEnrollNfpmYamlAsync(
         string yamlPath,
         string agentBin,
@@ -191,8 +236,7 @@ public sealed class AgentEnrollPackageService(
         string version,
         CancellationToken cancellationToken)
     {
-        var repoRoot = FindRepoRoot();
-        var linuxDir = Path.Combine(repoRoot, "installer", "linux");
+        var linuxDir = Path.Combine(FindInstallerRoot(), "installer", "linux");
         var service = Path.Combine(linuxDir, "mkfw-agent.service");
         var defaultCfg = Path.Combine(linuxDir, "agent.json.default");
         var scriptsDir = Path.Combine(linuxDir, "scripts");
@@ -212,6 +256,7 @@ public sealed class AgentEnrollPackageService(
             .Replace("${DEFAULT_CONFIG}", defaultCfg.Replace('\\', '/'), StringComparison.Ordinal);
 
         await File.WriteAllTextAsync(yamlPath, rendered, Utf8NoBom, cancellationToken).ConfigureAwait(false);
+        UnixFilePerms.File600(yamlPath);
     }
 
     private static string? ResolveNfpmPath()
@@ -220,7 +265,6 @@ public sealed class AgentEnrollPackageService(
         {
             Path.Combine(AppContext.BaseDirectory, "tools", "nfpm"),
             Path.Combine(AppContext.BaseDirectory, "tools", "nfpm.exe"),
-            Path.Combine(Directory.GetCurrentDirectory(), "tools", "nfpm"),
         };
         return candidates.FirstOrDefault(File.Exists);
     }
@@ -238,17 +282,34 @@ public sealed class AgentEnrollPackageService(
                 UseShellExecute = false,
             },
         };
-        p.Start();
-        var stderr = await p.StandardError.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
+        p.StartInfo.Environment["SOURCE_DATE_EPOCH"] = "946684800";
+        try
+        {
+            p.Start();
+        }
+        catch (Win32Exception ex)
+        {
+            logger.LogWarning(ex, "nFPM start");
+            throw new InvalidOperationException(
+                $"Не удалось запустить nFPM ({file}). Проверьте права на выполнение (chmod 755). {ex.Message}");
+        }
+
+        var stdoutTask = p.StandardOutput.ReadToEndAsync(cancellationToken);
+        var stderrTask = p.StandardError.ReadToEndAsync(cancellationToken);
         await p.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
+        var stderr = await stderrTask.ConfigureAwait(false);
+        _ = await stdoutTask.ConfigureAwait(false);
         if (p.ExitCode != 0)
         {
             logger.LogWarning("nFPM exit {Code}: {Err}", p.ExitCode, stderr);
-            throw new InvalidOperationException("Не удалось собрать Linux-пакет (nFPM).");
+            throw new InvalidOperationException("Не удалось собрать Linux-пакет (nFPM). " + Truncate(stderr));
         }
     }
 
-    private static string FindRepoRoot()
+    private static string Truncate(string s) =>
+        string.IsNullOrWhiteSpace(s) ? "" : (s.Length <= 400 ? s.Trim() : s.Trim()[..400]);
+
+    private static string FindInstallerRoot()
     {
         if (File.Exists(Path.Combine(AppContext.BaseDirectory, "installer", "linux", "nfpm-enroll.yaml")))
         {
@@ -267,6 +328,6 @@ public sealed class AgentEnrollPackageService(
             dir = Directory.GetParent(dir)?.FullName;
         }
 
-        return Directory.GetCurrentDirectory();
+        throw new InvalidOperationException("Не найден каталог installer/linux рядом с сервером.");
     }
 }

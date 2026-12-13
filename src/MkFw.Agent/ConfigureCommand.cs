@@ -58,6 +58,10 @@ public static class ConfigureCommand
                 (server, fingerprint, tokenInline) = await ReadEnrollJsonAsync(enrollFile).ConfigureAwait(false);
             }
 
+            server = MsiEnrollPlaceholders.IsUnset(server) ? null : server;
+            fingerprint = MsiEnrollPlaceholders.IsUnset(fingerprint) ? null : fingerprint;
+            tokenInline = MsiEnrollPlaceholders.IsUnset(tokenInline) ? null : tokenInline;
+
             var address = AgentServerAddress.Validate(server);
             if (!CaBootstrap.IsValidFingerprint(fingerprint))
             {
@@ -237,7 +241,7 @@ public static class ConfigureCommand
         return false;
     }
 
-    private static async Task<(string Server, string Fingerprint, string Token)> ReadEnrollJsonAsync(string path)
+    public static async Task<(string Server, string Fingerprint, string Token)> ReadEnrollJsonAsync(string path)
     {
         var json = await File.ReadAllTextAsync(path).ConfigureAwait(false);
         using var doc = JsonDocument.Parse(json);

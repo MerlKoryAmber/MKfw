@@ -1,11 +1,10 @@
 using System.Text;
-using WixToolset.Dtf.WindowsInstaller;
+using MkFw.Contracts.Agent;
 
 namespace MkFw.MsiPatch;
 
 /// <summary>
-/// Вшивает свойства SERVER, CA_FINGERPRINT, TOKEN в шаблон MSI (WiX).
-/// Dtf.WindowsInstaller читает OLE через OpenMcdf — работает на linux-x64.
+/// Вшивает SERVER / CA_FINGERPRINT / TOKEN в шаблон MSI через строковый пул (OpenMcdf). Без msi.dll.
 /// </summary>
 public static class MsiPropertyPatcher
 {
@@ -15,18 +14,9 @@ public static class MsiPropertyPatcher
         ArgumentNullException.ThrowIfNull(outputMsi);
         ArgumentNullException.ThrowIfNull(properties);
 
-        if (properties.Count == 0)
-        {
-            throw new ArgumentException("Нужно хотя бы одно свойство.");
-        }
-
-        foreach (var key in properties.Keys)
-        {
-            if (string.IsNullOrWhiteSpace(key))
-            {
-                throw new ArgumentException("Пустое имя свойства MSI.");
-            }
-        }
+        var server = Require(properties, "SERVER");
+        var fp = Require(properties, "CA_FINGERPRINT");
+        var token = Require(properties, "TOKEN");
 
         var work = Path.Combine(Path.GetTempPath(), "mkfw-msi-" + Guid.NewGuid().ToString("N") + ".msi");
         try
@@ -37,19 +27,18 @@ public static class MsiPropertyPatcher
                 templateMsi.CopyTo(fs);
             }
 
-            using (var db = new Database(work, DatabaseOpenMode.Transact))
+            MsiOle.UpdateStringStreams(work, (pool, data) =>
             {
-                foreach (var (name, value) in properties)
-                {
-                    SetOrAddProperty(db, name, value ?? string.Empty);
-                }
-
-                db.Commit();
-            }
+                var map = MsiStringPool.PlaceholderMap(server, fp, token);
+                return MsiStringPool.ReplaceExact(pool, data, map, out _);
+            });
 
             using var patched = File.OpenRead(work);
             patched.CopyTo(outputMsi);
-            outputMsi.Position = 0;
+            if (outputMsi.CanSeek)
+            {
+                outputMsi.Position = 0;
+            }
         }
         finally
         {
@@ -57,7 +46,7 @@ public static class MsiPropertyPatcher
         }
     }
 
-    public static IReadOnlyDictionary<string, string> ReadProperties(Stream msi, IEnumerable<string> propertyNames)
+    public static IReadOnlyList<string> ReadAllStrings(Stream msi)
     {
         ArgumentNullException.ThrowIfNull(msi);
         var work = Path.Combine(Path.GetTempPath(), "mkfw-msi-read-" + Guid.NewGuid().ToString("N") + ".msi");
@@ -69,7 +58,8 @@ public static class MsiPropertyPatcher
                 msi.CopyTo(fs);
             }
 
-            return ReadPropertiesFromFile(work, propertyNames);
+            var (pool, data) = MsiOle.ReadStringStreams(work);
+            return MsiStringPool.ReadStrings(pool, data, out _);
         }
         finally
         {
@@ -77,66 +67,36 @@ public static class MsiPropertyPatcher
         }
     }
 
-    public static IReadOnlyDictionary<string, string> ReadPropertiesFromFile(string msiPath, IEnumerable<string> propertyNames)
+    /// <summary>Пишет минимальный OLE с пулом строк (фикстура тестов, не полный MSI).</summary>
+    public static void WritePlaceholderFixture(string path)
     {
-        var names = propertyNames.ToList();
-        var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        using var db = new Database(msiPath, DatabaseOpenMode.ReadOnly);
-        foreach (var name in names)
+        var strings = new[]
         {
-            if (TryGetProperty(db, name, out var value))
-            {
-                result[name] = value;
-            }
+            "KEEP_THIS_STRING",
+            MsiEnrollPlaceholders.Server,
+            "ANOTHER_KEEP",
+            MsiEnrollPlaceholders.CaFingerprint,
+            MsiEnrollPlaceholders.Token,
+            "Property",
+            "SERVER",
+            "CA_FINGERPRINT",
+            "TOKEN",
+        };
+        var (pool, data) = MsiStringPool.CreateNew(strings, codepage: 65001);
+        var dir = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(dir))
+        {
+            Directory.CreateDirectory(dir);
         }
 
-        return result;
+        if (File.Exists(path))
+        {
+            File.Delete(path);
+        }
+
+        MsiOle.WriteStringStreams(path, pool, data);
     }
 
-    private static void SetOrAddProperty(Database db, string name, string value)
-    {
-        if (TryGetProperty(db, name, out _))
-        {
-            using var view = db.OpenView("UPDATE `Property` SET `Value` = ? WHERE `Property` = ?");
-            view.Execute(new Record(value, name));
-            return;
-        }
-
-        using var insert = db.OpenView("INSERT INTO `Property` (`Property`, `Value`) VALUES (?, ?)");
-        insert.Execute(new Record(name, value));
-    }
-
-    private static bool TryGetProperty(Database db, string name, out string value)
-    {
-        using var view = db.OpenView("SELECT `Value` FROM `Property` WHERE `Property` = ?");
-        view.Execute(new Record(name));
-        using var rec = view.Fetch();
-        if (rec is null)
-        {
-            value = string.Empty;
-            return false;
-        }
-
-        value = rec.GetString(1) ?? string.Empty;
-        return true;
-    }
-
-    private static void TryDelete(string path)
-    {
-        try
-        {
-            if (File.Exists(path))
-            {
-                File.Delete(path);
-            }
-        }
-        catch
-        {
-            // temp — не критично
-        }
-    }
-
-    /// <summary>Безопасное имя файла из названия токена.</summary>
     public static string SanitizeTokenSlug(string tokenName, int maxLen = 40)
     {
         if (string.IsNullOrWhiteSpace(tokenName))
@@ -169,5 +129,33 @@ public static class MsiPropertyPatcher
         }
 
         return slug;
+    }
+
+    private static string Require(IReadOnlyDictionary<string, string> properties, string name)
+    {
+        foreach (var (key, value) in properties)
+        {
+            if (string.Equals(key, name, StringComparison.OrdinalIgnoreCase))
+            {
+                return value ?? string.Empty;
+            }
+        }
+
+        throw new ArgumentException($"Нет свойства MSI {name}.");
+    }
+
+    private static void TryDelete(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch
+        {
+            // temp
+        }
     }
 }

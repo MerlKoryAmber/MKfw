@@ -1,5 +1,17 @@
 # Handoff — MK FW
 
+## 13.12.2026 ~21:20 МСК — этап 1c раунд 2: РЕАЛИЗОВАНО НО НЕ ПРИНЯТО — ветка `feature/stage1c-enroll`, без push
+
+**Срез:** версия **0.12.1**, `dist/0.12.1/`. Cursor-строитель. ТЗ `docs/cursor/TASK-cursor-stage1c-round2.md`, отчёт `docs/agent_reports/stage1c/REPORT.md` (раздел «Раунд 2»).
+
+**Сделано:** MSI-патч OpenMcdf без msi.dll; перерегистрация с/без доказательства владения; renew в Pending; кэш пакетов, nFPM chmod/sha256; UI массовое принять, счётчик, баннер; ADR-0002.
+
+**Проверки:** build 0/0; test Failed 0, Passed 338, Skipped 1; publish 0.12.1.
+
+**Не делалось:** push, merge в main, лаба, MSI на рабочей машине.
+
+**Следующее:** верификация Claude (§26); живая установка MSI на win102; приёмка владельцем.
+
 ## 13.12.2026 ~19:40 МСК — карта связей раунд 4: РЕАЛИЗОВАНО НО НЕ ПРИНЯТО — ветка `fix/map-ui`, без push
 
 **Срез:** версия **0.11.5**, `dist/0.11.5/`. Cursor-строитель. ТЗ `docs/cursor/TASK-cursor-stage5d-round4.md`, отчёт `docs/agent_reports/stage5d/REPORT.md` (раздел «Раунд 4»), скриншоты `docs/agent_reports/stage5d/shots/round4-*.png`. Эталон `docs/design/map-demo-5d.html` / `round3-demo.png`.

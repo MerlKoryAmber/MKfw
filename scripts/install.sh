@@ -91,6 +91,17 @@ cp -r "${FROM_DIR}/." "${RELEASE_DIR}/"
 chown -R root:root "${RELEASE_DIR}"
 chmod -R u=rwX,go=rX "${RELEASE_DIR}"
 chmod 755 "${RELEASE_DIR}/${BIN_NAME}"
+if [[ -f "${RELEASE_DIR}/tools/nfpm" ]]; then
+  chmod 755 "${RELEASE_DIR}/tools/nfpm"
+  if [[ -f "${RELEASE_DIR}/tools/nfpm.sha256.txt" ]]; then
+    expected="$(awk '{print $1}' "${RELEASE_DIR}/tools/nfpm.sha256.txt")"
+    actual="$(sha256sum "${RELEASE_DIR}/tools/nfpm" | awk '{print $1}')"
+    if [[ "${expected}" != "${actual}" ]]; then
+      echo "SHA-256 tools/nfpm не совпал (ожидалось ${expected}, получено ${actual})" >&2
+      exit 1
+    fi
+  fi
+fi
 
 ln -sfn "${RELEASE_DIR}" /opt/mkfw/current
 

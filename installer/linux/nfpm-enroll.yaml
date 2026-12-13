@@ -17,6 +17,7 @@ contents:
     dst: /opt/mkfw-agent/mkfw-agent
     file_info:
       mode: 0755
+      mtime: "2000-01-01T00:00:00Z"
   - src: /opt/mkfw-agent/mkfw-agent
     dst: /usr/bin/mkfw-agent
     type: symlink

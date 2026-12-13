@@ -17,4 +17,9 @@ public sealed class AgentCertificate
     public DateTimeOffset IssuedAtUtc { get; set; }
 
     public DateTimeOffset? RevokedAtUtc { get; set; }
+
+    /// <summary>
+    /// Заявка на замену без доказательства владения: старый сертификат жив, этот — только poll до «Принять».
+    /// </summary>
+    public bool IsPendingReplacement { get; set; }
 }

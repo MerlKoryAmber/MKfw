@@ -16,10 +16,10 @@
 
     <MediaTemplate EmbedCab="yes" />
 
-    <!-- TOKEN не попадает в журнал msiexec -->
-    <Property Id="TOKEN" Hidden="yes" Secure="yes" />
-    <Property Id="SERVER" Secure="yes" />
-    <Property Id="CA_FINGERPRINT" Secure="yes" />
+    <!-- Заглушки фиксированного вида: сервер подменяет в _StringData. Пустые Value в пул не попадают. -->
+    <Property Id="TOKEN" Value="__MKFW_TOKEN__" Hidden="yes" Secure="yes" />
+    <Property Id="SERVER" Value="__MKFW_SERVER__" Secure="yes" />
+    <Property Id="CA_FINGERPRINT" Value="__MKFW_CA_FINGERPRINT__" Secure="yes" />
 
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="ManufacturerFolder" Name="MKFW">
@@ -84,7 +84,7 @@
 
     <InstallExecuteSequence>
       <!-- Без свойств (обновление поверх) — CA не вызывается, конфиг и сертификат сохраняются. -->
-      <Custom Action="ConfigureAgent" Before="StartServices" Condition="SERVER AND CA_FINGERPRINT AND TOKEN AND NOT REMOVE" />
+      <Custom Action="ConfigureAgent" Before="StartServices" Condition="SERVER AND CA_FINGERPRINT AND TOKEN AND SERVER &lt;&gt; &quot;__MKFW_SERVER__&quot; AND NOT REMOVE" />
     </InstallExecuteSequence>
 
     <Feature Id="Main" Title="MK FW Agent" Level="1">

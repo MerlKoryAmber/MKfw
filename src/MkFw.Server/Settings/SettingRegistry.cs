@@ -12,6 +12,7 @@ public static class SettingRegistry
     public const string AgentOfflineAfterMissedPollsKey = "agent.offline_after_missed_polls";
     public const string AgentLastSeenFlushSecondsKey = "agent.lastseen_flush_seconds";
     public const string AgentMaxConcurrentRequestsKey = "agent.max_concurrent_requests";
+    public const string AgentPackageCacheMinutesKey = "agent.package_cache_minutes";
 
     public const string PanelSessionIdleMinutesKey = "panel.session_idle_minutes";
     public const string PanelLoginMaxFailedKey = "panel.login_max_failed";
@@ -65,6 +66,7 @@ public static class SettingRegistry
     public const int AgentOfflineAfterMissedPollsDefault = 3;
     public const int AgentLastSeenFlushSecondsDefault = 60;
     public const int AgentMaxConcurrentRequestsDefault = 2000;
+    public const int AgentPackageCacheMinutesDefault = 15;
 
     public const int PanelSessionIdleMinutesDefault = 30;
     public const int PanelLoginMaxFailedDefault = 5;
@@ -127,7 +129,7 @@ public static class SettingRegistry
         GroupOrder = 20,
         Order = 20,
         DisplayNameRu = "Адрес сервера для агентов (хост:порт)",
-        DescriptionRu = "Адрес, который попадает в команды установки. Пусто — берётся адрес из текущего запроса к панели и порт канала агентов.",
+        DescriptionRu = "Адрес, который попадает в команды установки и пакеты (хост:порт канала агентов). Пусто — пакеты не собрать; из заголовка браузера адрес не берётся.",
         ValueType = SettingValueType.String,
         DefaultValue = AgentPublicAddressDefault,
     };
@@ -258,6 +260,22 @@ public static class SettingRegistry
         Min = 50,
         Max = 20000,
         DefaultValue = AgentMaxConcurrentRequestsDefault.ToString(),
+    };
+
+    public static readonly SettingDefinition AgentPackageCacheMinutes = new()
+    {
+        Key = AgentPackageCacheMinutesKey,
+        GroupKey = "agents",
+        GroupNameRu = "Агенты",
+        GroupOrder = 20,
+        Order = 115,
+        DisplayNameRu = "Кэш пакета с токеном",
+        DescriptionRu = "Собранный MSI/RPM/DEB с вшитым токеном хранится столько минут; .sha256 — хэш того же файла.",
+        ValueType = SettingValueType.Integer,
+        UnitRu = "мин",
+        Min = 1,
+        Max = 1440,
+        DefaultValue = AgentPackageCacheMinutesDefault.ToString(),
     };
 
     public static readonly SettingDefinition PanelSessionIdleMinutes = new()
@@ -779,6 +797,7 @@ public static class SettingRegistry
             [AgentOfflineAfterMissedPolls.Key] = AgentOfflineAfterMissedPolls,
             [AgentLastSeenFlushSeconds.Key] = AgentLastSeenFlushSeconds,
             [AgentMaxConcurrentRequests.Key] = AgentMaxConcurrentRequests,
+            [AgentPackageCacheMinutes.Key] = AgentPackageCacheMinutes,
             [PanelSessionIdleMinutes.Key] = PanelSessionIdleMinutes,
             [PanelLoginMaxFailed.Key] = PanelLoginMaxFailed,
             [PanelLoginLockoutMinutes.Key] = PanelLoginLockoutMinutes,

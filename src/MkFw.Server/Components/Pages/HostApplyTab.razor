@@ -11,6 +11,12 @@
     return;
 }
 
+@if (Host.ApprovalState == ApprovalState.Pending)
+{
+    <p class="form-error">Сначала подтвердите хост в списке ожидающих. Правила и режим недоступны.</p>
+    return;
+}
+
 @if (!IsAdmin)
 {
     <p class="muted" title="Нужна роль Оператор">Нужна роль Оператор (или Администратор) для изменения применения.</p>

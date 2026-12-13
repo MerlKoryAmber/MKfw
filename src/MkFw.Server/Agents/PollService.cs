@@ -45,7 +45,12 @@ public sealed class PollService(
             };
         }
 
-        if (host.IsRevoked)
+        var thumb = NormalizeThumb(certThumbprint);
+        var currentCert = host.Certificates.FirstOrDefault(c =>
+            string.Equals(NormalizeThumb(c.Thumbprint), thumb, StringComparison.Ordinal));
+        var pendingReplacement = currentCert?.IsPendingReplacement == true;
+
+        if (host.IsRevoked && !pendingReplacement)
         {
             throw new AgentProtocolException("Хост отозван или не найден.")
             {
@@ -56,17 +61,20 @@ public sealed class PollService(
         var now = DateTimeOffset.UtcNow;
         lastSeen.Touch(hostId, now);
 
-        var awaiting = host.ApprovalState != ApprovalState.Approved;
+        var awaiting = host.ApprovalState != ApprovalState.Approved || pendingReplacement;
 
         // После renew: опрос с новым сертификатом → отзываем остальные активные.
-        var thumb = NormalizeThumb(certThumbprint);
+        // Заявка без доказательства владения чужие сертификаты не трогает.
         var superseded = new List<string>();
-        foreach (var other in host.Certificates.Where(c =>
-                     c.RevokedAtUtc is null
-                     && !string.Equals(NormalizeThumb(c.Thumbprint), thumb, StringComparison.Ordinal)))
+        if (!pendingReplacement)
         {
-            other.RevokedAtUtc = now;
-            superseded.Add(other.Thumbprint);
+            foreach (var other in host.Certificates.Where(c =>
+                         c.RevokedAtUtc is null
+                         && !string.Equals(NormalizeThumb(c.Thumbprint), thumb, StringComparison.Ordinal)))
+            {
+                other.RevokedAtUtc = now;
+                superseded.Add(other.Thumbprint);
+            }
         }
 
         var before = JsonSerializer.Serialize(new
@@ -126,8 +134,6 @@ public sealed class PollService(
         var renewBeforeDays = await settings.GetIntAsync(SettingRegistry.AgentCertRenewBeforeDaysKey, cancellationToken)
             .ConfigureAwait(false);
 
-        var currentCert = host.Certificates.FirstOrDefault(c =>
-            string.Equals(NormalizeThumb(c.Thumbprint), thumb, StringComparison.Ordinal));
         var renew = currentCert is not null
                     && currentCert.NotAfterUtc - now <= TimeSpan.FromDays(renewBeforeDays);
 
@@ -205,15 +211,13 @@ public sealed class PollService(
 
         var host = await db.Hosts.Include(h => h.Certificates).FirstOrDefaultAsync(h => h.Id == hostId, cancellationToken)
             .ConfigureAwait(false);
-        if (host is null || host.IsRevoked)
+        if (host is null)
         {
             throw new AgentProtocolException("Хост отозван или не найден.")
             {
                 StatusCode = StatusCodes.Status403Forbidden,
             };
         }
-
-        HostApprovalGate.EnsureApprovedForAgentOps(host);
 
         var lifetime = await settings.GetIntAsync(SettingRegistry.AgentCertLifetimeDaysKey, cancellationToken)
             .ConfigureAwait(false);
@@ -226,6 +230,15 @@ public sealed class PollService(
         var thumb = NormalizeThumb(certThumbprint);
         var current = host.Certificates.FirstOrDefault(c =>
             string.Equals(NormalizeThumb(c.Thumbprint), thumb, StringComparison.Ordinal));
+        var pendingReplacement = current?.IsPendingReplacement == true;
+        if (host.IsRevoked && !pendingReplacement)
+        {
+            throw new AgentProtocolException("Хост отозван или не найден.")
+            {
+                StatusCode = StatusCodes.Status403Forbidden,
+            };
+        }
+
         if (current is null || current.NotAfterUtc - now > TimeSpan.FromDays(renewBeforeDays))
         {
             throw new AgentProtocolException("Продление ещё не требуется.")
@@ -244,9 +257,10 @@ public sealed class PollService(
             NotAfterUtc = issued.NotAfterUtc,
             IssuedAtUtc = now,
             RevokedAtUtc = null,
+            IsPendingReplacement = pendingReplacement,
         });
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-        certCache.Upsert(issued.Thumbprint, host.Id);
+        certCache.Upsert(issued.Thumbprint, host.Id, pendingReplacement);
 
         await audit.WriteAsync(
                 "agent",

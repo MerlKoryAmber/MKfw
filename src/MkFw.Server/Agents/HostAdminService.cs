@@ -150,7 +150,7 @@ public sealed class HostAdminService(
             Online: items.Count(i => i.Status == HostConnectionStatus.Online),
             Offline: items.Count(i => i.Status == HostConnectionStatus.Offline),
             Revoked: items.Count(i => i.Status == HostConnectionStatus.Revoked),
-            PendingApproval: items.Count(i => i.ApprovalState == ApprovalState.Pending));
+            PendingApproval: items.Count(i => i.ApprovalState == ApprovalState.Pending || i.HasPendingReenroll));
     }
 
     public string GetCaFingerprint() => issuer.GetCaFingerprintSha256Hex();
@@ -167,23 +167,10 @@ public sealed class HostAdminService(
             return configured;
         }
 
-        if (string.IsNullOrWhiteSpace(requestHost))
-        {
-            return $"127.0.0.1:{agentPort}";
-        }
-
-        var host = requestHost.Trim();
-        if (host.Contains(':', StringComparison.Ordinal) && !host.StartsWith('['))
-        {
-            // host:panelPort → заменить порт на агентский, если указан
-            var lastColon = host.LastIndexOf(':');
-            if (lastColon > 0 && int.TryParse(host[(lastColon + 1)..], out _))
-            {
-                host = host[..lastColon];
-            }
-        }
-
-        return $"{host}:{agentPort}";
+        _ = requestHost;
+        _ = agentPort;
+        throw new InvalidOperationException(
+            "Задайте адрес сервера для агентов в «Настройки → Агенты». Из заголовка браузера адрес не берётся.");
     }
 
     private async Task<HostListItem> ToListItemAsync(
@@ -241,6 +228,7 @@ public sealed class HostAdminService(
             .OrderByDescending(c => c.NotAfterUtc)
             .FirstOrDefault();
 
+        var hasPendingReenroll = host.Certificates.Any(c => c.RevokedAtUtc is null && c.IsPendingReplacement);
         return new HostListItem(
             Id: host.Id,
             Hostname: host.Hostname,
@@ -278,7 +266,8 @@ public sealed class HostAdminService(
             NetStatsSourceRu: null,
             HostRulesEnabled: true,
             HostRulesEnabledSourceRu: null,
-            GroupDetails: []);
+            GroupDetails: [],
+            HasPendingReenroll: hasPendingReenroll);
     }
 }
 
@@ -326,6 +315,7 @@ public sealed record HostListItem(
     string? NetStatsSourceRu = null,
     bool HostRulesEnabled = true,
     string? HostRulesEnabledSourceRu = null,
-    IReadOnlyList<Apply.HostGroupMembershipInfo>? GroupDetails = null);
+    IReadOnlyList<Apply.HostGroupMembershipInfo>? GroupDetails = null,
+    bool HasPendingReenroll = false);
 
 public sealed record HostDashboardStats(int Online, int Offline, int Revoked, int PendingApproval);

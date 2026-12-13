@@ -102,12 +102,16 @@ public sealed partial class HostApplyService
     {
         var host = await db.Hosts.AsNoTracking().FirstOrDefaultAsync(h => h.Id == hostId, ct)
             .ConfigureAwait(false);
-        if (host is null || host.IsRevoked || host.DesiredVersion <= 0)
+        if (host is null || host.IsRevoked)
         {
-            return null;
+            throw new AgentProtocolException("Хост отозван или не найден.")
+            {
+                StatusCode = StatusCodes.Status403Forbidden,
+            };
         }
 
-        if (!HostApprovalGate.ParticipatesInOperations(host))
+        HostApprovalGate.EnsureApprovedForAgentOps(host);
+        if (host.DesiredVersion <= 0)
         {
             return null;
         }

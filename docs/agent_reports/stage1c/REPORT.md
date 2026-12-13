@@ -37,3 +37,53 @@
 - NU1902 OpenMcdf — следить за обновлением или сменой библиотеки.
 - Mass approve по галочкам на Hosts — только поштучно в таблице pending (bulk approve — не делалось).
 - `HostDetail` баннер Pending — минимально через список pending.
+
+## Раунд 2 (13.12.2026 ~21:20 МСК)
+
+ТЗ: `docs/cursor/TASK-cursor-stage1c-round2.md`. Ветка `feature/stage1c-enroll`. Версия **0.12.1**.
+
+### Стенд 0.12.0 (факты)
+
+- MSI: `DllNotFoundException msi.dll` — Dtf P/Invoke, OpenMcdf не использовался.
+- RPM/DEB: `Win32Exception (13)` на `tools/nfpm` без бита исполнения.
+- EF: `PRAGMA foreign_keys = 0` в транзакции у `AddHostApprovalStage1c` (FK на SQLite).
+
+### Что сделано
+
+1. **MSI на Linux:** Dtf снят. Патч — OpenMcdf **3.4.0** (без NU1902) + `_StringPool`/`_StringData`. WiX: `__MKFW_SERVER__` / `__MKFW_CA_FINGERPRINT__` / `__MKFW_TOKEN__`. Агент считает заглушку пустой. Фикстура `tests/fixtures/msi/enroll-placeholders.msi` (2560 байт, OLE-пул; не полный WiX-MSI — тестовый шаблон без агента). Запасной `msibuild` не понадобился.
+2. **Renew в Pending** — `EnsureApprovedForAgentOps` с renew снят; poll по-прежнему `awaitingApproval`.
+3. **Перерегистрация:** mTLS на enroll = доказательство → ротация, Approved сохраняется. Без доказательства → `IsPendingReplacement`, старый сертификат жив до «Принять». Отозванный хост — снятие отзыва только через «Принять». MachineId в карточке — только Admin.
+4. Скачивание: `ActorGuard` + `EnrollTokenRules.IsValid`, `Cache-Control: no-store`, ошибки сборки — JSON 400 по-русски.
+5. SHA-256 скачанного файла: кэш `DataDir/enroll-packages` (700), ключ токен+формат+версия, журнал только на пакет.
+6. nFPM: sha256 linux-архива в `publish.ps1`, сбой publish при ошибке скачивания; `install.sh` chmod 755 + sha256; путь только `AppContext.BaseDirectory/tools`; stdout/stderr async.
+7. postinstall: `enroll.json` удаляется только после успешного configure; иначе 600 и повтор при старте агента.
+8. Тесты: Pending на desired/netstats/apply-result/confirm; reenroll с/без mTLS; Rejected; права; карта; миграция на копии со старыми строками.
+9. UI: массовое принять/отклонить; счётчик в меню; баннер карточки; токены без «групповой»; «Скачать пакет» / подсказка для старых; колонка адресов.
+10. Temp 700/600; адрес пакета из `agent.public_address` (не Host); действия панели над Pending — «сначала подтвердите»; `RejectAsync` чистит кэш после SaveChanges; ADR-0002.
+
+### Проверки (сырые числа)
+
+| Проверка | Результат |
+|----------|-----------|
+| `dotnet build` Release | **0** ошибок, **0** предупреждений |
+| `dotnet test` Release | **Failed: 0**, **Passed: 338**, **Skipped: 1** (Etw smoke), **Total: 339**, Duration **1 m 13 s** |
+| `tools/publish.ps1` | Версия **0.12.1**; MSI **29 900.0 КБ**; RPM **35 200.7 КБ**; DEB **34 206.3 КБ**; server **378.6 МБ** |
+| `dist/` | Оставлены **0.12.0**, **0.12.1** |
+| NU1902 | нет (OpenMcdf 3.4.0) |
+
+### ✅ Проверено автоматически
+
+- Патч MSI: значения на месте, прочие строки пула не изменились; тест не Skip.
+- Stage1cRound2Tests: 8444 Pending, reenroll, Rejected, ActorGuard, карта, миграция.
+- Сборка 0/0.
+
+### 👀 Требует ручной проверки
+
+- Живая установка MSI на win102 (Cursor MSI не запускал).
+- Скачивание RPM/DEB с токена на Linux-сервере после chmod nfpm.
+- UI глазами: массовое принять, счётчик меню, баннер карточки.
+
+### Хвосты раунда 2
+
+- Фикстура MSI — минимальный OLE с пулом, не полный WiX-пакет агента (≤1 МБ, согласовано).
+- Подпись запроса старым ключом (альтернатива mTLS) не делалась — достаточно клиентского сертификата на enroll.

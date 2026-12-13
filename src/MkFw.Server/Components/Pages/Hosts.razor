@@ -63,6 +63,11 @@
                 }
             </select>
         </div>
+        @if (_isAdmin && _listMode == "pending")
+        {
+            <button type="button" class="btn btn-sm btn-primary" @onclick="ApproveSelectedAsync">Принять выбранных</button>
+            <button type="button" class="btn btn-sm btn-secondary" @onclick="RejectSelectedAsync">Отклонить выбранных</button>
+        }
         @if (_isAdmin)
         {
             <div class="field" style="margin:0;">
@@ -83,6 +88,7 @@
                     @if (_listMode == "pending")
                     {
                         <th>Токен</th>
+                        <th>Адреса</th>
                         <th>Регистрация</th>
                         <th></th>
                     }
@@ -109,10 +115,17 @@
                             <input type="checkbox" checked="@_checked.Contains(h.Id)" @onchange="e => ToggleSel(h.Id, (bool)(e.Value ?? false))" />
                         </td>
                     }
-                    <td>@h.Hostname</td>
+                    <td>
+                        @h.Hostname
+                        @if (h.HasPendingReenroll)
+                        {
+                            <div class="muted">повторная регистрация существующего хоста @h.Hostname</div>
+                        }
+                    </td>
                     @if (_listMode == "pending")
                     {
                         <td>@(h.EnrollTokenName ?? "—")</td>
+                        <td>@(h.IpAddresses.Length == 0 ? "—" : string.Join(", ", h.IpAddresses))</td>
                         <td>@FormatMsk(h.EnrolledAtUtc)</td>
                         <td @onclick:stopPropagation="true">
                             @if (_isAdmin)
@@ -143,7 +156,9 @@
                 Actor="@_actor"
                 OnRevoke="ConfirmRevoke"
                 OnDelete="ConfirmDelete"
-                OnChanged="ReloadAsync" />
+                OnChanged="ReloadAsync"
+                OnApprove="() => ApproveOneAsync(_selected.Id)"
+                OnReject="() => RejectOneAsync(_selected.Id)" />
 }
 
 <ConfirmDialog @ref="_confirm" Completed="() => { }" />
@@ -169,7 +184,7 @@
     private int _pendingCount;
 
     private List<HostListItem> Filtered => _items
-        .Where(h => _listMode != "pending" || h.ApprovalState == ApprovalState.Pending)
+        .Where(h => _listMode != "pending" || h.ApprovalState == ApprovalState.Pending || h.HasPendingReenroll)
         .Where(h => string.IsNullOrEmpty(_filterGroup) || (h.Groups?.Contains(_filterGroup) ?? false))
         .Where(h => string.IsNullOrEmpty(_filterTag) || (h.Tags?.Any(t => string.Equals(t, _filterTag, StringComparison.OrdinalIgnoreCase)) ?? false))
         .ToList();
@@ -200,7 +215,7 @@
     private async Task ReloadAsync()
     {
         _items = (await HostAdmin.ListAsync()).ToList();
-        _pendingCount = _items.Count(h => h.ApprovalState == ApprovalState.Pending);
+        _pendingCount = _items.Count(h => h.ApprovalState == ApprovalState.Pending || h.HasPendingReenroll);
         _groupNames = _items.SelectMany(h => h.Groups ?? []).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => x).ToList();
         _tagNames = _items.SelectMany(h => h.Tags ?? []).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => x).ToList();
         if (HostId is Guid id)
@@ -237,6 +252,59 @@
     }
 
     private void Open(Guid id) => Nav.NavigateTo($"/hosts/{id}");
+
+    private async Task ApproveSelectedAsync()
+    {
+        if (_checked.Count == 0)
+        {
+            _error = "Выделите хосты.";
+            return;
+        }
+
+        try
+        {
+            await Approval.ApproveAsync(_checked.ToList(), _actor, _actorRole);
+            _ok = "Выбранные хосты приняты.";
+            _error = null;
+            _checked.Clear();
+            await ReloadAsync();
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+    }
+
+    private Task RejectSelectedAsync()
+    {
+        if (_checked.Count == 0)
+        {
+            _error = "Выделите хосты.";
+            return Task.CompletedTask;
+        }
+
+        if (_confirm is null) return Task.CompletedTask;
+        var ids = _checked.ToList();
+        return _confirm.ShowAsync(
+            $"Отклонить выбранные хосты ({ids.Count})? Заявки без доказательства владения не отзовут действующий сертификат.",
+            async () =>
+            {
+                try
+                {
+                    await Approval.RejectAsync(ids, _actor, _actorRole);
+                    _ok = "Выбранные отклонены.";
+                    _error = null;
+                    _checked.Clear();
+                    await ReloadAsync();
+                }
+                catch (Exception ex)
+                {
+                    _error = ex.Message;
+                }
+            },
+            title: "Отклонение хостов",
+            confirmText: "Отклонить");
+    }
 
     private async Task ApproveOneAsync(Guid id)
     {
