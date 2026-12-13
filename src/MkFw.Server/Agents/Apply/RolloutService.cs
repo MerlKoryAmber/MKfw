@@ -56,44 +56,74 @@ public sealed class RolloutService(IServiceScopeFactory scopes, RolloutGate gate
         return await settings.GetIntAsync(SettingRegistry.RolloutBatchSizeKey, ct).ConfigureAwait(false);
     }
 
-    public Task<Guid> StartAsync(
+    public async Task<Guid> StartAsync(
         Guid policyId,
         IReadOnlyList<Guid> pilotHostIds,
         int batchSize,
         string actorLogin,
         UserRole actorRole,
-        CancellationToken ct = default) =>
-        gate.RunAsync(async c =>
-        {
-            await using var scope = scopes.CreateAsyncScope();
-            return await RolloutMutations.StartAsync(
-                scope.ServiceProvider, policyId, pilotHostIds, batchSize, actorLogin, actorRole, c)
-                .ConfigureAwait(false);
-        }, ct);
+        CancellationToken ct = default)
+    {
+        var id = await gate.RunAsync(
+                async c =>
+                {
+                    await using var scope = scopes.CreateAsyncScope();
+                    return await RolloutMutations.StartAsync(
+                            scope.ServiceProvider, policyId, pilotHostIds, batchSize, actorLogin, actorRole, c)
+                        .ConfigureAwait(false);
+                },
+                RolloutGate.UiWaitTimeout,
+                ct)
+            .ConfigureAwait(false);
+        await TickOneFreshAsync(id, ct).ConfigureAwait(false);
+        return id;
+    }
 
-    public Task ContinueAsync(Guid rolloutId, string actorLogin, UserRole actorRole, CancellationToken ct = default) =>
-        gate.RunAsync(async c =>
-        {
-            await using var scope = scopes.CreateAsyncScope();
-            await RolloutMutations.ContinueAsync(scope.ServiceProvider, rolloutId, actorLogin, actorRole, c)
-                .ConfigureAwait(false);
-        }, ct);
+    public async Task ContinueAsync(
+        Guid rolloutId, string actorLogin, UserRole actorRole, CancellationToken ct = default)
+    {
+        await gate.RunAsync(
+                async c =>
+                {
+                    await using var scope = scopes.CreateAsyncScope();
+                    await RolloutMutations.ContinueAsync(
+                            scope.ServiceProvider, rolloutId, actorLogin, actorRole, c)
+                        .ConfigureAwait(false);
+                },
+                RolloutGate.UiWaitTimeout,
+                ct)
+            .ConfigureAwait(false);
+        await TickOneFreshAsync(rolloutId, ct).ConfigureAwait(false);
+    }
 
-    public Task RetryFailedAsync(Guid rolloutId, string actorLogin, UserRole actorRole, CancellationToken ct = default) =>
-        gate.RunAsync(async c =>
-        {
-            await using var scope = scopes.CreateAsyncScope();
-            await RolloutMutations.RetryAsync(scope.ServiceProvider, rolloutId, actorLogin, actorRole, c)
-                .ConfigureAwait(false);
-        }, ct);
+    public async Task RetryFailedAsync(
+        Guid rolloutId, string actorLogin, UserRole actorRole, CancellationToken ct = default)
+    {
+        await gate.RunAsync(
+                async c =>
+                {
+                    await using var scope = scopes.CreateAsyncScope();
+                    await RolloutMutations.RetryAsync(
+                            scope.ServiceProvider, rolloutId, actorLogin, actorRole, c)
+                        .ConfigureAwait(false);
+                },
+                RolloutGate.UiWaitTimeout,
+                ct)
+            .ConfigureAwait(false);
+        await TickOneFreshAsync(rolloutId, ct).ConfigureAwait(false);
+    }
 
     public Task CancelAsync(Guid rolloutId, string actorLogin, UserRole actorRole, CancellationToken ct = default) =>
-        gate.RunAsync(async c =>
-        {
-            await using var scope = scopes.CreateAsyncScope();
-            await RolloutMutations.CancelAsync(scope.ServiceProvider, rolloutId, actorLogin, actorRole, c)
-                .ConfigureAwait(false);
-        }, ct);
+        gate.RunAsync(
+            async c =>
+            {
+                await using var scope = scopes.CreateAsyncScope();
+                await RolloutMutations.CancelAsync(
+                        scope.ServiceProvider, rolloutId, actorLogin, actorRole, c)
+                    .ConfigureAwait(false);
+            },
+            RolloutGate.UiWaitTimeout,
+            ct);
 
     public async Task TickAsync(CancellationToken ct = default)
     {
@@ -160,5 +190,12 @@ public sealed class RolloutService(IServiceScopeFactory scopes, RolloutGate gate
         }
 
         return new HostActiveRolloutRef(row.RolloutId, row.Rollout.PolicyName, row.Stage);
+    }
+
+    private async Task TickOneFreshAsync(Guid rolloutId, CancellationToken ct)
+    {
+        await using var scope = scopes.CreateAsyncScope();
+        var progressor = scope.ServiceProvider.GetRequiredService<RolloutProgressor>();
+        await progressor.TickOneAsync(rolloutId, ct).ConfigureAwait(false);
     }
 }

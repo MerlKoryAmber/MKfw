@@ -22,7 +22,8 @@ public sealed class RolloutWorker(
                 {
                     var db = listScope.ServiceProvider.GetRequiredService<MkFwDbContext>();
                     ids = await db.Rollouts.AsNoTracking()
-                        .Where(r => r.Status == RolloutStatus.Running)
+                        .Where(r => r.Status == RolloutStatus.Running
+                                    || r.Status == RolloutStatus.WaitingApproval)
                         .Select(r => r.Id)
                         .ToListAsync(stoppingToken)
                         .ConfigureAwait(false);

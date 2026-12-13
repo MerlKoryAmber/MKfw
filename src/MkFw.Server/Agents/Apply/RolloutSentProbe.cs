@@ -15,8 +15,36 @@ internal static class RolloutSentProbe
         var changed = false;
         foreach (var rh in r.Hosts.Where(h => h.Status == RolloutHostStatus.Sent).ToList())
         {
-            if (rh.HostId is null || !hostMap.TryGetValue(rh.HostId.Value, out var host) || rh.RequestedVersion <= 0)
+            // Хост удалён (FK SetNull) — сразу итог, не ждать вечно.
+            if (rh.HostId is null)
             {
+                rh.Status = RolloutHostStatus.Failed;
+                rh.FinishedAtUtc = now;
+                rh.Error = "Хост удалён";
+                changed = true;
+                continue;
+            }
+
+            if (!hostMap.TryGetValue(rh.HostId.Value, out var host))
+            {
+                rh.Status = RolloutHostStatus.Failed;
+                rh.FinishedAtUtc = now;
+                rh.Error = "Хост удалён";
+                changed = true;
+                continue;
+            }
+
+            // RequestedVersion ещё 0 (сбой между Sent и записью версии) — таймаут от SentAtUtc.
+            if (rh.RequestedVersion <= 0)
+            {
+                if (rh.SentAtUtc is { } sent0 && (now - sent0).TotalSeconds >= timeoutSeconds)
+                {
+                    rh.Status = RolloutHostStatus.TimedOut;
+                    rh.FinishedAtUtc = now;
+                    rh.Error = $"Нет ответа за {timeoutSeconds} с (версия запроса не зафиксирована)";
+                    changed = true;
+                }
+
                 continue;
             }
 

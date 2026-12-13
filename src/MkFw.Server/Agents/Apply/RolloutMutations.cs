@@ -23,7 +23,6 @@ internal static class RolloutMutations
         var db = sp.GetRequiredService<MkFwDbContext>();
         var audit = sp.GetRequiredService<IAuditService>();
         var effective = sp.GetRequiredService<EffectiveHostConfigService>();
-        var progressor = sp.GetRequiredService<RolloutProgressor>();
 
         await ActorGuard.RequirePermissionAsync(db, actorLogin, actorRole, PanelPermissions.ApplyRequest, ct)
             .ConfigureAwait(false);
@@ -101,7 +100,7 @@ internal static class RolloutMutations
                 cancellationToken: ct)
             .ConfigureAwait(false);
 
-        await progressor.TickOneCoreAsync(rollout.Id, ct).ConfigureAwait(false);
+        // Тик — снаружи семафора мутации (см. RolloutService), чтобы отпускать lock между хостами.
         return rollout.Id;
     }
 
@@ -110,7 +109,6 @@ internal static class RolloutMutations
     {
         var db = sp.GetRequiredService<MkFwDbContext>();
         var audit = sp.GetRequiredService<IAuditService>();
-        var progressor = sp.GetRequiredService<RolloutProgressor>();
 
         await ActorGuard.RequirePermissionAsync(db, actorLogin, actorRole, PanelPermissions.ApplyRequest, ct)
             .ConfigureAwait(false);
@@ -126,7 +124,6 @@ internal static class RolloutMutations
             await db.SaveChangesAsync(ct).ConfigureAwait(false);
             await audit.WriteAsync(actorLogin, AuditActions.RolloutContinue, r.Id.ToString("D"),
                 after: $"Продолжение после пробных («{r.PolicyName}»)", cancellationToken: ct).ConfigureAwait(false);
-            await progressor.TickOneCoreAsync(r.Id, ct).ConfigureAwait(false);
             return;
         }
 
@@ -144,10 +141,10 @@ internal static class RolloutMutations
             var anyPilotApplied = pilots.Any(h => h.Status == RolloutHostStatus.Applied);
             var hasBatchQueued = r.Hosts.Any(h => h.Stage > 0 && h.Status == RolloutHostStatus.Queued);
 
-            if (hasBatchQueued && !allPilotsApplied)
+            // R1: возврат в WaitingApproval только если пауза была на этапе пробных (ещё не одобряли порции).
+            if (!r.AfterPilotsApproved && hasBatchQueued && !allPilotsApplied)
             {
                 r.Status = RolloutStatus.WaitingApproval;
-                r.AfterPilotsApproved = false;
                 r.PauseReason = anyPilotApplied
                     ? null
                     : "Ни один пробный хост не применил правила";
@@ -169,7 +166,6 @@ internal static class RolloutMutations
             await audit.WriteAsync(actorLogin, AuditActions.RolloutContinue, r.Id.ToString("D"),
                 after: $"Продолжение после паузы («{r.PolicyName}»): сбойные пропущены", cancellationToken: ct)
                 .ConfigureAwait(false);
-            await progressor.TickOneCoreAsync(r.Id, ct).ConfigureAwait(false);
             return;
         }
 
@@ -181,7 +177,6 @@ internal static class RolloutMutations
     {
         var db = sp.GetRequiredService<MkFwDbContext>();
         var audit = sp.GetRequiredService<IAuditService>();
-        var progressor = sp.GetRequiredService<RolloutProgressor>();
 
         await ActorGuard.RequirePermissionAsync(db, actorLogin, actorRole, PanelPermissions.ApplyRequest, ct)
             .ConfigureAwait(false);
@@ -214,7 +209,6 @@ internal static class RolloutMutations
         await db.SaveChangesAsync(ct).ConfigureAwait(false);
         await audit.WriteAsync(actorLogin, AuditActions.RolloutRetry, r.Id.ToString("D"),
             after: $"Повтор на {n} сбойных («{r.PolicyName}»)", cancellationToken: ct).ConfigureAwait(false);
-        await progressor.TickOneCoreAsync(r.Id, ct).ConfigureAwait(false);
     }
 
     public static async Task CancelAsync(

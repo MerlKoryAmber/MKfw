@@ -122,7 +122,7 @@ public static class RolloutPlanner
 {
     /// <summary>
     /// Хеш содержимого: Enabled, входящие по умолчанию, развёрнутые правила (значения NetObject), назначения.
-    /// Name / Description / Version не входят.
+    /// Name / Description / Version / Comment не входят.
     /// </summary>
     public static string ComputePolicyHash(Policy policy, IReadOnlyDictionary<Guid, NetObject>? objects = null)
     {
@@ -141,8 +141,7 @@ public static class RolloutPlanner
                 .Append(addrs).Append('|')
                 .Append(r.ServiceObjectId).Append('|')
                 .Append(r.AddressObjectId).Append('|')
-                .Append(r.Enabled).Append('|')
-                .Append(r.Comment).Append('\n');
+                .Append(r.Enabled).Append('\n');
         }
 
         foreach (var a in policy.Assignments.OrderBy(x => x.HostGroupId))

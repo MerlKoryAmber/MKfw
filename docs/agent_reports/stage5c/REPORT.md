@@ -138,3 +138,83 @@
 
 - `/rollouts/{id}`: статус пробного обновляется без F5 (регресс живой находки Claude).
 - Отмена при Sent; «Продолжить» после паузы на пробных; удаление отозванного хоста из выкатки.
+
+---
+
+## Раунд 3 — 13.12.2026 ~13:20 МСК
+
+**Статус:** РЕАЛИЗОВАНО НО НЕ ПРИНЯТО  
+**Кто:** Cursor (строитель)  
+**Ветка:** `feature/stage5c-rollout`  
+**Версия:** **0.9.2** · `dist/0.9.2/`  
+**ТЗ:** `docs/cursor/TASK-cursor-stage5c-round3.md`  
+**Стенд/лаба/main/push:** не трогались
+
+### Исправления по пунктам ТЗ
+
+| # | Что | Как |
+|---|-----|-----|
+| 1 HIGH N1 | Sent/0 вечно «Идёт» | `RequestedVersion` сразу `ExecuteUpdate` после `RequestApply`; зонд: `HostId==null` → Failed «Хост удалён»; `RequestedVersion==0` + таймаут от `SentAtUtc` → TimedOut |
+| 2 MED N2 | Фон без права крутится | пауза с текстом «Нет пользователя с правом применения — нажмите «Продолжить»…» |
+| 3 MED N3 | Monitor-only в группах | не в diff → Skipped; в группах, `!WillApply` → Failed + пауза |
+| 4 MED N4 | Семафор/diff | diff **один раз на порцию**; семафор отпускается между хостами; UI wait 5 с → «Выкатка занята, повторите через несколько секунд» |
+| 5 MED M4 | LastActor | отправки предпочитают `LastActor` (после Продолжить/Повторить), иначе CreatedBy |
+| 6 LOW | Comment в хеше | убран из `ComputePolicyHash` |
+| 7 LOW R1 | Шлюз после паузы на порциях | возврат в WaitingApproval только если `!AfterPilotsApproved` |
+| 8 LOW R2 | Опрос в WaitingApproval | Worker/TickAll включают WA; зонд Sent без отправки |
+| 9–11 | Тесты | Fresh_scope Continue из того же scope; параллели считают `HostApplyRequested` |
+
+Вынесено: `RolloutSender.cs` (отправка одного хоста) — §23.
+
+### Падение тестов без исправления (откат правки)
+
+| Тест | Откат | Результат |
+|------|-------|-----------|
+| `Sent_with_zero_requested_version_times_out` | старый зонд `RequestedVersion<=0 → continue` | **FAIL** |
+| `Sent_host_deleted_finishes_not_hang` | то же | **FAIL** |
+| `Monitor_only_in_groups_fails_not_skip` | Fail→Skip при `!WillApply` | **FAIL** |
+| `Policy_comment_change_does_not_pause` / `Policy_hash_ignores_name…` | Comment снова в хеше | **FAIL** (оба) |
+| `Continue_after_batch_pause_does_not_reset_pilot_gate` | убран `!AfterPilotsApproved` | **FAIL** |
+| `Waiting_approval_still_probes_sent_pilot` | Tick только Running | **FAIL** |
+| `No_apply_permission_pauses_with_message` | без Pause при null actor | **FAIL** |
+| `Continue_sends_as_last_actor_not_creator` | сначала CreatedBy | **FAIL** |
+
+### Проверки (сырые числа)
+
+| Проверка | Число |
+|----------|------:|
+| `dotnet build MkFw.sln -c Release` | **0** ошибок / **0** предупреждений |
+| `dotnet test` Passed | **272** |
+| Skipped | **1** (`WindowsEtwSmokeTests…`) |
+| Failed | **0** |
+| Total | **273** |
+| Stage5c filter Passed | **35** / 35 |
+| `tools\publish.ps1` | `dist/0.9.2/` (см. ниже) |
+
+### Размеры §23 (строки)
+
+| Файл | Строк | Норма |
+|------|------:|-------|
+| `RolloutProgressor.cs` | 257 | ≤350 |
+| `RolloutSender.cs` | 244 | ≤350 |
+| `RolloutService.cs` | 201 | ok |
+| `RolloutMutations.cs` | 300 | ok |
+| `RolloutSentProbe.cs` | 122 | ok |
+| `RolloutGate.cs` | 64 | ok |
+| `RolloutModels.cs` | 271 | ok |
+
+### Хвосты раунда 3
+
+- Верификация не автором — Claude (§26).
+- Docs (CHANGELOG / handoff / SKELETON) — перед push по `push-docs.mdc`.
+- Живая выкатка / poll на стенде — после выкладки 0.9.2.
+
+### ✅ Проверено автоматически
+
+- build 0/0; test 272 + 1 skip; Stage5c 35/35; падения без фикса записаны; publish `dist/0.9.2/`.
+
+### 👀 Требует ручной проверки
+
+- Отмена посреди большой порции в UI — оставшиеся не уходят в Sent.
+- Пауза «нет права» после понижения роли автора; «Продолжить» от другого → журнал от его имени.
+- Правка только Comment правила — выкатка не встаёт на паузу.

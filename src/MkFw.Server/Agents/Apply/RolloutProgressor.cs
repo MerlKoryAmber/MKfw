@@ -1,10 +1,8 @@
 using Microsoft.EntityFrameworkCore;
 using MkFw.Server.Audit;
-using MkFw.Server.Auth;
 using MkFw.Server.Data;
 using MkFw.Server.Data.Entities;
 using MkFw.Server.Settings;
-using MkFw.Server.Users;
 
 namespace MkFw.Server.Agents.Apply;
 
@@ -17,8 +15,35 @@ public sealed class RolloutProgressor(
     EffectiveHostConfigService effective,
     RolloutGate gate)
 {
-    public Task TickOneAsync(Guid rolloutId, CancellationToken ct = default) =>
-        gate.RunAsync(c => TickOneCoreAsync(rolloutId, c), ct);
+    public async Task TickOneAsync(Guid rolloutId, CancellationToken ct = default)
+    {
+        SendPlan? plan = null;
+        await gate.RunAsync(async c =>
+        {
+            plan = await ProbeAndPlanAsync(rolloutId, c).ConfigureAwait(false);
+        }, ct).ConfigureAwait(false);
+
+        if (plan is null)
+        {
+            return;
+        }
+
+        // Семафор между хостами: «Отменить»/«Продолжить» не ждут всю порцию.
+        foreach (var hostRowId in plan.QueuedHostIds)
+        {
+            var stop = false;
+            await gate.RunAsync(async c =>
+            {
+                stop = !await RolloutSender.SendOneQueuedAsync(
+                        db, audit, apply, rolloutId, hostRowId, plan.Diffs, c)
+                    .ConfigureAwait(false);
+            }, ct).ConfigureAwait(false);
+            if (stop)
+            {
+                return;
+            }
+        }
+    }
 
     /// <summary>Без семафора — только из уже удерживающего <see cref="RolloutGate"/> кода.</summary>
     public Task TickOneCoreAsync(Guid rolloutId, CancellationToken ct = default) =>
@@ -27,7 +52,7 @@ public sealed class RolloutProgressor(
     public async Task TickAllAsync(CancellationToken ct = default)
     {
         var ids = await db.Rollouts.AsNoTracking()
-            .Where(r => r.Status == RolloutStatus.Running)
+            .Where(r => r.Status == RolloutStatus.Running || r.Status == RolloutStatus.WaitingApproval)
             .Select(r => r.Id)
             .ToListAsync(ct)
             .ConfigureAwait(false);
@@ -39,36 +64,55 @@ public sealed class RolloutProgressor(
 
     private async Task TickOneUnlockedAsync(Guid rolloutId, CancellationToken ct)
     {
+        var plan = await ProbeAndPlanAsync(rolloutId, ct).ConfigureAwait(false);
+        if (plan is null)
+        {
+            return;
+        }
+
+        foreach (var hostRowId in plan.QueuedHostIds)
+        {
+            if (!await RolloutSender.SendOneQueuedAsync(
+                    db, audit, apply, rolloutId, hostRowId, plan.Diffs, ct)
+                .ConfigureAwait(false))
+            {
+                return;
+            }
+        }
+    }
+
+    private async Task<SendPlan?> ProbeAndPlanAsync(Guid rolloutId, CancellationToken ct)
+    {
         for (var attempt = 0; attempt < 4; attempt++)
         {
             try
             {
-                await TickOneAttemptAsync(rolloutId, ct).ConfigureAwait(false);
-                return;
+                return await ProbeAndPlanAttemptAsync(rolloutId, ct).ConfigureAwait(false);
             }
             catch (DbUpdateConcurrencyException) when (attempt < 3)
             {
                 db.ChangeTracker.Clear();
             }
         }
+
+        return null;
     }
 
-    private async Task TickOneAttemptAsync(Guid rolloutId, CancellationToken ct)
+    private async Task<SendPlan?> ProbeAndPlanAttemptAsync(Guid rolloutId, CancellationToken ct)
     {
         var r = await db.Rollouts
             .Include(x => x.Hosts)
             .FirstOrDefaultAsync(x => x.Id == rolloutId, ct)
             .ConfigureAwait(false);
-        if (r is null || r.Status != RolloutStatus.Running)
+        if (r is null)
         {
-            return;
+            return null;
         }
 
-        var policyCheck = await EvaluatePolicyAsync(r, ct).ConfigureAwait(false);
-        if (policyCheck is not null)
+        // R2: в WaitingApproval тоже опрашиваем Sent (итог/таймаут пробного).
+        if (r.Status is not (RolloutStatus.Running or RolloutStatus.WaitingApproval))
         {
-            await PauseAsync(r, policyCheck, ct).ConfigureAwait(false);
-            return;
+            return null;
         }
 
         var timeout = await settings.GetIntAsync(SettingRegistry.RolloutHostTimeoutSecondsKey, ct)
@@ -82,17 +126,32 @@ public sealed class RolloutProgressor(
 
         if (RolloutSentProbe.UpdateSentHosts(r, hostMap, now, timeout))
         {
-            Bump(r);
+            RolloutSender.Bump(r);
             await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        }
+
+        if (r.Status == RolloutStatus.WaitingApproval)
+        {
+            return null;
+        }
+
+        var policyCheck = await EvaluatePolicyAsync(r, ct).ConfigureAwait(false);
+        if (policyCheck is not null)
+        {
+            await RolloutSender.PauseAsync(db, audit, r, policyCheck, ct).ConfigureAwait(false);
+            return null;
         }
 
         var fail = r.Hosts.FirstOrDefault(h => RolloutDisplay.IsFailure(h.Status));
         if (fail is not null)
         {
             var name = RolloutSentProbe.DisplayName(fail, hostMap);
-            await PauseAsync(r, $"Сбой на хосте «{name}»: {fail.Error ?? RolloutDisplay.HostStatusRu(fail.Status)}", ct)
+            await RolloutSender.PauseAsync(
+                    db, audit, r,
+                    $"Сбой на хосте «{name}»: {fail.Error ?? RolloutDisplay.HostStatusRu(fail.Status)}",
+                    ct)
                 .ConfigureAwait(false);
-            return;
+            return null;
         }
 
         if (AwaitingPilotGate(r, out var zeroPilotsMsg))
@@ -103,9 +162,9 @@ public sealed class RolloutProgressor(
                 r.PauseReason = "Ни один пробный хост не применил правила";
             }
 
-            Bump(r);
+            RolloutSender.Bump(r);
             await db.SaveChangesAsync(ct).ConfigureAwait(false);
-            return;
+            return null;
         }
 
         var pending = r.Hosts
@@ -118,7 +177,7 @@ public sealed class RolloutProgressor(
                 await CompleteAsync(r, "завершена", ct).ConfigureAwait(false);
             }
 
-            return;
+            return null;
         }
 
         var currentStage = pending.Min(h => h.Stage);
@@ -131,12 +190,25 @@ public sealed class RolloutProgressor(
                 r.PauseReason = "Ни один пробный хост не применил правила";
             }
 
-            Bump(r);
+            RolloutSender.Bump(r);
             await db.SaveChangesAsync(ct).ConfigureAwait(false);
-            return;
+            return null;
         }
 
-        await SendStageAsync(r, currentStage, hostMap, ct).ConfigureAwait(false);
+        if (await RolloutSender.ResolveSendActorAsync(db, r, ct).ConfigureAwait(false) is null)
+        {
+            await RolloutSender.PauseAsync(db, audit, r, RolloutSender.NoActorPauseReason, ct)
+                .ConfigureAwait(false);
+            return null;
+        }
+
+        // Diff один раз на порцию.
+        var diffs = await effective.DiffPolicyImpactAsync(r.PolicyId, ct).ConfigureAwait(false);
+        var queued = r.Hosts
+            .Where(h => h.Stage == currentStage && h.Status == RolloutHostStatus.Queued)
+            .Select(h => h.Id)
+            .ToList();
+        return new SendPlan(queued, diffs);
     }
 
     private static bool AwaitingPilotGate(Rollout r, out bool zeroPilotsApplied)
@@ -148,86 +220,6 @@ public sealed class RolloutProgressor(
                && stage0.All(h => RolloutDisplay.IsTerminalOk(h.Status))
                && hasBatchQueued
                && !r.AfterPilotsApproved;
-    }
-
-    private async Task SendStageAsync(
-        Rollout r,
-        int currentStage,
-        Dictionary<Guid, Data.Entities.Host> hostMap,
-        CancellationToken ct)
-    {
-        var stageHosts = r.Hosts.Where(h => h.Stage == currentStage).ToList();
-        var (actorLogin, actorRole) = await ResolveSendActorAsync(r, ct).ConfigureAwait(false);
-
-        foreach (var rh in stageHosts.Where(h => h.Status == RolloutHostStatus.Queued).ToList())
-        {
-            await db.Entry(r).ReloadAsync(ct).ConfigureAwait(false);
-            if (r.Status is RolloutStatus.Cancelled or RolloutStatus.Paused or RolloutStatus.WaitingApproval)
-            {
-                return;
-            }
-
-            if (rh.HostId is null)
-            {
-                rh.Status = RolloutHostStatus.Skipped;
-                rh.FinishedAtUtc = DateTimeOffset.UtcNow;
-                rh.Error = "Хост удалён";
-                Bump(r);
-                await db.SaveChangesAsync(ct).ConfigureAwait(false);
-                continue;
-            }
-
-            if (!await HostStillInPolicyAsync(r.PolicyId, rh.HostId.Value, ct).ConfigureAwait(false))
-            {
-                rh.Status = RolloutHostStatus.Skipped;
-                rh.FinishedAtUtc = DateTimeOffset.UtcNow;
-                rh.Error = "больше не входит в группы политики";
-                Bump(r);
-                await db.SaveChangesAsync(ct).ConfigureAwait(false);
-                continue;
-            }
-
-            var claimed = await db.RolloutHosts
-                .Where(h => h.Id == rh.Id && h.Status == RolloutHostStatus.Queued)
-                .ExecuteUpdateAsync(s => s.SetProperty(h => h.Status, RolloutHostStatus.Sent), ct)
-                .ConfigureAwait(false);
-            if (claimed == 0)
-            {
-                continue;
-            }
-
-            await db.Entry(rh).ReloadAsync(ct).ConfigureAwait(false);
-            rh.SentAtUtc = DateTimeOffset.UtcNow;
-            Bump(r);
-            await db.SaveChangesAsync(ct).ConfigureAwait(false);
-
-            try
-            {
-                var ver = await apply.RequestApplyAsync(
-                        rh.HostId.Value,
-                        actorLogin,
-                        actorRole,
-                        ct,
-                        v => $"Запрошено применение версии {v} (выкатка «{r.PolicyName}»)")
-                    .ConfigureAwait(false);
-                rh.RequestedVersion = ver;
-                rh.Error = null;
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                rh.Status = RolloutHostStatus.Failed;
-                rh.FinishedAtUtc = DateTimeOffset.UtcNow;
-                rh.Error = RolloutSentProbe.Truncate(ex.Message, 1024);
-                Bump(r);
-                await db.SaveChangesAsync(ct).ConfigureAwait(false);
-                var name = RolloutSentProbe.DisplayName(rh, hostMap);
-                await PauseAsync(r, $"Сбой на хосте «{name}»: {rh.Error}", ct).ConfigureAwait(false);
-                return;
-            }
-        }
-
-        Bump(r);
-        await db.SaveChangesAsync(ct).ConfigureAwait(false);
     }
 
     private async Task<string?> EvaluatePolicyAsync(Rollout r, CancellationToken ct)
@@ -249,61 +241,17 @@ public sealed class RolloutProgressor(
             : "Политика изменена после запуска — отмените и запустите заново";
     }
 
-    private async Task<bool> HostStillInPolicyAsync(Guid policyId, Guid hostId, CancellationToken ct)
-    {
-        var diffs = await effective.DiffPolicyImpactAsync(policyId, ct).ConfigureAwait(false);
-        return diffs.Any(d => d.HostId == hostId && d.WillApply);
-    }
-
-    private async Task<(string Login, UserRole Role)> ResolveSendActorAsync(Rollout r, CancellationToken ct)
-    {
-        var created = await ActorGuard.TryGetRoleIfPermittedAsync(
-                db, r.CreatedBy, PanelPermissions.ApplyRequest, ct)
-            .ConfigureAwait(false);
-        if (created is not null)
-        {
-            return (r.CreatedBy, created.Value);
-        }
-
-        if (!string.IsNullOrWhiteSpace(r.LastActor))
-        {
-            var last = await ActorGuard.TryGetRoleIfPermittedAsync(
-                    db, r.LastActor, PanelPermissions.ApplyRequest, ct)
-                .ConfigureAwait(false);
-            if (last is not null)
-            {
-                return (r.LastActor!, last.Value);
-            }
-        }
-
-        throw new InvalidOperationException(
-            "Нет пользователя с правом запроса применения для продолжения выкатки.");
-    }
-
-    private async Task PauseAsync(Rollout r, string reason, CancellationToken ct)
-    {
-        if (r.Status != RolloutStatus.Running)
-        {
-            return;
-        }
-
-        r.Status = RolloutStatus.Paused;
-        r.PauseReason = RolloutSentProbe.Truncate(reason, 512);
-        Bump(r);
-        await db.SaveChangesAsync(ct).ConfigureAwait(false);
-        await audit.WriteAsync("system", AuditActions.RolloutPause, r.Id.ToString("D"),
-            after: r.PauseReason, cancellationToken: ct).ConfigureAwait(false);
-    }
-
     private async Task CompleteAsync(Rollout r, string suffix, CancellationToken ct)
     {
         r.Status = RolloutStatus.Completed;
         r.FinishedAtUtc = DateTimeOffset.UtcNow;
-        Bump(r);
+        RolloutSender.Bump(r);
         await db.SaveChangesAsync(ct).ConfigureAwait(false);
         await audit.WriteAsync("system", AuditActions.RolloutComplete, r.Id.ToString("D"),
             after: $"Выкатка «{r.PolicyName}» {suffix}", cancellationToken: ct).ConfigureAwait(false);
     }
 
-    private static void Bump(Rollout r) => r.Revision++;
+    private sealed record SendPlan(
+        IReadOnlyList<Guid> QueuedHostIds,
+        IReadOnlyList<AffectedHostDiff> Diffs);
 }
