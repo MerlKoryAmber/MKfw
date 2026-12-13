@@ -310,20 +310,66 @@ public sealed partial class HostApplyService(
         return string.IsNullOrWhiteSpace(raw);
     }
 
+    /// <summary>Компиляция без Preview (карта/сводка) — без nft/Windows-развёртки.</summary>
+    public async Task<CompileResult> CompileCoverageAsync(
+        HostEntity host,
+        EffectiveHostConfig cfg,
+        IReadOnlyList<string> ownSubnets,
+        CancellationToken ct = default)
+    {
+        var input = await BuildCompileInputAsync(host, cfg, ownSubnets, ct).ConfigureAwait(false);
+        return DesiredStateCompiler.Compile(input);
+    }
+
+    /// <summary>Общие адреса/порты управления — один раз на построение карты.</summary>
+    public async Task<(IReadOnlyList<string> Addresses, IReadOnlyList<string> PortsLinux, IReadOnlyList<string> PortsWindows)>
+        GetManagementCompilePartsAsync(CancellationToken ct = default)
+    {
+        var mgmtRaw = await settings.GetStringAsync(SettingRegistry.ApplyManagementAddressesKey, ct)
+            .ConfigureAwait(false);
+        CidrList.TryParse(mgmtRaw, out var mgmtAddrs, out _);
+        var linuxRaw = await settings.GetStringAsync(SettingRegistry.ApplyManagementPortsKey, ct)
+            .ConfigureAwait(false);
+        PortList.TryParse(linuxRaw, out var linuxPorts, out _);
+        var winRaw = await settings.GetStringAsync(SettingRegistry.ApplyManagementPortsWindowsKey, ct)
+            .ConfigureAwait(false);
+        PortList.TryParse(winRaw, out var winPorts, out _);
+        return (mgmtAddrs, linuxPorts, winPorts);
+    }
+
+    public CompileResult CompileCoverageWithParts(
+        HostEntity host,
+        EffectiveHostConfig cfg,
+        IReadOnlyList<string> ownSubnets,
+        IReadOnlyList<string> managementAddresses,
+        IReadOnlyList<string> portsLinux,
+        IReadOnlyList<string> portsWindows)
+    {
+        var ports = host.OsFamily == OsFamily.Windows ? portsWindows : portsLinux;
+        var input = new CompileInput
+        {
+            InboundDefault = cfg.InboundDefault switch
+            {
+                InboundDefault.DenyOwnSubnet => InboundDefaultKind.DenyOwnSubnet,
+                InboundDefault.DenyEverywhere => InboundDefaultKind.DenyEverywhere,
+                _ => InboundDefaultKind.AsIs,
+            },
+            HostRules = cfg.ToCompilerDrafts(),
+            ManagementAddresses = managementAddresses,
+            ManagementPorts = ports,
+            OwnSubnets = ownSubnets,
+        };
+        return DesiredStateCompiler.Compile(input);
+    }
+
     private async Task<CompileInput> BuildCompileInputAsync(
         HostEntity host,
         EffectiveHostConfig cfg,
         IReadOnlyList<string> ownSubnets,
         CancellationToken ct)
     {
-        var mgmtRaw = await settings.GetStringAsync(SettingRegistry.ApplyManagementAddressesKey, ct)
-            .ConfigureAwait(false);
-        CidrList.TryParse(mgmtRaw, out var mgmtAddrs, out _);
-        var portsKey = host.OsFamily == OsFamily.Windows
-            ? SettingRegistry.ApplyManagementPortsWindowsKey
-            : SettingRegistry.ApplyManagementPortsKey;
-        var portsRaw = await settings.GetStringAsync(portsKey, ct).ConfigureAwait(false);
-        PortList.TryParse(portsRaw, out var ports, out _);
+        var (mgmtAddrs, linuxPorts, winPorts) = await GetManagementCompilePartsAsync(ct).ConfigureAwait(false);
+        var ports = host.OsFamily == OsFamily.Windows ? winPorts : linuxPorts;
 
         return new CompileInput
         {

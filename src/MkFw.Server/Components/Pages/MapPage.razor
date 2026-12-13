@@ -1,17 +1,21 @@
 @page "/map"
 @attribute [Authorize]
 @using System.Text.Json
+@using Microsoft.AspNetCore.Components.Routing
+@using Microsoft.EntityFrameworkCore
 @using MkFw.Contracts.Apply
 @using MkFw.Server.Agents.Apply
 @using MkFw.Server.Auth
+@using MkFw.Server.Data
 @using MkFw.Server.Data.Entities
-@using MkFw.Server.Ui
 @using MkFw.Server.Users
 @inject ConnectionMapService MapSvc
+@inject IServiceScopeFactory ScopeFactory
 @inject HostGroupService Groups
 @inject AuthenticationStateProvider AuthState
 @inject NavigationManager Nav
 @inject IJSRuntime Js
+@inject ILogger<MapPage> Log
 @implements IAsyncDisposable
 @rendermode InteractiveServer
 
@@ -20,8 +24,8 @@
 <div class="map-page">
     <div class="map-bar">
         <span class="seg" role="group" aria-label="Режим">
-            <button type="button" class="@(_view == "now" ? "on" : null)" @onclick="SetViewNowAsync">Сейчас</button>
-            <button type="button" class="@(_view == "will" ? "on" : null)" @onclick="SetViewWillAsync">Станет</button>
+            <button type="button" class="@(_view == "now" ? "on" : null)" @onclick='() => SetViewAsync("now")'>Сейчас</button>
+            <button type="button" class="@(_view == "will" ? "on" : null)" @onclick='() => SetViewAsync("will")'>Станет</button>
         </span>
         <div class="field" style="margin:0;">
             <label class="sr-only" for="map-period">Период</label>
@@ -33,8 +37,12 @@
         </div>
         <div class="field" style="margin:0;">
             <label class="sr-only" for="map-group">Группа</label>
-            <select id="map-group" class="input" @bind="_groupStr" @bind:after="ReloadAsync">
+            <select id="map-group" class="input" @bind="_groupStr" @bind:after="OnGroupChangedAsync">
                 <option value="">Все группы</option>
+                @if (_groupIds.Count > 1)
+                {
+                    <option value="@MultiGroup">Несколько групп (@_groupIds.Count)</option>
+                }
                 @foreach (var g in _groups)
                 {
                     <option value="@g.Id.ToString("D")">@g.Name</option>
@@ -57,6 +65,13 @@
             <input type="checkbox" checked="@_onlyDiff" @onchange="OnOnlyDiffChanged" />
             Только «что отвалится»
         </label>
+        @if (_filterHostId is not null)
+        {
+            <span class="map-chip">
+                Хост: @HostFilterLabel()
+                <button type="button" class="btn btn-secondary btn-sm" @onclick="ResetHostFilter">Сбросить</button>
+            </span>
+        }
         <span class="map-legend">
             <span><i style="background:#3fb67a"></i>разрешено</span>
             <span><i style="background:#e5534b"></i>запрещено</span>
@@ -65,23 +80,7 @@
         </span>
     </div>
 
-    @if (_view == "will")
-    {
-        <div class="map-banner">Режим «Станет»: по назначенным политикам. Жёлтым — связи, которые будут закрыты после выкатки.</div>
-    }
-
-    @if (!string.IsNullOrEmpty(_error))
-    {
-        <p class="form-error" style="margin:8px 16px;">@_error</p>
-    }
-    @if (!string.IsNullOrEmpty(_ok))
-    {
-        <p class="form-ok" style="margin:8px 16px;">@_ok</p>
-    }
-    @if (_graph?.EdgesTruncated == true)
-    {
-        <p class="muted" style="margin:4px 16px;">Показаны самые активные @_graph.Edges.Count из @_graph.TotalEdgesBeforeCap рёбер (лимит @_graph.MaxEdges).</p>
-    }
+    <MapStatusBanners Graph="@_graph" View="@_view" Error="@_error" Ok="@_ok" />
 
     <div class="map-wrap">
         <div id="cy-map" class="map-cy"></div>
@@ -97,88 +96,19 @@
             }
             else if (_sideHost is not null)
             {
-                <h3>@_sideHost.Label</h3>
-                <p class="muted">
-                    @_sideHost.Os · @_sideHost.ModeRu · группа «@_sideHost.GroupName»
-                    @if (_sideHost.HostId is Guid hid)
-                    {
-                        <text> · </text><a href="@($"/hosts/{hid}")">Открыть карточку</a>
-                    }
-                </p>
-                @if (_sideHost.Kind == "internet" && _sideHost.InternetMembers is { Count: > 0 })
-                {
-                    <table class="data-table">
-                        <thead><tr><th>Подсеть / адрес</th><th>Соед.</th></tr></thead>
-                        <tbody>
-                        @foreach (var m in _sideHost.InternetMembers)
-                        {
-                            <tr><td>@m.Display</td><td>@m.ConnCount</td></tr>
-                        }
-                        </tbody>
-                    </table>
-                }
-                else if (_sideHost.Kind == "group" && _sideHost.GroupId is Guid eg)
-                {
-                    <p><button type="button" class="btn btn-secondary btn-sm" @onclick="() => ExpandGroupAsync(eg)">Развернуть группу</button></p>
-                }
-                <p><button type="button" class="btn btn-secondary btn-sm" @onclick="ClearSide">← К выделению</button></p>
+                <MapHostSidePanel Node="@_sideHost" Graph="@_graph" View="@_view" CanCreate="@_canCreate"
+                                  Selected="@_portSelected" OnToggle="TogglePort"
+                                  OnExpandGroup="ExpandGroupAsync" OnClose="ClearSide" />
             }
             else if (_sideEdge is not null)
             {
-                <h3>Связь</h3>
-                <p class="muted">@_sideEdge.Label · @(_sideEdge.Direction == "out" ? "исходящая" : "входящая")</p>
-                <table class="data-table">
-                    <thead>
-                        <tr>
-                            <th></th>
-                            <th>Протокол</th>
-                            <th>Порт</th>
-                            <th>Процесс</th>
-                            <th>Соед.</th>
-                            <th>Последний</th>
-                            <th>@(_view == "now" ? "Сейчас" : "Станет")</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                    @foreach (var p in _sideEdge.Ports)
-                    {
-                        <tr>
-                            <td>
-                                @if (_canCreate && !p.IsOutbound)
-                                {
-                                    <input type="checkbox" checked="@_portSelected.Contains(p.Key)" @onchange="e => TogglePort(p.Key, (bool)(e.Value ?? false))" />
-                                }
-                            </td>
-                            <td>@p.Protocol.ToUpperInvariant()</td>
-                            <td>@p.Port</td>
-                            <td class="muted">@p.ProcessHint</td>
-                            <td>@p.ConnCount</td>
-                            <td>@FormatMsk(p.LastSeenUtc)</td>
-                            <td>
-                                @if (p.Closing && _view == "will")
-                                {
-                                    <span class="tag t-new">закроется</span>
-                                }
-                                else
-                                {
-                                    var st = _view == "now" ? p.StateNow : p.StateWill;
-                                    <span class="@($"tag t-{st.Css()}")">@st.LabelRu()</span>
-                                }
-                                @if (p.IsOutbound)
-                                {
-                                    <span class="muted"> (исходящие — следующий этап)</span>
-                                }
-                            </td>
-                        </tr>
-                    }
-                    </tbody>
-                </table>
-                <p><button type="button" class="btn btn-secondary btn-sm" @onclick="ClearSide">← К выделению</button></p>
+                <MapEdgeSidePanel Edge="@_sideEdge" View="@_view" CanCreate="@_canCreate"
+                                  Selected="@_portSelected" OnToggle="TogglePort" OnClose="ClearSide" />
             }
             else
             {
                 <h3>Как пользоваться</h3>
-                <p class="muted">Щелчок по узлу — карточка. Щелчок по связи — порты. Выделение: Ctrl+щелчок или рамкой (Shift). Колесо — масштаб.</p>
+                <p class="muted">Щелчок по узлу — связи хоста по портам. Щелчок по связи — порты. Выделение: Ctrl+щелчок или рамкой (Shift). Колесо — масштаб.</p>
                 <hr />
                 <h3>Выделено связей: @_selEdges.Count</h3>
                 <p class="muted">Портов с галочкой: @_portSelected.Count</p>
@@ -199,12 +129,15 @@
 
 <MapRuleDraftDialog @bind-Visible="@_draftsVisible"
                     Drafts="@_drafts"
+                    DraftHostIds="@_draftHostIds"
                     Hosts="@_draftHosts"
                     Actor="@_actor"
                     ActorRole="@_actorRole"
                     Saved="OnDraftsSaved" />
 
 @code {
+    private const string MultiGroup = "multi";
+
     private static readonly JsonSerializerOptions JsonOpts = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -213,12 +146,14 @@
 
     private IJSObjectReference? _module;
     private DotNetObjectReference<MapPage>? _self;
+    private CancellationTokenSource? _cts;
+    private int _gen;
     private bool _jsReady;
     private bool _loading = true;
     private string? _error;
     private string? _ok;
     private ConnectionMapGraph? _graph;
-    private string _view = "will";
+    private string _view = "now";
     private string _periodStr = "7";
     private string _groupStr = "";
     private string _portStr = "";
@@ -228,19 +163,19 @@
     private bool _onlyDiff;
     private Guid? _expandGroupId;
     private Guid? _filterHostId;
+    private List<Guid> _groupIds = [];
     private List<HostGroupListItem> _groups = [];
     private string _actor = "";
     private UserRole _actorRole = UserRole.ReadOnly;
     private bool _canCreate;
-    private SideNode? _sideHost;
-    private SideEdge? _sideEdge;
-    private List<SideEdge> _selEdges = [];
+    private MapSideNode? _sideHost;
+    private MapSideEdge? _sideEdge;
+    private List<MapSideEdge> _selEdges = [];
     private readonly HashSet<string> _portSelected = [];
-    private readonly Dictionary<string, MapEdgePortDto> _portIndex = new(StringComparer.Ordinal);
     private bool _draftsVisible;
     private List<HostRuleDraft> _drafts = [];
+    private List<Guid?> _draftHostIds = [];
     private List<(Guid Id, string Name)> _draftHosts = [];
-    private bool _queryApplied;
 
     protected override async Task OnInitializedAsync()
     {
@@ -251,6 +186,7 @@
                      || PanelPermissions.Has(_actorRole, PanelPermissions.PoliciesEdit);
         _groups = (await Groups.ListAsync()).ToList();
         ApplyQueryString();
+        Nav.LocationChanged += OnLocationChanged;
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -270,41 +206,67 @@
         }
         catch (Exception ex)
         {
-            _error = "Карта: " + ex.Message;
+            Log.LogError(ex, "Карта: не удалось запустить клиентскую часть");
+            _error = "Не удалось запустить карту в браузере. Обновите страницу; подробности — в журнале сервера.";
             _loading = false;
             StateHasChanged();
         }
     }
 
+    private void OnLocationChanged(object? sender, LocationChangedEventArgs e)
+    {
+        if (!Nav.ToBaseRelativePath(e.Location).StartsWith("map", StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        _ = InvokeAsync(async () =>
+        {
+            ApplyQueryString();
+            if (_jsReady)
+            {
+                await ReloadAsync();
+            }
+            else
+            {
+                StateHasChanged();
+            }
+        });
+    }
+
+    /// <summary>Фильтры из ссылки (при входе и при каждой навигации на /map).</summary>
     private void ApplyQueryString()
     {
-        if (_queryApplied) return;
-        _queryApplied = true;
-        var uri = Nav.ToAbsoluteUri(Nav.Uri);
-        var q = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(uri.Query);
-        if (q.TryGetValue("group", out var g) && Guid.TryParse(g, out var gid))
+        var q = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(Nav.ToAbsoluteUri(Nav.Uri).Query);
+        _groupIds = [];
+        if (q.TryGetValue("group", out var gs))
         {
-            _groupStr = gid.ToString("D");
+            foreach (var g in gs)
+            {
+                if (Guid.TryParse(g, out var gid) && !_groupIds.Contains(gid))
+                {
+                    _groupIds.Add(gid);
+                }
+            }
         }
 
-        if (q.TryGetValue("host", out var h) && Guid.TryParse(h, out var hid))
+        _groupStr = _groupIds.Count switch
         {
-            _filterHostId = hid;
-        }
-
-        if (q.TryGetValue("view", out var v) && (v == "now" || v == "will"))
-        {
-            _view = v!;
-        }
-
-        if (q.TryGetValue("diff", out var d) && (d == "1" || d == "true"))
-        {
-            _onlyDiff = true;
-        }
+            0 => "",
+            1 => _groupIds[0].ToString("D"),
+            _ => MultiGroup,
+        };
+        _filterHostId = q.TryGetValue("host", out var h) && Guid.TryParse(h, out var hid) ? hid : null;
+        _view = q.TryGetValue("view", out var v) && v == "will" ? "will" : "now";
+        _onlyDiff = q.TryGetValue("diff", out var d) && (d == "1" || d == "true");
     }
 
     private async Task ReloadAsync()
     {
+        _cts?.Cancel();
+        var cts = new CancellationTokenSource();
+        _cts = cts;
+        var gen = ++_gen;
         _loading = true;
         _error = null;
         _ok = null;
@@ -319,54 +281,64 @@
                 "24" => SummaryPeriod.Hours24,
                 _ => SummaryPeriod.Days7,
             };
-            int? port = int.TryParse(_portStr, out var pv) && pv > 0 ? pv : null;
-            Guid? groupId = Guid.TryParse(_groupStr, out var gg) ? gg : null;
             var query = new ConnectionMapQuery
             {
                 Period = period,
-                GroupId = groupId,
+                GroupIds = _groupIds.Count > 0 ? _groupIds.ToList() : null,
                 HostId = _filterHostId,
-                Port = port,
+                Port = int.TryParse(_portStr, out var pv) && pv > 0 ? pv : null,
                 HostSearch = string.IsNullOrWhiteSpace(_hostSearch) ? null : _hostSearch,
                 CollapseGroups = _collapseUserSet ? _collapse : null,
                 ExpandGroupId = _expandGroupId,
                 OnlyClosing = _onlyDiff,
             };
-            _graph = await MapSvc.BuildAsync(query, _actor, _actorRole);
+            // Свой scope (свой DbContext) на каждый запрос: параллельные перезагрузки не делят контекст.
+            ConnectionMapGraph graph;
+            await using (var scope = ScopeFactory.CreateAsyncScope())
+            {
+                var svc = scope.ServiceProvider.GetRequiredService<ConnectionMapService>();
+                graph = await svc.BuildAsync(query, _actor, _actorRole, cts.Token);
+            }
+
+            if (gen != _gen)
+            {
+                return; // устаревший ответ
+            }
+
+            _graph = graph;
             if (!_collapseUserSet)
             {
-                _collapse = _graph.CollapseApplied;
+                _collapse = graph.CollapseApplied;
             }
 
-            _portIndex.Clear();
             _portSelected.Clear();
-            foreach (var e in _graph.Edges)
-            {
-                foreach (var p in e.Ports)
-                {
-                    _portIndex[p.Key] = p;
-                }
-            }
-
             if (_jsReady && _module is not null)
             {
-                var json = JsonSerializer.Serialize(_graph, JsonOpts);
-                await _module.InvokeVoidAsync("setGraph", json, _view);
+                await _module.InvokeVoidAsync("setGraph", JsonSerializer.Serialize(graph, JsonOpts), _view);
             }
+        }
+        catch (OperationCanceledException)
+        {
+            // заменён более новым запросом
         }
         catch (Exception ex)
         {
-            _error = ex.Message;
-            _graph = null;
+            if (gen == _gen)
+            {
+                Log.LogError(ex, "Карта: не удалось построить граф");
+                _error = "Не удалось построить карту. Повторите попытку; подробности — в журнале сервера.";
+                _graph = null;
+            }
         }
         finally
         {
-            _loading = false;
+            if (gen == _gen)
+            {
+                _loading = false;
+                await InvokeAsync(StateHasChanged);
+            }
         }
     }
-
-    private Task SetViewNowAsync() => SetViewAsync("now");
-    private Task SetViewWillAsync() => SetViewAsync("will");
 
     private async Task SetViewAsync(string v)
     {
@@ -375,6 +347,16 @@
         {
             await _module.InvokeVoidAsync("setViewMode", _view);
         }
+    }
+
+    private async Task OnGroupChangedAsync()
+    {
+        if (_groupStr != MultiGroup)
+        {
+            _groupIds = Guid.TryParse(_groupStr, out var gid) ? [gid] : [];
+        }
+
+        await ReloadAsync();
     }
 
     private async Task OnCollapseChanged(ChangeEventArgs e)
@@ -399,21 +381,36 @@
         await ReloadAsync();
     }
 
-    private void ClearSide()
+    private string HostFilterLabel() =>
+        _graph?.Nodes.FirstOrDefault(n => n.HostId == _filterHostId)?.Label ?? "выбранный";
+
+    private void ResetHostFilter()
     {
-        _sideHost = null;
-        _sideEdge = null;
+        _filterHostId = null;
+        // Убираем ?host= из адреса: LocationChanged перечитает фильтры и перезагрузит граф.
+        Nav.NavigateTo(Nav.GetUriWithQueryParameter("host", (string?)null), replace: true);
     }
 
-    private void TogglePort(string key, bool on)
+    private void ClearSide() => (_sideHost, _sideEdge) = (null, null);
+
+    private Task TogglePort((string Key, bool On) a)
     {
-        if (on) _portSelected.Add(key); else _portSelected.Remove(key);
+        if (a.On) _portSelected.Add(a.Key); else _portSelected.Remove(a.Key);
+        return Task.CompletedTask;
     }
 
     [JSInvokable]
     public Task OnNodeClick(string json)
     {
-        var n = JsonSerializer.Deserialize<SideNode>(json, JsonOpts);
+        var n = JsonSerializer.Deserialize<MapSideNode>(json, JsonOpts);
+        if (n is not null && _graph?.Nodes.FirstOrDefault(x => x.Id == n.Id) is { } gn)
+        {
+            // Состав панели — из данных сервера, а не из присланного JS.
+            n.MonitorOnly = gn.MonitorOnly;
+            n.NowUnavailable = gn.NowUnavailable;
+            n.AmbiguousHosts = gn.AmbiguousHosts?.ToList() ?? n.AmbiguousHosts;
+        }
+
         _sideHost = n;
         _sideEdge = null;
         return InvokeAsync(StateHasChanged);
@@ -422,34 +419,18 @@
     [JSInvokable]
     public Task OnEdgeClick(string json)
     {
-        var e = JsonSerializer.Deserialize<SideEdge>(json, JsonOpts);
-        _sideEdge = e;
+        _sideEdge = JsonSerializer.Deserialize<MapSideEdge>(json, JsonOpts);
         _sideHost = null;
-        if (e?.Ports is not null)
-        {
-            foreach (var p in e.Ports)
-            {
-                _portIndex[p.Key] = p;
-            }
-        }
-
         return InvokeAsync(StateHasChanged);
     }
 
     [JSInvokable]
     public Task OnSelectionChanged(string json)
     {
-        _selEdges = JsonSerializer.Deserialize<List<SideEdge>>(json, JsonOpts) ?? [];
-        foreach (var e in _selEdges)
+        _selEdges = JsonSerializer.Deserialize<List<MapSideEdge>>(json, JsonOpts) ?? [];
+        foreach (var p in _selEdges.SelectMany(e => e.Ports ?? []).Where(p => !p.IsOutbound))
         {
-            foreach (var p in e.Ports ?? [])
-            {
-                _portIndex[p.Key] = p;
-                if (!p.IsOutbound)
-                {
-                    _portSelected.Add(p.Key);
-                }
-            }
+            _portSelected.Add(p.Key);
         }
 
         return InvokeAsync(StateHasChanged);
@@ -457,44 +438,29 @@
 
     private async Task OpenDraftsAsync()
     {
-        _drafts = [];
-        _draftHosts = [];
-        foreach (var key in _portSelected)
-        {
-            if (!_portIndex.TryGetValue(key, out var p) || p.IsOutbound)
-            {
-                continue;
-            }
+        _error = null;
+        var ports = _graph is null ? [] : MapSvc.ResolvePortKeys(_graph, _portSelected);
+        var (drafts, hostIds) = MapDraftFactory.Build(ports);
 
-            _drafts.Add(new HostRuleDraft
-            {
-                Direction = RuleDirection.In,
-                Action = RuleAction.Allow,
-                Protocol = p.Protocol.ToLowerInvariant() switch
-                {
-                    "udp" => RuleProtocol.Udp,
-                    "icmp" => RuleProtocol.Icmp,
-                    "any" => RuleProtocol.Any,
-                    _ => RuleProtocol.Tcp,
-                },
-                Ports = p.Port.ToString(),
-                RemoteAddresses = p.RemoteDisplay,
-                Comment = $"с карты: {p.Protocol.ToUpperInvariant()} {p.Port}",
-                Enabled = true,
-            });
-            if (p.RecipientHostId is Guid hid && _draftHosts.All(x => x.Id != hid))
-            {
-                var label = _graph?.Nodes.FirstOrDefault(n => n.HostId == hid)?.Label ?? hid.ToString("D")[..8];
-                _draftHosts.Add((hid, label));
-            }
-        }
-
-        if (_drafts.Count == 0)
+        if (drafts.Count == 0)
         {
             _error = "Выберите входящие порты (исходящие — следующий этап).";
             return;
         }
 
+        var ids = hostIds.OfType<Guid>().Distinct().ToList();
+        var names = new Dictionary<Guid, string>();
+        if (ids.Count > 0)
+        {
+            await using var scope = ScopeFactory.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<MkFwDbContext>();
+            names = await db.Hosts.AsNoTracking().Where(h => ids.Contains(h.Id))
+                .ToDictionaryAsync(h => h.Id, h => h.Hostname);
+        }
+
+        _drafts = drafts;
+        _draftHostIds = hostIds;
+        _draftHosts = ids.Select(id => (id, names.TryGetValue(id, out var nm) ? nm : id.ToString("D")[..8])).ToList();
         _draftsVisible = true;
     }
 
@@ -505,11 +471,10 @@
         return Task.CompletedTask;
     }
 
-    private static string FormatMsk(DateTimeOffset utc) =>
-        utc.ToOffset(TimeSpan.FromHours(3)).ToString("dd.MM.yyyy HH:mm") + " МСК";
-
     public async ValueTask DisposeAsync()
     {
+        Nav.LocationChanged -= OnLocationChanged;
+        _cts?.Cancel();
         try
         {
             if (_module is not null)
@@ -524,27 +489,5 @@
         }
 
         _self?.Dispose();
-    }
-
-    private sealed class SideNode
-    {
-        public string Id { get; set; } = "";
-        public string Kind { get; set; } = "";
-        public string Label { get; set; } = "";
-        public Guid? HostId { get; set; }
-        public Guid? GroupId { get; set; }
-        public string? Os { get; set; }
-        public string? ModeRu { get; set; }
-        public string? GroupName { get; set; }
-        public List<MapInternetMember>? InternetMembers { get; set; }
-    }
-
-    private sealed class SideEdge
-    {
-        public string Id { get; set; } = "";
-        public string? Label { get; set; }
-        public string? Direction { get; set; }
-        public bool Closing { get; set; }
-        public List<MapEdgePortDto> Ports { get; set; } = [];
     }
 }

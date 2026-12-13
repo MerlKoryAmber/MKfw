@@ -7,7 +7,7 @@ using HostEntity = MkFw.Server.Data.Entities.Host;
 namespace MkFw.Server.Agents.Apply;
 
 /// <summary>Кэш компиляции и адресов хоста для карты связей.</summary>
-internal sealed class ConnectionMapHostContext
+public sealed class ConnectionMapHostContext
 {
     private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
 
@@ -27,7 +27,7 @@ internal sealed class ConnectionMapHostContext
 
     public required InboundDefault InboundWill { get; init; }
 
-    public required IReadOnlyList<string> OwnSubnets { get; init; }
+    public required IReadOnlyList<string> OwnSubnetsWill { get; init; }
 
     public required CompileResult CompiledWill { get; init; }
 
@@ -35,16 +35,25 @@ internal sealed class ConnectionMapHostContext
 
     public InboundDefault InboundNow { get; init; } = InboundDefault.AsIs;
 
+    public IReadOnlyList<string> OwnSubnetsNow { get; init; } = [];
+
     public IReadOnlyList<string> Ips { get; init; } = [];
+
+    /// <summary>Выкатка в процессе — «Сейчас» по замороженному набору недоступен.</summary>
+    public bool NowUnavailable { get; init; }
+
+    public bool IsMonitorOnly => Mode == HostMode.MonitorOnly;
 
     public static ConnectionMapHostContext From(
         HostEntity host,
         EffectiveHostConfig cfg,
-        IReadOnlyList<string> own,
+        IReadOnlyList<string> ownWill,
         CompileResult will,
         CompileResult? now,
         InboundDefault inboundNow,
-        IReadOnlyList<string> ips)
+        IReadOnlyList<string> ownNow,
+        IReadOnlyList<string> ips,
+        bool nowUnavailable)
     {
         var top = cfg.Groups.OrderBy(g => g.Order).ThenBy(g => g.GroupName, StringComparer.OrdinalIgnoreCase)
             .FirstOrDefault();
@@ -58,15 +67,17 @@ internal sealed class ConnectionMapHostContext
             TopGroupId = top?.GroupId,
             TopGroupName = top?.GroupName,
             InboundWill = cfg.InboundDefault,
-            OwnSubnets = own,
+            OwnSubnetsWill = ownWill,
             CompiledWill = will,
             CompiledNow = now,
             InboundNow = inboundNow,
+            OwnSubnetsNow = ownNow,
             Ips = ips,
+            NowUnavailable = nowUnavailable,
         };
     }
 
-    public MapLinkState EvaluateNow(string protocol, int port, string remoteDisplay, bool inbound)
+    public MapLinkState EvaluateNow(string protocol, int port, string remoteAddress, bool inbound)
     {
         if (!inbound)
         {
@@ -80,14 +91,20 @@ internal sealed class ConnectionMapHostContext
 
         return MapLinkStateExt.FromCoverage(
             ConnectionCoverage.EvaluateInbound(
-                protocol, port, remoteDisplay, CompiledNow, InboundNow, OwnSubnets));
+                protocol, port, remoteAddress, CompiledNow, InboundNow, OwnSubnetsNow));
     }
 
-    public MapLinkState EvaluateWill(string protocol, int port, string remoteDisplay, bool inbound)
+    public MapLinkState EvaluateWill(string protocol, int port, string remoteAddress, bool inbound)
     {
         if (!inbound)
         {
             return MapLinkState.AsIs;
+        }
+
+        // Хост в наблюдении ничего не применит → «Станет» = «Сейчас».
+        if (IsMonitorOnly)
+        {
+            return EvaluateNow(protocol, port, remoteAddress, inbound);
         }
 
         if (!CompiledWill.Ok)
@@ -97,7 +114,7 @@ internal sealed class ConnectionMapHostContext
 
         return MapLinkStateExt.FromCoverage(
             ConnectionCoverage.EvaluateInbound(
-                protocol, port, remoteDisplay, CompiledWill, InboundWill, OwnSubnets));
+                protocol, port, remoteAddress, CompiledWill, InboundWill, OwnSubnetsWill));
     }
 
     public static IReadOnlyList<string> ParseIps(string? ipAddressesJson, string? interfacesJson)
@@ -112,7 +129,7 @@ internal sealed class ConnectionMapHostContext
                 {
                     if (SubnetCollapse.TryParseIp(a, out var ip))
                     {
-                        set.Add(ip.ToString());
+                        set.Add(ConnectionMapEndpoint.UnwrapMapped(ip).ToString());
                     }
                 }
             }
@@ -131,7 +148,7 @@ internal sealed class ConnectionMapHostContext
                 {
                     if (SubnetCollapse.TryParseIp(i.Address, out var ip))
                     {
-                        set.Add(ip.ToString());
+                        set.Add(ConnectionMapEndpoint.UnwrapMapped(ip).ToString());
                     }
                 }
             }
@@ -144,18 +161,45 @@ internal sealed class ConnectionMapHostContext
         return set.ToList();
     }
 
-    public static CompileResult? TryLoadApplied(
-        HostEntity host,
-        HostDesiredState? frozen,
-        HostMode effectiveMode)
+    public static IReadOnlyList<string> OwnSubnetsFromState(HostState? state)
     {
-        if (effectiveMode != HostMode.Enforce
-            || host.DesiredVersion <= 0
-            || host.AppliedVersion != host.DesiredVersion
+        if (state is null || string.IsNullOrWhiteSpace(state.InterfacesJson))
+        {
+            return [];
+        }
+
+        try
+        {
+            var ifaces = JsonSerializer.Deserialize<List<HostInterfaceDto>>(state.InterfacesJson, JsonOptions) ?? [];
+            var raw = ifaces
+                .Where(i => !ContainerBridgeNames.IsContainerBridge(i.Name))
+                .Select(i => $"{i.Address}/{i.PrefixLength}")
+                .ToList();
+            return DesiredStateCompiler.FilterOwnSubnets(raw);
+        }
+        catch
+        {
+            return [];
+        }
+    }
+
+    /// <summary>Загружает применённый набор; inbound/own — из правил kind=inbound-default.</summary>
+    public static (CompileResult? Compiled, InboundDefault Inbound, IReadOnlyList<string> Own, bool Unavailable)
+        TryLoadApplied(HostEntity host, HostDesiredState? frozen)
+    {
+        if (host.DesiredVersion <= 0)
+        {
+            return (null, InboundDefault.AsIs, [], false);
+        }
+
+        // Выкатка в процессе: desired ушёл вперёд, applied ещё нет.
+        if (host.AppliedVersion != host.DesiredVersion
             || frozen is null
             || frozen.Version != host.DesiredVersion)
         {
-            return null;
+            var unavailable = host.DesiredVersion > 0
+                              && host.AppliedVersion != host.DesiredVersion;
+            return (null, InboundDefault.AsIs, [], unavailable);
         }
 
         try
@@ -163,14 +207,39 @@ internal sealed class ConnectionMapHostContext
             var rules = JsonSerializer.Deserialize<List<CompiledFirewallRule>>(frozen.RulesJson, JsonOptions);
             if (rules is null)
             {
-                return null;
+                return (null, InboundDefault.AsIs, [], false);
             }
 
-            return CompileResult.Success(rules, frozen.Hash);
+            var (inbound, own) = InboundFromFrozen(rules);
+            return (CompileResult.Success(rules, frozen.Hash), inbound, own, false);
         }
         catch
         {
-            return null;
+            return (null, InboundDefault.AsIs, [], false);
         }
+    }
+
+    public static (InboundDefault Inbound, IReadOnlyList<string> Own) InboundFromFrozen(
+        IReadOnlyList<CompiledFirewallRule> rules)
+    {
+        var defs = rules
+            .Where(r => string.Equals(r.Kind, "inbound-default", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        if (defs.Count == 0)
+        {
+            return (InboundDefault.AsIs, []);
+        }
+
+        var withRemote = defs
+            .Where(r => !string.IsNullOrWhiteSpace(r.RemoteAddress))
+            .Select(r => r.RemoteAddress!.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (withRemote.Count > 0)
+        {
+            return (InboundDefault.DenyOwnSubnet, withRemote);
+        }
+
+        return (InboundDefault.DenyEverywhere, []);
     }
 }

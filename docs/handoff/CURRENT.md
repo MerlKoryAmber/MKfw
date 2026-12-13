@@ -1,16 +1,20 @@
 # Handoff — MK FW
 
-## 13.12.2026 ~14:50 МСК — этап 5d (карта связей): РЕАЛИЗОВАНО НО НЕ ПРИНЯТО — ветка, без push
+## 13.12.2026 ~15:20 МСК — этап 5d раунд 2: РЕАЛИЗОВАНО НО НЕ ПРИНЯТО — ветка, без push
 
-**Срез:** Cursor-строитель, ветка `feature/stage5d-map`, версия **0.10.0**, `dist/0.10.0/`. ТЗ `docs/cursor/TASK-cursor-stage5d-map.md`, отчёт `docs/agent_reports/stage5d/REPORT.md`. Main / лаба / push — не трогали.
+**Срез:** Cursor-строитель, ветка `feature/stage5d-map`, версия **0.10.1**, `dist/0.10.1/`. ТЗ `docs/cursor/TASK-cursor-stage5d-round2.md`, отчёт `docs/agent_reports/stage5d/REPORT.md` (раздел «Раунд 2»). Main / лаба / push — не трогали.
 
-**Сделано:** `/map` + Cytoscape (локально в `wwwroot/lib`), агрегация рёбер на сервере, «Сейчас/Станет», «закроется», свёртка групп, черновики правил, настройки `map.*`, ссылки из политики/хоста/группы. build 0/0, test 282 passed / 1 skipped, publish ok.
+**Сделано:** батч SQL + кэш контекста (14 SQL / 29 мс на 200 хостах); «Сейчас» из frozen inbound-default; MonitorOnly без «закроется»; свёртка /24 по набору; служебные/link-local; Deny в coverage; CTS/scope в MapPage; таблица связей хоста; default «Сейчас»; multi `group=`. build 0/0, test **292 passed / 1 skipped**, publish ok.
 
-**graphify:** у Cursor падает `error: uv trampoline failed to canonicalize script path` (query/update).
+**graphify:** у Cursor падает `uv trampoline` (как раньше).
 
-**Хвосты:** верификация браузера и стенда — Claude; размеры §23 (GraphBuilder/MapPage у края).
+**Хвосты:** верификация стенда — Claude; `GraphBuilder` 379 строк.
 
 **Не делать:** push/merge/деплой без команды владельца.
+
+## 13.12.2026 ~14:50 МСК — этап 5d (карта связей): РЕАЛИЗОВАНО НО НЕ ПРИНЯТО — ветка, без push (архив r1)
+
+**Срез:** 0.10.0, ТЗ `TASK-cursor-stage5d-map.md`. См. раунд 2 выше.
 
 ## 13.12.2026 ~14:00 МСК — этап 5c (поэтапная выкатка политики): РЕАЛИЗОВАНО НО НЕ ПРИНЯТО — влит в main
 

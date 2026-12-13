@@ -703,6 +703,22 @@ a.btn-secondary, a.btn-secondary:hover, a.btn-secondary:visited { color: var(--f
   padding: 6px 16px;
   font-size: 13px;
 }
+.map-note {
+  background: #3d3018;
+  color: var(--map-new);
+  padding: 6px 10px;
+  border-radius: 4px;
+  font-size: 12px;
+}
+.map-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  font-size: 13px;
+}
 .map-wrap {
   flex: 1;
   display: flex;
@@ -716,8 +732,8 @@ a.btn-secondary, a.btn-secondary:hover, a.btn-secondary:visited { color: var(--f
   background-size: 24px 24px;
 }
 .map-side {
-  width: 340px;
-  max-width: 40vw;
+  width: 420px;
+  max-width: 45vw;
   border-left: 1px solid var(--border);
   background: var(--panel, var(--bg-elevated, #16212d));
   padding: 14px;

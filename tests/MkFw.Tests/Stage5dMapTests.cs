@@ -35,6 +35,7 @@ public class Stage5dMapTests : IClassFixture<MkFwWebApplicationFactory>
         Assert.Equal("Интернет", label);
         Assert.Equal("1.1.1.0/24", bucket);
 
+        // Одиночный адрес — сам собой; свёртка набора — в Stage5dRound2Tests.
         var net = ConnectionMapEndpoint.ResolveRemoteNodeId(
             "10.9.8.7", ipToHost, out var nLabel, out var nKind, out _);
         Assert.Equal("net:10.9.8.7", net);
@@ -68,6 +69,8 @@ public class Stage5dMapTests : IClassFixture<MkFwWebApplicationFactory>
             SettingRegistry.ApplyManagementAddressesKey, "10.0.0.5", "admin", UserRole.Admin);
 
         var host = NewHost("map-a-" + Guid.NewGuid().ToString("N")[..6], "10.0.0.21");
+        host.Mode = HostMode.Enforce;
+        host.ModeInherited = false;
         host.InboundDefault = InboundDefault.DenyOwnSubnet;
         host.InboundDefaultInherited = false;
         db.Hosts.Add(host);
@@ -116,7 +119,7 @@ public class Stage5dMapTests : IClassFixture<MkFwWebApplicationFactory>
         Assert.NotEmpty(closing);
         Assert.All(closing, e => Assert.True(e.StateWill == MapLinkState.Denied));
 
-        var outbound = Assert.Single(graph.Edges.Where(e => e.Direction == "out"));
+        var outbound = Assert.Single(graph.Edges, e => e.Direction == "out");
         Assert.Equal(MapLinkState.AsIs, outbound.StateNow);
         Assert.Equal(MapLinkState.AsIs, outbound.StateWill);
         Assert.False(outbound.Closing);
@@ -168,68 +171,72 @@ public class Stage5dMapTests : IClassFixture<MkFwWebApplicationFactory>
         await settings.SetAsync(
             SettingRegistry.ApplyManagementAddressesKey, "10.0.0.5", "admin", UserRole.Admin);
         await settings.SetAsync(SettingRegistry.MapMaxEdgesKey, "2", "admin", UserRole.Admin);
-
-        var group = new HostGroup
+        try
         {
-            Id = Guid.NewGuid(),
-            Name = "map-g-" + Guid.NewGuid().ToString("N")[..6],
-            Order = 10,
-            CreatedAtUtc = DateTimeOffset.UtcNow,
-        };
-        db.HostGroups.Add(group);
-
-        var hosts = new List<Host>();
-        for (var i = 0; i < 3; i++)
-        {
-            var h = NewHost($"map-c{i}-" + Guid.NewGuid().ToString("N")[..4], $"10.0.1.{10 + i}");
-            db.Hosts.Add(h);
-            db.HostStates.Add(State(h.Id, $"10.0.1.{10 + i}"));
-            db.HostGroupMembers.Add(new HostGroupMember
+            var group = new HostGroup
             {
-                HostGroupId = group.Id,
-                HostId = h.Id,
-            });
-            hosts.Add(h);
+                Id = Guid.NewGuid(),
+                Name = "map-g-" + Guid.NewGuid().ToString("N")[..6],
+                Order = 10,
+                CreatedAtUtc = DateTimeOffset.UtcNow,
+            };
+            db.HostGroups.Add(group);
+
+            var hosts = new List<Host>();
+            for (var i = 0; i < 3; i++)
+            {
+                var h = NewHost($"map-c{i}-" + Guid.NewGuid().ToString("N")[..4], $"10.0.1.{10 + i}");
+                db.Hosts.Add(h);
+                db.HostStates.Add(State(h.Id, $"10.0.1.{10 + i}"));
+                db.HostGroupMembers.Add(new HostGroupMember
+                {
+                    HostGroupId = group.Id,
+                    HostId = h.Id,
+                });
+                hosts.Add(h);
+            }
+
+            // Разные внешние адреса → несколько рёбер.
+            for (var i = 0; i < 5; i++)
+            {
+                db.NetConnections.Add(Conn(hosts[0].Id, "Inbound", "TCP", 1000 + i, $"10.2.{i}.9", 100 - i));
+            }
+
+            await db.SaveChangesAsync();
+
+            var collapsed = await map.BuildAsync(
+                new ConnectionMapQuery
+                {
+                    Period = SummaryPeriod.Hours24,
+                    CollapseGroups = true,
+                    GroupId = group.Id,
+                },
+                "admin",
+                UserRole.Admin);
+            Assert.True(collapsed.CollapseApplied);
+            Assert.Contains(collapsed.Nodes, n => n.Kind == "group");
+
+            var capped = await map.BuildAsync(
+                new ConnectionMapQuery
+                {
+                    Period = SummaryPeriod.Hours24,
+                    CollapseGroups = false,
+                    HostId = hosts[0].Id,
+                },
+                "admin",
+                UserRole.Admin);
+            Assert.True(capped.EdgesTruncated);
+            Assert.Equal(2, capped.Edges.Count);
+            Assert.True(capped.TotalEdgesBeforeCap > 2);
         }
-
-        // Разные внешние адреса → несколько рёбер.
-        for (var i = 0; i < 5; i++)
+        finally
         {
-            db.NetConnections.Add(Conn(hosts[0].Id, "Inbound", "TCP", 1000 + i, $"10.2.{i}.9", 100 - i));
+            await settings.SetAsync(
+                SettingRegistry.MapMaxEdgesKey,
+                SettingRegistry.MapMaxEdgesDefault.ToString(),
+                "admin",
+                UserRole.Admin);
         }
-
-        await db.SaveChangesAsync();
-
-        var collapsed = await map.BuildAsync(
-            new ConnectionMapQuery
-            {
-                Period = SummaryPeriod.Hours24,
-                CollapseGroups = true,
-                GroupId = group.Id,
-            },
-            "admin",
-            UserRole.Admin);
-        Assert.True(collapsed.CollapseApplied);
-        Assert.Contains(collapsed.Nodes, n => n.Kind == "group");
-
-        var capped = await map.BuildAsync(
-            new ConnectionMapQuery
-            {
-                Period = SummaryPeriod.Hours24,
-                CollapseGroups = false,
-                HostId = hosts[0].Id,
-            },
-            "admin",
-            UserRole.Admin);
-        Assert.True(capped.EdgesTruncated);
-        Assert.Equal(2, capped.Edges.Count);
-        Assert.True(capped.TotalEdgesBeforeCap > 2);
-
-        await settings.SetAsync(
-            SettingRegistry.MapMaxEdgesKey,
-            SettingRegistry.MapMaxEdgesDefault.ToString(),
-            "admin",
-            UserRole.Admin);
     }
 
     [Fact]

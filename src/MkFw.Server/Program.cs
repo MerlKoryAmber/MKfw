@@ -137,6 +137,7 @@ builder.Services.AddScoped<MkFw.Server.Agents.Apply.RolloutProgressor>();
 builder.Services.AddScoped<MkFw.Server.Agents.Apply.RolloutService>();
 builder.Services.AddScoped<MkFw.Server.Agents.Apply.HostTagService>();
 builder.Services.AddScoped<MkFw.Server.Agents.Apply.ConnectionSummaryService>();
+builder.Services.AddSingleton<MkFw.Server.Agents.Apply.ConnectionMapHostContextCache>();
 builder.Services.AddScoped<MkFw.Server.Agents.Apply.ConnectionMapService>();
 builder.Services.AddHostedService<LastSeenFlushWorker>();
 builder.Services.AddHostedService<NetStatsRetentionWorker>();

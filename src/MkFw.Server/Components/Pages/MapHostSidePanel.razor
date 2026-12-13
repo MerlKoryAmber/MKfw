@@ -1,0 +1,167 @@
+@using MkFw.Server.Agents.Apply
+
+<h3>@Node.Label</h3>
+<p class="muted">
+    @if (Node.Kind is "host" or "group")
+    {
+        @($"{Node.Os} · {Node.ModeRu} · группа «{Node.GroupName}»")
+    }
+    @if (Node.HostId is Guid hid)
+    {
+        <text> · </text><a href="@($"/hosts/{hid}")">Открыть карточку</a>
+    }
+</p>
+
+@if (Node.MonitorOnly)
+{
+    <p class="map-note">Наблюдение — правила не применяются. «Станет» совпадает с «Сейчас».</p>
+}
+@if (Node.NowUnavailable)
+{
+    <p class="map-note">«Сейчас» для хоста пока недоступно: идёт выкатка правил.</p>
+}
+
+@if (Node.Kind == "internet" && Node.InternetMembers is { Count: > 0 })
+{
+    <table class="data-table">
+        <thead><tr><th>Подсеть / адрес</th><th>Соед.</th></tr></thead>
+        <tbody>
+        @foreach (var m in Node.InternetMembers)
+        {
+            <tr><td>@m.Display</td><td>@m.ConnCount</td></tr>
+        }
+        </tbody>
+    </table>
+}
+else if (Node.Kind == "ambiguous" && Node.AmbiguousHosts is { Count: > 0 })
+{
+    <p class="muted">Один адрес у нескольких хостов:</p>
+    <ul>
+        @foreach (var h in Node.AmbiguousHosts)
+        {
+            <li><a href="@($"/hosts/{h.HostId}")">@h.Hostname</a></li>
+        }
+    </ul>
+}
+else if (Node.Kind == "group" && Node.GroupId is Guid gid)
+{
+    <p><button type="button" class="btn btn-secondary btn-sm" @onclick="() => OnExpandGroup.InvokeAsync(gid)">Развернуть группу</button></p>
+}
+
+@if (Node.Kind is "host" or "group")
+{
+    <h4 style="margin:10px 0 4px;">Связи по портам</h4>
+    @if (_rows.Count == 0)
+    {
+        <p class="muted">За период связей нет.</p>
+    }
+    else
+    {
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th></th>
+                    <th>Напр.</th>
+                    <th>Прот.</th>
+                    <th>Порт</th>
+                    <th>С кем</th>
+                    <th>Процесс</th>
+                    <th>Соед.</th>
+                    <th>Последний</th>
+                    <th>@(View == "now" ? "Сейчас" : "Станет")</th>
+                </tr>
+            </thead>
+            <tbody>
+            @foreach (var r in _rows)
+            {
+                var p = r.Port;
+                <tr>
+                    <td>
+                        @if (CanCreate && !p.IsOutbound && IsRecipient(p))
+                        {
+                            <input type="checkbox" checked="@Selected.Contains(p.Key)" @onchange="e => OnToggle.InvokeAsync((p.Key, (bool)(e.Value ?? false)))" />
+                        }
+                    </td>
+                    <td>@r.DirectionRu</td>
+                    <td>@p.Protocol.ToUpperInvariant()</td>
+                    <td>@p.Port</td>
+                    <td>@r.Peer</td>
+                    <td class="muted">@p.ProcessHint</td>
+                    <td>@p.ConnCount</td>
+                    <td>@MapFormat.Msk(p.LastSeenUtc)</td>
+                    <td>
+                        @if (p.Closing && View == "will")
+                        {
+                            <span class="tag t-new">закроется</span>
+                        }
+                        else
+                        {
+                            var st = View == "now" ? p.StateNow : p.StateWill;
+                            <span class="@($"tag t-{st.Css()}")">@st.LabelRu()</span>
+                        }
+                    </td>
+                </tr>
+            }
+            </tbody>
+        </table>
+        @if (CanCreate)
+        {
+            <p class="muted">Галочки — только входящие порты. Исходящие — следующий этап.</p>
+        }
+    }
+}
+<p><button type="button" class="btn btn-secondary btn-sm" @onclick="OnClose">← К выделению</button></p>
+
+@code {
+    [Parameter, EditorRequired] public MapSideNode Node { get; set; } = new();
+    [Parameter] public ConnectionMapGraph? Graph { get; set; }
+    [Parameter] public string View { get; set; } = "now";
+    [Parameter] public bool CanCreate { get; set; }
+    [Parameter] public IReadOnlySet<string> Selected { get; set; } = new HashSet<string>();
+    [Parameter] public EventCallback<(string Key, bool On)> OnToggle { get; set; }
+    [Parameter] public EventCallback<Guid> OnExpandGroup { get; set; }
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    private List<MapHostConnRow> _rows = [];
+    private HashSet<string> _recipientKeys = [];
+
+    protected override void OnParametersSet()
+    {
+        _rows = [];
+        _recipientKeys = [];
+        if (Graph is null || Node.Kind is not ("host" or "group"))
+        {
+            return;
+        }
+
+        var labels = Graph.Nodes.ToDictionary(n => n.Id, n => n.Label, StringComparer.Ordinal);
+        foreach (var e in Graph.Edges)
+        {
+            var isTarget = e.Target == Node.Id;
+            var isSource = e.Source == Node.Id;
+            if (!isTarget && !isSource)
+            {
+                continue;
+            }
+
+            var peerId = isTarget ? e.Source : e.Target;
+            var peer = labels.TryGetValue(peerId, out var l) ? l : peerId;
+            var dir = e.Direction == "in" && isTarget ? "входящее"
+                : e.Direction == "out" && isSource ? "исходящее"
+                : isSource ? "исходящее (у получателя)"
+                : "входящее (у отправителя)";
+            foreach (var p in e.Ports)
+            {
+                _rows.Add(new MapHostConnRow(dir, peer, p));
+                if (e.Direction == "in" && isTarget)
+                {
+                    _recipientKeys.Add(p.Key);
+                }
+            }
+        }
+
+        _rows = _rows.OrderByDescending(r => r.Port.ConnCount).ToList();
+    }
+
+    private bool IsRecipient(MapEdgePortDto p) => _recipientKeys.Contains(p.Key);
+}

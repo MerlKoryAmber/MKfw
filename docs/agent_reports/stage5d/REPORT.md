@@ -52,3 +52,66 @@ error: uv trampoline failed to canonicalize script path
 ## Не делалось
 
 - push, merge в main, деплой на лабу.
+
+---
+
+## Раунд 2 — 13.12.2026 ~15:20 МСК
+
+**Кто:** Cursor (строитель)  
+**Ветка:** `feature/stage5d-map`  
+**Версия:** 0.10.1  
+**ТЗ:** `docs/cursor/TASK-cursor-stage5d-round2.md`  
+**Статус:** РЕАЛИЗОВАНО НО НЕ ПРИНЯТО (верификация стенда — Claude)
+
+### Исправления
+
+| # | Что |
+|---|-----|
+| H1 | Батч `HostStates`/`HostDesiredStates`/членство/`ResolveMany` + SQL-фильтр порта/периода; compile без Preview; кэш контекста ≤30 с |
+| H2 | «Сейчас»: inbound + own subnets из замороженных `inbound-default`, не из живого cfg |
+| H3 | MonitorOnly → «Станет»=«Сейчас», без «закроется»; пометка в панели |
+| M4 | Свёртка приватных по **набору** адресов → одна /24|/64 |
+| M5 | Служебные / link-local / CGNAT / IPv4-mapped; счётчики unparsed |
+| M6 | Coverage по `row.RemoteAddress`; хост↔хост — фактический IP |
+| M7 | `ConnectionCoverage`: Deny/Block по Priority (затрагивает сводку 5a) |
+| M8 | MapPage: CTS + свой scope на перезагрузку, отброс устаревших |
+| M9 | Щелчок по хосту — таблица связей по портам |
+| M10 | Автосвёртка, порт-диапазон, ICMP, Any; `MapMaxEdges` в `finally` |
+| L11–15 | Default «Сейчас»; без рамки единственной «Без группы»; concentric+fit; неоднозначный IP; черновики с сервера; RU-ошибки; multi `group=`; §23 split |
+
+### Откат новых тестов (падают без исправления)
+
+| Тест | Откат | Результат |
+|------|-------|-----------|
+| `Coverage_explicit_deny_beats_asis_inbound` | убран `return false` на Deny | **Failed** |
+| `Monitor_only_will_equals_now_no_closing` | убран early-return MonitorOnly | **Failed** (`Assert.False` Closing) |
+| `Now_from_frozen_not_live_cfg_…` | `inboundNow = cfg.InboundDefault` | **Failed** (`StateNow` ≠ AsIs) |
+
+### Проверки (сырые числа)
+
+| Проверка | Числа |
+|----------|-------|
+| `dotnet build -c Release` | **0 Error(s), 0 Warning(s)** |
+| `dotnet test -c Release` | **Failed: 0, Passed: 292, Skipped: 1, Total: 293**, Duration ~1 m 4 s |
+| Stage5d (все) | 16 passed |
+| Граф 200 хостов: SQL (`DbCommandInterceptor`) | **14** запросов (порог теста `<80`; до батча было бы ~200×N) |
+| Граф 200 хостов: время `BuildAsync` | **warm 235 мс**, **повтор 29 мс** |
+| `tools\publish.ps1` | `dist/0.10.1/` |
+
+### Размеры (§23)
+
+| Файл | строк |
+|------|-------|
+| `ConnectionMapService.cs` | 351 |
+| `ConnectionMapGraphBuilder.cs` | 379 (чуть >350; узлы → `ConnectionMapNodeBuilder` 201) |
+| `MapPage.razor` | 493 |
+
+### Хвосты
+
+- Живая сверка стенда — Claude.
+- `GraphBuilder` 379 — при следующем раунде можно вынести `ToEdge`/acc.
+- graphify у Cursor по-прежнему падает (`uv trampoline`).
+
+### Не делалось
+
+- push, merge, деплой.

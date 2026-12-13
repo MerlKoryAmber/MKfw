@@ -485,7 +485,14 @@
             return "/map?view=will&diff=1";
         }
 
-        var g = _detail.Groups.FirstOrDefault(x => x.Enabled) ?? _detail.Groups[0];
-        return $"/map?group={g.GroupId:D}&view=will&diff=1";
+        // Все включённые группы политики (несколько group=); нет включённых — все назначенные.
+        var groups = _detail.Groups.Where(x => x.Enabled).ToList();
+        if (groups.Count == 0)
+        {
+            groups = _detail.Groups.ToList();
+        }
+
+        var q = string.Join("&", groups.Select(g => $"group={g.GroupId:D}"));
+        return $"/map?{q}&view=will&diff=1";
     }
 }

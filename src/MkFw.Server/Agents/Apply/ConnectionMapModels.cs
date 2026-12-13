@@ -14,6 +14,9 @@ public sealed class ConnectionMapQuery
 
     public Guid? GroupId { get; init; }
 
+    /// <summary>Несколько групп (ссылка из политики с несколькими назначениями).</summary>
+    public IReadOnlyList<Guid>? GroupIds { get; init; }
+
     public Guid? HostId { get; init; }
 
     public int? Port { get; init; }
@@ -56,18 +59,25 @@ public sealed class ConnectionMapGraph
     public bool CanCreateRules { get; init; }
 
     public string LayoutHint { get; init; } = "concentric";
+
+    public int HiddenServiceCount { get; init; }
+
+    public int UnparsedCount { get; init; }
+
+    /// <summary>«Сейчас» недоступен (выкатка) — для баннера.</summary>
+    public bool NowUnavailableAny { get; init; }
 }
 
 public sealed class MapNodeDto
 {
     public required string Id { get; init; }
 
-    /// <summary>host | group | subnet | internet</summary>
+    /// <summary>host | group | subnet | internet | service | linklocal | ambiguous</summary>
     public required string Kind { get; init; }
 
     public required string Label { get; init; }
 
-    public string? ParentId { get; init; }
+    public string? ParentId { get; set; }
 
     public Guid? HostId { get; init; }
 
@@ -83,6 +93,13 @@ public sealed class MapNodeDto
     public IReadOnlyList<MapInternetMember>? InternetMembers { get; init; }
 
     public int HostCount { get; init; }
+
+    /// <summary>Неоднозначный IP — список хостов.</summary>
+    public IReadOnlyList<MapAmbiguousHost>? AmbiguousHosts { get; init; }
+
+    public bool MonitorOnly { get; init; }
+
+    public bool NowUnavailable { get; init; }
 }
 
 public sealed class MapInternetMember
@@ -90,6 +107,13 @@ public sealed class MapInternetMember
     public required string Display { get; init; }
 
     public long ConnCount { get; init; }
+}
+
+public sealed class MapAmbiguousHost
+{
+    public Guid HostId { get; init; }
+
+    public required string Hostname { get; init; }
 }
 
 public sealed class MapEdgeDto
@@ -139,10 +163,16 @@ public sealed class MapEdgePortDto
     /// <summary>Хост-получатель (для черновика входящего).</summary>
     public Guid? RecipientHostId { get; init; }
 
-    /// <summary>Источник для RemoteAddresses черновика.</summary>
+    /// <summary>Источник для RemoteAddresses черновика (фактический адрес/набор).</summary>
     public string RemoteDisplay { get; init; } = "";
 
+    /// <summary>Все исходные адреса порта (не только первый).</summary>
+    public IReadOnlyList<string> RemoteAddresses { get; init; } = [];
+
     public bool IsOutbound { get; init; }
+
+    /// <summary>Хосты группы-получателя при свёртке (черновик на каждого).</summary>
+    public IReadOnlyList<Guid>? RecipientHostIds { get; init; }
 }
 
 public static class MapLinkStateExt
@@ -178,7 +208,6 @@ public static class MapLinkStateExt
 
         if (list.Any(s => s == MapLinkState.Allowed) && list.All(s => s is MapLinkState.Allowed or MapLinkState.AsIs))
         {
-            // смешанное разрешено+как есть → как есть (нет единого «разрешено»)
             return list.All(s => s == MapLinkState.Allowed) ? MapLinkState.Allowed : MapLinkState.AsIs;
         }
 

@@ -4,7 +4,7 @@
  */
 let cy = null;
 let dotNet = null;
-let viewMode = 'will';
+let viewMode = 'now';
 let libsReady = false;
 
 function loadScript(src) {
@@ -64,7 +64,10 @@ function toElements(graph) {
       modeRu: n.modeRu,
       groupName: n.groupName,
       hostCount: n.hostCount,
-      internetMembers: n.internetMembers || []
+      internetMembers: n.internetMembers || [],
+      monitorOnly: !!n.monitorOnly,
+      nowUnavailable: !!n.nowUnavailable,
+      ambiguousHosts: n.ambiguousHosts || []
     },
     classes: n.kind
   }));
@@ -109,9 +112,14 @@ function runLayout(hint) {
       idealEdgeLength: 120
     }).run();
   } else {
+    // Концентрическая раскладка на всю область контейнера (до ~40 узлов).
     cy.layout({
       name: 'concentric',
       animate: false,
+      fit: true,
+      padding: 40,
+      avoidOverlap: true,
+      spacingFactor: 1.25,
       concentric: ele => {
         const k = ele.data('kind');
         if (k === 'host' || k === 'group') return 10;
@@ -119,9 +127,20 @@ function runLayout(hint) {
         return 1;
       },
       levelWidth: () => 1,
-      minNodeSpacing: 28
+      minNodeSpacing: 36
     }).run();
   }
+  fitView();
+}
+
+function fitView() {
+  if (!cy) return;
+  cy.resize();
+  cy.fit(cy.elements(), 40);
+}
+
+function onWindowResize() {
+  fitView();
 }
 
 export async function init(dotNetRef, containerId) {
@@ -133,6 +152,8 @@ export async function init(dotNetRef, containerId) {
     cy.destroy();
     cy = null;
   }
+  window.removeEventListener('resize', onWindowResize);
+  window.addEventListener('resize', onWindowResize);
   cy = cytoscape({
     container: el,
     elements: [],
@@ -142,15 +163,28 @@ export async function init(dotNetRef, containerId) {
         'color': '#f2f6fa',
         'text-outline-color': '#0a0f15',
         'text-outline-width': 3,
-        'font-size': 11,
-        'text-valign': 'center',
+        'font-size': 13,
+        'text-valign': 'bottom',
+        'text-margin-y': 4,
         'background-color': '#3d5a73',
-        'width': 42, 'height': 42
+        'width': 46, 'height': 46
       }},
-      { selector: 'node.host', style: { 'background-color': '#4a7a9b', 'shape': 'ellipse' } },
+      { selector: 'node.host', style: {
+        'background-color': '#4a7a9b', 'shape': 'ellipse', 'font-size': 13, 'font-weight': 'bold'
+      }},
+      { selector: 'node.service', style: {
+        'background-color': '#4b5563', 'shape': 'hexagon', 'width': 50, 'height': 44, 'font-size': 12
+      }},
+      { selector: 'node.linklocal', style: {
+        'background-color': '#3f6f6a', 'shape': 'round-tag', 'width': 52, 'height': 36, 'font-size': 12
+      }},
+      { selector: 'node.ambiguous', style: {
+        'background-color': '#8a5a2b', 'shape': 'octagon', 'border-width': 2, 'border-style': 'dashed',
+        'border-color': '#e0a030', 'width': 50, 'height': 50, 'font-size': 12
+      }},
       { selector: 'node.group', style: {
         'background-color': '#d4a24a', 'shape': 'round-rectangle',
-        'color': '#111', 'text-outline-width': 0, 'font-weight': 'bold',
+        'color': '#111', 'text-outline-width': 0, 'font-weight': 'bold', 'text-valign': 'center',
         'width': 70, 'height': 44
       }},
       { selector: 'node:parent', style: {
@@ -193,7 +227,10 @@ export async function init(dotNetRef, containerId) {
         os: n.data('os'),
         modeRu: n.data('modeRu'),
         groupName: n.data('groupName'),
-        internetMembers: n.data('internetMembers') || []
+        internetMembers: n.data('internetMembers') || [],
+        monitorOnly: !!n.data('monitorOnly'),
+        nowUnavailable: !!n.data('nowUnavailable'),
+        ambiguousHosts: n.data('ambiguousHosts') || []
       }));
     }
   });
@@ -230,7 +267,7 @@ export async function init(dotNetRef, containerId) {
 export function setGraph(graphJson, mode) {
   if (!cy) return;
   const graph = typeof graphJson === 'string' ? JSON.parse(graphJson) : graphJson;
-  viewMode = mode || 'will';
+  viewMode = mode || 'now';
   cy.elements().remove();
   cy.add(toElements(graph));
   applyEdgeColors();
@@ -238,7 +275,7 @@ export function setGraph(graphJson, mode) {
 }
 
 export function setViewMode(mode) {
-  viewMode = mode || 'will';
+  viewMode = mode || 'now';
   applyEdgeColors();
 }
 
@@ -247,6 +284,7 @@ export function clearSelection() {
 }
 
 export function dispose() {
+  window.removeEventListener('resize', onWindowResize);
   if (cy) {
     cy.destroy();
     cy = null;

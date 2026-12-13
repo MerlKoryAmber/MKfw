@@ -12,14 +12,13 @@ public sealed class HostGroupMembershipService(MkFwDbContext db)
         HostEntity host,
         CancellationToken ct = default)
     {
-        var tags = host.Tags?.Select(t => t.TagNormalized).ToHashSet(StringComparer.Ordinal)
-                   ?? (await db.HostTags.AsNoTracking()
-                       .Where(t => t.HostId == host.Id)
-                       .Select(t => t.TagNormalized)
-                       .ToListAsync(ct)
-                       .ConfigureAwait(false)).ToHashSet(StringComparer.Ordinal);
+        var allGroups = await LoadGroupsAsync(ct).ConfigureAwait(false);
+        return ResolveFrom(host, allGroups);
+    }
 
-        var allGroups = await db.HostGroups.AsNoTracking()
+    /// <summary>Одна загрузка групп — для карты/батч-резолва.</summary>
+    public async Task<IReadOnlyList<HostGroup>> LoadGroupsAsync(CancellationToken ct = default) =>
+        await db.HostGroups.AsNoTracking()
             .Include(g => g.Members)
             .Include(g => g.Tags)
             .Include(g => g.PolicyAssignments)
@@ -28,6 +27,13 @@ public sealed class HostGroupMembershipService(MkFwDbContext db)
             .OrderBy(g => g.Order)
             .ToListAsync(ct)
             .ConfigureAwait(false);
+
+    public IReadOnlyList<HostGroupMembership> ResolveFrom(
+        HostEntity host,
+        IReadOnlyList<HostGroup> allGroups)
+    {
+        var tags = host.Tags?.Select(t => t.TagNormalized).ToHashSet(StringComparer.Ordinal)
+                   ?? new HashSet<string>(StringComparer.Ordinal);
 
         var list = new List<HostGroupMembership>();
         foreach (var g in allGroups)

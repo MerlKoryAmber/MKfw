@@ -26,7 +26,11 @@
                     </label>
                 </div>
             </div>
-            @if (_target == "host")
+            @if (_target == "host" && PerDraftHost)
+            {
+                <p class="field-hint">Каждое правило сохранится в карточку своего хоста-получателя.</p>
+            }
+            else if (_target == "host")
             {
                 <div class="field">
                     <label for="map-draft-host">Хост</label>
@@ -41,6 +45,7 @@
             }
             else
             {
+                <p class="field-hint">Одинаковые правила для нескольких хостов группы сохранятся в политику один раз.</p>
                 <div class="field">
                     <label for="map-draft-pol">Политика</label>
                     <select id="map-draft-pol" class="input" @bind="_policyId">
@@ -54,13 +59,17 @@
             }
             <div class="table-wrap">
                 <table class="data-table">
-                    <thead><tr><th>#</th><th>Протокол</th><th>Порт</th><th>Источник</th><th>Комментарий</th></tr></thead>
+                    <thead><tr><th>#</th>@if (PerDraftHost) { <th>Хост</th> }<th>Протокол</th><th>Порт</th><th>Источник</th><th>Комментарий</th></tr></thead>
                     <tbody>
                     @for (var i = 0; i < Drafts.Count; i++)
                     {
                         var d = Drafts[i];
                         <tr>
                             <td>@(i + 1)</td>
+                            @if (PerDraftHost)
+                            {
+                                <td>@HostName(DraftHostIds[i])</td>
+                            }
                             <td>@NetObjectDisplay.ProtoRu(d.Protocol.ToString())</td>
                             <td>@(d.Ports ?? "—")</td>
                             <td>@(string.IsNullOrWhiteSpace(d.RemoteAddresses) ? "любой" : d.RemoteAddresses)</td>
@@ -86,6 +95,8 @@
     [Parameter] public bool Visible { get; set; }
     [Parameter] public EventCallback<bool> VisibleChanged { get; set; }
     [Parameter] public IReadOnlyList<HostRuleDraft> Drafts { get; set; } = [];
+    /// <summary>Хост-получатель каждого черновика (параллельно Drafts); пусто — один хост на все.</summary>
+    [Parameter] public IReadOnlyList<Guid?> DraftHostIds { get; set; } = [];
     [Parameter] public IReadOnlyList<(Guid Id, string Name)> Hosts { get; set; } = [];
     [Parameter] public string Actor { get; set; } = "";
     [Parameter] public UserRole ActorRole { get; set; } = UserRole.ReadOnly;
@@ -110,6 +121,12 @@
         _error = null;
     }
 
+    private bool PerDraftHost =>
+        Drafts.Count > 0 && DraftHostIds.Count == Drafts.Count && DraftHostIds.All(x => x is not null);
+
+    private string HostName(Guid? id) =>
+        Hosts.FirstOrDefault(h => h.Id == id).Name ?? "—";
+
     private void SetTargetHost() => _target = "host";
     private void SetTargetPolicy() => _target = "policy";
 
@@ -123,15 +140,25 @@
             await MapSvc.EnsureCanCreateRulesAsync(Actor, ActorRole);
             if (_target == "host")
             {
-                if (!Guid.TryParse(_hostTargetId, out var hid))
+                if (PerDraftHost)
                 {
-                    _error = "Выберите хост.";
-                    return;
+                    for (var i = 0; i < Drafts.Count; i++)
+                    {
+                        await Apply.AddRuleAsync(DraftHostIds[i]!.Value, Drafts[i], Actor, ActorRole);
+                    }
                 }
-
-                foreach (var d in Drafts)
+                else
                 {
-                    await Apply.AddRuleAsync(hid, d, Actor, ActorRole);
+                    if (!Guid.TryParse(_hostTargetId, out var hid))
+                    {
+                        _error = "Выберите хост.";
+                        return;
+                    }
+
+                    foreach (var d in Drafts)
+                    {
+                        await Apply.AddRuleAsync(hid, d, Actor, ActorRole);
+                    }
                 }
 
                 await Saved.InvokeAsync($"Сохранено в карточку: {RuPlural.Rules(Drafts.Count)}.");
@@ -144,12 +171,17 @@
                     return;
                 }
 
-                foreach (var d in Drafts)
+                // Группа-получатель: одинаковое правило для разных хостов — в политику один раз.
+                var unique = Drafts
+                    .GroupBy(d => (d.Protocol, d.Ports, d.RemoteAddresses))
+                    .Select(g => g.First())
+                    .ToList();
+                foreach (var d in unique)
                 {
                     await Policies.AddRuleAsync(pid, d, Actor, ActorRole);
                 }
 
-                await Saved.InvokeAsync($"Сохранено в политику: {RuPlural.Rules(Drafts.Count)}.");
+                await Saved.InvokeAsync($"Сохранено в политику: {RuPlural.Rules(unique.Count)}.");
             }
 
             await VisibleChanged.InvokeAsync(false);

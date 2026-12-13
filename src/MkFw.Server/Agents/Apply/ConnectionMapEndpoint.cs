@@ -3,15 +3,18 @@ using System.Net.Sockets;
 
 namespace MkFw.Server.Agents.Apply;
 
-/// <summary>Разрешение удалённого адреса в узел карты: хост / подсеть / Интернет.</summary>
+/// <summary>Разрешение удалённого адреса в узел карты: хост / подсеть / служебные / Интернет.</summary>
 public static class ConnectionMapEndpoint
 {
     public const string InternetId = "internet";
     public const string NoGroupId = "g:none";
+    public const string ServiceId = "svc:special";
+    public const string LinkLocalId = "svc:linklocal";
+    public const string AmbiguousPrefix = "amb:";
 
     public static bool IsPublicUnicast(IPAddress ip)
     {
-        if (IPAddress.IsLoopback(ip) || ip.IsIPv6LinkLocal || IsPrivateOrLocal(ip))
+        if (IPAddress.IsLoopback(ip) || ip.IsIPv6LinkLocal || IsPrivateOrLocal(ip) || IsServiceAddress(ip))
         {
             return false;
         }
@@ -21,16 +24,17 @@ public static class ConnectionMapEndpoint
             var b = ip.GetAddressBytes();
             if (b.Length == 4 && b[0] >= 224)
             {
-                return false; // multicast / reserved
+                return false;
             }
         }
 
         return true;
     }
 
-    /// <summary>RFC1918 / link-local / ULA — без опоры на IPAddress.IsPrivate (различия runtime).</summary>
+    /// <summary>RFC1918 / CGNAT / link-local / ULA — без опоры на IPAddress.IsPrivate.</summary>
     public static bool IsPrivateOrLocal(IPAddress ip)
     {
+        ip = UnwrapMapped(ip);
         var b = ip.GetAddressBytes();
         if (ip.AddressFamily == AddressFamily.InterNetwork && b.Length == 4)
         {
@@ -39,20 +43,140 @@ public static class ConnectionMapEndpoint
             if (b[0] == 192 && b[1] == 168) return true;
             if (b[0] == 169 && b[1] == 254) return true;
             if (b[0] == 127) return true;
+            // CGNAT 100.64/10
+            if (b[0] == 100 && b[1] >= 64 && b[1] <= 127) return true;
             return false;
         }
 
         if (ip.AddressFamily == AddressFamily.InterNetworkV6 && b.Length == 16)
         {
             if (ip.IsIPv6LinkLocal) return true;
-            // fc00::/7 ULA
             if ((b[0] & 0xfe) == 0xfc) return true;
-            // ::1
             if (IPAddress.IsLoopback(ip)) return true;
             return false;
         }
 
         return false;
+    }
+
+    public static bool IsLinkLocal(IPAddress ip)
+    {
+        ip = UnwrapMapped(ip);
+        if (ip.AddressFamily == AddressFamily.InterNetwork)
+        {
+            var b = ip.GetAddressBytes();
+            return b.Length == 4 && b[0] == 169 && b[1] == 254;
+        }
+
+        return ip.IsIPv6LinkLocal;
+    }
+
+    /// <summary>loopback / unspecified / multicast / limited broadcast.</summary>
+    public static bool IsServiceAddress(IPAddress ip)
+    {
+        ip = UnwrapMapped(ip);
+        if (IPAddress.IsLoopback(ip) || ip.Equals(IPAddress.Any) || ip.Equals(IPAddress.IPv6Any))
+        {
+            return true;
+        }
+
+        if (ip.AddressFamily == AddressFamily.InterNetwork)
+        {
+            var b = ip.GetAddressBytes();
+            if (b.Length != 4) return false;
+            if (b[0] >= 224) return true; // multicast + reserved
+            if (b[0] == 255 && b[1] == 255 && b[2] == 255 && b[3] == 255) return true;
+            return false;
+        }
+
+        if (ip.AddressFamily == AddressFamily.InterNetworkV6)
+        {
+            var b = ip.GetAddressBytes();
+            return b.Length == 16 && (b[0] & 0xff) == 0xff; // ff00::/8
+        }
+
+        return false;
+    }
+
+    public static bool IsSubnetBroadcast(IPAddress ip)
+    {
+        ip = UnwrapMapped(ip);
+        if (ip.AddressFamily != AddressFamily.InterNetwork)
+        {
+            return false;
+        }
+
+        var b = ip.GetAddressBytes();
+        return b.Length == 4 && b[3] == 255 && b[0] < 224;
+    }
+
+    public static IPAddress UnwrapMapped(IPAddress ip)
+    {
+        if (ip.IsIPv4MappedToIPv6)
+        {
+            return ip.MapToIPv4();
+        }
+
+        return ip;
+    }
+
+    /// <summary>
+    /// Классификация без свёртки /24: host / ambiguous / service / linklocal / internet / private-raw.
+    /// Для private вызывающий сворачивает набор через <see cref="SubnetCollapse"/>.
+    /// </summary>
+    public static RemoteClass ClassifyRemote(
+        string? remoteAddress,
+        IReadOnlyDictionary<string, IReadOnlyList<Guid>> ipToHosts,
+        out IPAddress? ip,
+        out string? bucketKey)
+    {
+        ip = null;
+        bucketKey = null;
+        if (string.IsNullOrWhiteSpace(remoteAddress))
+        {
+            return RemoteClass.Unparsed;
+        }
+
+        if (!SubnetCollapse.TryParseIp(remoteAddress, out var parsed))
+        {
+            return RemoteClass.Unparsed;
+        }
+
+        ip = UnwrapMapped(parsed);
+        var ipKey = ip.ToString();
+
+        if (ipToHosts.TryGetValue(ipKey, out var hosts) && hosts.Count > 0)
+        {
+            if (hosts.Count == 1)
+            {
+                return RemoteClass.Host;
+            }
+
+            return RemoteClass.Ambiguous;
+        }
+
+        if (IsLinkLocal(ip))
+        {
+            return RemoteClass.LinkLocal;
+        }
+
+        if (IsServiceAddress(ip) || IsSubnetBroadcast(ip))
+        {
+            return RemoteClass.Service;
+        }
+
+        if (IsPublicUnicast(ip))
+        {
+            bucketKey = SubnetCollapse.BucketKey(ip);
+            return RemoteClass.Internet;
+        }
+
+        if (IsPrivateOrLocal(ip))
+        {
+            return RemoteClass.Private;
+        }
+
+        return RemoteClass.Unparsed;
     }
 
     public static string? ResolveRemoteNodeId(
@@ -62,46 +186,82 @@ public static class ConnectionMapEndpoint
         out string kind,
         out string? bucketKey)
     {
+        // Совместимость со старыми тестами: одиночный Collapse.
+        var multi = ipToHost.ToDictionary(
+            kv => kv.Key,
+            kv => (IReadOnlyList<Guid>)new[] { kv.Value },
+            StringComparer.OrdinalIgnoreCase);
+        return ResolveRemoteNodeId(remoteAddress, multi, collapseMap: null, out label, out kind, out bucketKey);
+    }
+
+    public static string? ResolveRemoteNodeId(
+        string? remoteAddress,
+        IReadOnlyDictionary<string, IReadOnlyList<Guid>> ipToHosts,
+        IReadOnlyDictionary<string, string>? collapseMap,
+        out string label,
+        out string kind,
+        out string? bucketKey)
+    {
         label = "";
         kind = "subnet";
         bucketKey = null;
-        if (string.IsNullOrWhiteSpace(remoteAddress))
-        {
-            return null;
-        }
 
-        if (!SubnetCollapse.TryParseIp(remoteAddress, out var ip))
+        var cls = ClassifyRemote(remoteAddress, ipToHosts, out var ip, out bucketKey);
+        if (cls == RemoteClass.Unparsed || ip is null)
         {
             return null;
         }
 
         var ipKey = ip.ToString();
-        if (ipToHost.TryGetValue(ipKey, out var hostId))
+        switch (cls)
         {
-            label = hostId.ToString("D");
-            kind = "host";
-            return HostNodeId(hostId);
-        }
+            case RemoteClass.Host:
+            {
+                var hid = ipToHosts[ipKey][0];
+                label = hid.ToString("D");
+                kind = "host";
+                return HostNodeId(hid);
+            }
+            case RemoteClass.Ambiguous:
+            {
+                var n = ipToHosts[ipKey].Count;
+                label = $"неоднозначно: {n} хостов";
+                kind = "ambiguous";
+                return AmbiguousNodeId(ipKey);
+            }
+            case RemoteClass.Service:
+                label = "Служебные (мультикаст/широковещание)";
+                kind = "service";
+                return ServiceId;
+            case RemoteClass.LinkLocal:
+                label = "Локальные адреса канала";
+                kind = "linklocal";
+                return LinkLocalId;
+            case RemoteClass.Internet:
+                label = "Интернет";
+                kind = "internet";
+                return InternetId;
+            case RemoteClass.Private:
+            {
+                string display;
+                if (collapseMap is not null && collapseMap.TryGetValue(ipKey, out var mapped))
+                {
+                    display = mapped;
+                }
+                else
+                {
+                    var collapsed = SubnetCollapse.Collapse([ipKey]);
+                    display = collapsed.Count == 0 ? ipKey : collapsed[0].Display;
+                }
 
-        if (IsPublicUnicast(ip))
-        {
-            label = "Интернет";
-            kind = "internet";
-            bucketKey = SubnetCollapse.BucketKey(ip);
-            return InternetId;
+                label = display;
+                kind = "subnet";
+                bucketKey = display;
+                return SubnetNodeId(display);
+            }
+            default:
+                return null;
         }
-
-        var collapsed = SubnetCollapse.Collapse([ipKey]);
-        if (collapsed.Count == 0)
-        {
-            return null;
-        }
-
-        var display = collapsed[0].Display;
-        label = display;
-        kind = "subnet";
-        bucketKey = display;
-        return SubnetNodeId(display);
     }
 
     public static string HostNodeId(Guid hostId) => "h:" + hostId.ToString("D");
@@ -110,4 +270,17 @@ public static class ConnectionMapEndpoint
         groupId is Guid g ? "g:" + g.ToString("D") : NoGroupId;
 
     public static string SubnetNodeId(string display) => "net:" + display;
+
+    public static string AmbiguousNodeId(string ip) => AmbiguousPrefix + ip;
+}
+
+public enum RemoteClass
+{
+    Unparsed = 0,
+    Host,
+    Ambiguous,
+    Service,
+    LinkLocal,
+    Internet,
+    Private,
 }
