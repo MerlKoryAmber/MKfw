@@ -68,7 +68,9 @@ function toElements(graph) {
       monitorOnly: !!n.monitorOnly,
       nowUnavailable: !!n.nowUnavailable,
       ambiguousHosts: n.ambiguousHosts || [],
-      connCount: 0
+      connCount: 0,
+      // ширина свёрнутой группы — по подписи (иначе «Без группы» вылезает за плашку)
+      boxW: Math.max(60, Math.round(String(n.label || '').length * 8 + 24))
     },
     classes: n.kind + (n.kind === 'group' && !n.parentId && (n.hostCount || 0) > 0 ? ' collapsed' : '')
   }));
@@ -353,7 +355,8 @@ export async function init(dotNetRef, containerId) {
       { selector: 'node.group', style: {
         'background-color': '#d4a24a', 'shape': 'round-rectangle',
         'color': '#111', 'text-outline-width': 0, 'font-weight': 'bold', 'text-valign': 'center',
-        'width': 60, 'height': 40, 'border-width': 0
+        'width': 'data(boxW)', 'height': 40, 'border-width': 0,
+        'text-wrap': 'none', 'text-max-width': 1000
       }},
       { selector: 'node:parent', style: {
         'background-color': '#16212d', 'background-opacity': 0.6,
