@@ -26,7 +26,8 @@ public static class ConnectionMapSubnetLabels
             return $"{objectName}\n{second}";
         }
 
-        return $"{display}\n{second}";
+        // Без объекта: адрес уже в первой строке — второй только число адресов (без повтора CIDR).
+        return memberCount > 1 ? $"{display}\n{memberCount} адр." : display;
     }
 
     internal static string? FindMatchingObjectName(string display, IReadOnlyList<NetObject>? objects)

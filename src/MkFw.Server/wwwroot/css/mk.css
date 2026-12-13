@@ -747,11 +747,15 @@ a.btn-secondary, a.btn-secondary:hover, a.btn-secondary:visited { color: var(--f
   font-size: 13px;
 }
 .map-wrap {
-  flex: 1;
+  /* Высота фиксирована: длинная таблица в панели прокручивается внутри, а не растягивает карту
+     (flex-элемент по умолчанию растёт по содержимому — поэтому flex: none). */
+  flex: none;
   display: flex;
-  min-height: 480px;
+  height: max(480px, calc(100vh - 230px));
+  min-height: 0;
   position: relative;
 }
+.map-wrap > * { min-height: 0; max-height: 100%; }
 .map-stage {
   flex: 1;
   min-width: 0;
@@ -766,12 +770,12 @@ a.btn-secondary, a.btn-secondary:hover, a.btn-secondary:visited { color: var(--f
   background-size: 24px 24px;
 }
 .map-side {
-  width: 320px;
-  max-width: 42vw;
+  width: 460px;
+  max-width: 50vw;
   flex-shrink: 0;
   border-left: 1px solid var(--border);
   background: var(--panel, var(--bg-elevated, #16212d));
-  padding: 14px 14px 14px 36px;
+  padding: 14px 14px 14px 16px;
   overflow: auto;
   position: relative;
 }
@@ -791,6 +795,10 @@ a.btn-secondary, a.btn-secondary:hover, a.btn-secondary:visited { color: var(--f
 }
 .map-side-close:hover { color: var(--fg); background: rgba(255,255,255,0.06); }
 .map-side h3 { margin: 0 0 8px; font-size: 15px; padding-right: 24px; }
+/* Таблица портов в панели — компактно, без раздутых строк и горизонтальной прокрутки. */
+.map-side table { width: 100%; font-size: 12px; table-layout: auto; }
+.map-side th, .map-side td { padding: 4px 6px; vertical-align: top; white-space: nowrap; }
+.map-side td:last-child { white-space: normal; }
 .map-side .tag {
   padding: 1px 6px;
   border-radius: 3px;
@@ -831,6 +839,7 @@ a.btn-secondary, a.btn-secondary:hover, a.btn-secondary:visited { color: var(--f
   left: 50%;
   top: 12px;
   transform: translateX(-50%);
+  min-width: 340px;
   z-index: 15;
   display: flex;
   flex-wrap: wrap;

@@ -8,6 +8,9 @@ let viewMode = 'now';
 let libsReady = false;
 let labelThrottle = false;
 let labelsZoomMode = false;
+// Масштаб после подгонки: подписи при многих связях — только если пользователь приблизил в 1.5 раза.
+let baseZoom = 1;
+let resizeObs = null;
 
 const EXTERNAL_KINDS = new Set(['subnet', 'internet', 'service', 'linklocal', 'ambiguous']);
 
@@ -102,7 +105,7 @@ function refreshLabelThrottleMode() {
   if (!cy) return;
   const many = cy.edges().length > 15;
   const zoom = cy.zoom();
-  const wantZoomLabels = !many || zoom >= 1.2;
+  const wantZoomLabels = !many || zoom >= baseZoom * 1.5;
   if (many === labelThrottle && wantZoomLabels === labelsZoomMode) {
     return;
   }
@@ -143,12 +146,13 @@ function runLayout(hint) {
       idealEdgeLength: 120
     }).run();
   } else if (hint === 'preset' || (!useFcose && n <= 40)) {
+    const pos = computePresetPositions(cy);
     cy.layout({
       name: 'preset',
       animate: false,
       fit: false,
       padding: 40,
-      positions: node => presetPosition(node, cy)
+      positions: node => pos.get(node.id()) || { x: 0, y: 0 }
     }).run();
   } else {
     cy.layout({
@@ -171,34 +175,57 @@ function runLayout(hint) {
   fitView();
 }
 
-function presetPosition(node, graph) {
-  const kind = node.data('kind');
-  const id = node.id();
-  const externals = graph.nodes().filter(nd => EXTERNAL_KINDS.has(nd.data('kind')));
-  const extIndex = externals.indexOf(node);
-  if (extIndex >= 0) {
-    return { x: 0, y: 60 + extIndex * 130 };
+// Порядок внешних узлов в левой колонке (как в образце: интернет сверху, подсети, служебные внизу).
+const EXTERNAL_ORDER = { internet: 0, subnet: 1, ambiguous: 2, linklocal: 3, service: 4 };
+
+// Позиции считаются один раз по id: collection.indexOf() в Cytoscape падает,
+// если элемента нет в коллекции, — поэтому без indexOf.
+function computePresetPositions(graph) {
+  const pos = new Map();
+  const STEP_Y = 120;
+
+  const externals = graph.nodes()
+    .filter(nd => EXTERNAL_KINDS.has(nd.data('kind')))
+    .toArray()
+    .sort((a, b) => (EXTERNAL_ORDER[a.data('kind')] ?? 9) - (EXTERNAL_ORDER[b.data('kind')] ?? 9)
+      || String(a.data('label')).localeCompare(String(b.data('label'))));
+
+  // Хосты (и свёрнутые группы) справа: по рамкам групп — колонка на группу; без группы — зигзаг.
+  const columns = [];
+  const parents = graph.nodes().filter(nd => nd.isParent()).toArray();
+  parents.forEach(p => {
+    columns.push(p.children().filter(c => !c.isParent()).toArray());
+  });
+  const loose = graph.nodes()
+    .filter(nd => !EXTERNAL_KINDS.has(nd.data('kind')) && !nd.isParent() && !nd.parent().nonempty())
+    .toArray()
+    .sort((a, b) => String(a.data('label')).localeCompare(String(b.data('label'))));
+
+  const PER_COL = 6;
+  for (let i = 0; i < loose.length; i += PER_COL) {
+    columns.push(loose.slice(i, i + PER_COL));
   }
 
-  if (kind === 'host') {
-    const parent = node.parent();
-    const siblings = parent.nonempty()
-      ? parent.children().filter(c => c.data('kind') === 'host')
-      : graph.nodes().filter(nd => nd.data('kind') === 'host' && !nd.parent().nonempty());
-    const idx = Math.max(0, siblings.indexOf(node));
-    if (parent.nonempty()) {
-      const parents = graph.nodes().filter(nd => nd.isParent());
-      const gi = Math.max(0, parents.indexOf(parent));
-      return { x: 320 + gi * 280, y: 60 + idx * 130 };
-    }
-    return { x: 360 + (idx % 2) * 160, y: 60 + Math.floor(idx / 2) * 140 };
-  }
+  const tallest = Math.max(externals.length, ...columns.map(c => c.length), 1);
+  const midY = (tallest - 1) * STEP_Y / 2;
 
-  if (kind === 'group' && node.isParent()) {
-    return { x: 280 + node.index() * 260, y: 80 };
-  }
+  externals.forEach((nd, i) => {
+    pos.set(nd.id(), { x: 0, y: midY - (externals.length - 1) * STEP_Y / 2 + i * STEP_Y });
+  });
 
-  return { x: 200, y: 200 };
+  let x = 380;
+  columns.forEach((col, ci) => {
+    const zigzag = ci >= parents.length && col.length > 1;
+    col.forEach((nd, i) => {
+      pos.set(nd.id(), {
+        x: x + (zigzag && i % 2 === 1 ? 170 : 0),
+        y: midY - (col.length - 1) * STEP_Y / 2 + i * STEP_Y
+      });
+    });
+    x += zigzag ? 420 : 260;
+  });
+
+  return pos;
 }
 
 function fitView() {
@@ -206,10 +233,12 @@ function fitView() {
   cy.resize();
   const nodeCount = cy.nodes().filter(nd => nd.data('kind') !== 'group' || !nd.isParent()).length;
   cy.fit(cy.elements(), 40);
-  if (nodeCount > 0 && nodeCount <= 40 && cy.zoom() < 0.85) {
+  // Не мельчить на широкой области; в узкой (открыта панель) — граф должен поместиться целиком.
+  if (nodeCount > 0 && nodeCount <= 40 && cy.zoom() < 0.85 && cy.width() >= 800) {
     cy.zoom(0.85);
     cy.center(cy.elements());
   }
+  baseZoom = cy.zoom();
   refreshLabelThrottleMode();
 }
 
@@ -248,6 +277,16 @@ export async function init(dotNetRef, containerId) {
   window.removeEventListener('keydown', onKeyDown);
   window.addEventListener('resize', onWindowResize);
   window.addEventListener('keydown', onKeyDown);
+  // Панель справа сужает контейнер уже после рендера Blazor — подгонка по факту смены размера.
+  if (resizeObs) resizeObs.disconnect();
+  if (typeof ResizeObserver !== 'undefined') {
+    let t = null;
+    resizeObs = new ResizeObserver(() => {
+      clearTimeout(t);
+      t = setTimeout(() => fitView(), 60);
+    });
+    resizeObs.observe(el);
+  }
   cy = cytoscape({
     container: el,
     elements: [],
@@ -426,6 +465,9 @@ export function setGraph(graphJson, mode) {
   viewMode = mode || 'now';
   cy.elements().remove();
   cy.add(toElements(graph));
+  // Новые связи без классов подписей — режим пересчитать заново.
+  labelThrottle = null;
+  labelsZoomMode = null;
   applyEdgeStateClasses();
   runLayout(graph.layoutHint || 'preset');
 }
@@ -451,6 +493,10 @@ export function resize() {
 }
 
 export function dispose() {
+  if (resizeObs) {
+    resizeObs.disconnect();
+    resizeObs = null;
+  }
   window.removeEventListener('resize', onWindowResize);
   window.removeEventListener('keydown', onKeyDown);
   if (cy) {

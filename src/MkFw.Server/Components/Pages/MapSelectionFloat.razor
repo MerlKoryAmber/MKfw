@@ -1,7 +1,11 @@
 @* Плавающая плашка выделения на карте (только при N > 0). *@
 
 <div class="map-sel-float">
-    <span>Выделено связей: @EdgeCount · портов: @PortCount</span>
+    <span>Выделено связей: @EdgeCount · входящих портов для правил: @PortCount</span>
+    @if (PortCount == 0)
+    {
+        <span class="field-hint">Правила создаются для входящих; исходящие — следующий этап.</span>
+    }
     @if (CanCreate)
     {
         <button type="button" class="btn btn-primary btn-sm" disabled="@(PortCount == 0)" @onclick="OnCreate">

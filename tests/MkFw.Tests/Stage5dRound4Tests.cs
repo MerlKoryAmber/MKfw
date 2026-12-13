@@ -56,6 +56,8 @@ public class Stage5dRound4Tests : IClassFixture<MkFwWebApplicationFactory>
         var label = ConnectionMapSubnetLabels.ForSubnet("192.168.0.0/24", 16, objects);
         Assert.Equal("Офис\n192.168.0.0/24 · 16 адр.", label);
         Assert.Equal("172.18.0.3", ConnectionMapSubnetLabels.ForSubnet("172.18.0.3", 1, objects));
+        // Без объекта панели — CIDR не повторяется во второй строке.
+        Assert.Equal("10.5.0.0/24\n7 адр.", ConnectionMapSubnetLabels.ForSubnet("10.5.0.0/24", 7, objects));
     }
 
     [Fact]
