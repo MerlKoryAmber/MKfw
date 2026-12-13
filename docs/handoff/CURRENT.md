@@ -1,5 +1,17 @@
 # Handoff — MK FW
 
+## 13.12.2026 ~19:10 МСК — карта связей раунд 3: РЕАЛИЗОВАНО НО НЕ ПРИНЯТО — ветка `fix/map-ui`, без push
+
+**Срез:** версия **0.11.4**, `dist/0.11.4/`. Cursor-строитель. ТЗ `docs/cursor/TASK-cursor-stage5d-round3.md`, отчёт `docs/agent_reports/stage5d/REPORT.md` (раздел «Раунд 3»), скриншоты `docs/agent_reports/stage5d/shots/round3-*.png`. Эталон `docs/design/map-demo-5d.html`.
+
+**Сделано:** боковая панель только по щелчку (×/Esc/пусто); «?»; плашка выделения; стили/раскладка как в образце; broadcast только limited+свои подсети; `_cts.Dispose`; тест без temp-файла; GraphBuilder ≤350 (`ConnectionMapEdgeBuilder`); graphify через `tools\graphify.ps1` — сработал.
+
+**Проверки:** build 0/0; test Failed 0, Passed 320, Skipped 1; publish 0.11.4; dist оставлены 0.11.3+0.11.4.
+
+**Не делалось:** push, merge в main, лаба.
+
+**Следующее:** верификация Claude (§26); приёмка владельцем; merge/push — по команде.
+
 ## 13.12.2026 ~18:10 МСК — пользователи в настройках + сертификат панели: РЕАЛИЗОВАНО НО НЕ ПРИНЯТО — влито в main
 
 **Срез:** 0.11.3 на стенде (сервер; агенты 0.9.0). ТЗ `docs/cursor/TASK-cursor-settings-users-cert*.md` (4 раунда), отчёт `docs/agent_reports/settings-users-cert/REPORT.md`. Независимый аудит: р.1 HIGH (пароль PFX терялся после подтверждения SAN) → р.4 HIGH/MEDIUM нет. Claude: build 0/0, test 319+1, нестабильный тест 10/10.
@@ -10,7 +22,7 @@
 
 **Хвосты LOW:** §23 `PanelCertificateService` 482, `PanelCertificatePanel` 505; дедупликация `panel.cert.reject` по последним 20 записям журнала.
 
-**Следующее:** правка карты (ТЗ `docs/cursor/TASK-cursor-stage5d-round3.md`: боковая панель по щелчку, вид как в образце).
+**Следующее (архив):** правка карты — см. раунд 3 выше.
 ## 13.12.2026 ~16:20 МСК — сертификат панели раунд 3: РЕАЛИЗОВАНО НО НЕ ПРИНЯТО — ветка, без push (архив)
 
 **Срез:** версия **0.11.2**, `dist/0.11.2/`. ТЗ round3. См. раунд 4 выше.

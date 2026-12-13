@@ -20,6 +20,7 @@ internal static class ConnectionMapNodeBuilder
             ids.Add(e.Target);
         }
 
+        var addrCounts = CountRemoteAddresses(build, ipToHosts);
         var nodes = new List<MapNodeDto>();
         var internetMembers = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
 
@@ -113,32 +114,39 @@ internal static class ConnectionMapNodeBuilder
 
             if (id.StartsWith("net:", StringComparison.Ordinal))
             {
+                var display = id[4..];
+                var n = addrCounts.GetValueOrDefault(id, 1);
                 nodes.Add(new MapNodeDto
                 {
                     Id = id,
                     Kind = "subnet",
-                    Label = id[4..],
+                    Label = $"сеть\n{n} адр.",
+                    MemberCount = n,
                 });
             }
         }
 
         if (ids.Contains(ConnectionMapEndpoint.ServiceId))
         {
+            var n = addrCounts.GetValueOrDefault(ConnectionMapEndpoint.ServiceId, 1);
             nodes.Add(new MapNodeDto
             {
                 Id = ConnectionMapEndpoint.ServiceId,
                 Kind = "service",
-                Label = "Служебные (мультикаст/широковещание)",
+                Label = $"Служебные\n{n} адр.",
+                MemberCount = n,
             });
         }
 
         if (ids.Contains(ConnectionMapEndpoint.LinkLocalId))
         {
+            var n = addrCounts.GetValueOrDefault(ConnectionMapEndpoint.LinkLocalId, 1);
             nodes.Add(new MapNodeDto
             {
                 Id = ConnectionMapEndpoint.LinkLocalId,
                 Kind = "linklocal",
-                Label = "Локальные адреса канала",
+                Label = $"Локальные адреса канала\n{n} адр.",
+                MemberCount = n,
             });
         }
 
@@ -147,7 +155,8 @@ internal static class ConnectionMapNodeBuilder
             foreach (var row in build.Rows)
             {
                 var rid = ConnectionMapEndpoint.ResolveRemoteNodeId(
-                    row.RemoteAddress, ipToHosts, build.PrivateCollapseMap, out _, out _, out var bucket);
+                    row.RemoteAddress, ipToHosts, build.PrivateCollapseMap, out _, out _, out var bucket,
+                    build.KnownBroadcasts);
                 if (rid != ConnectionMapEndpoint.InternetId || bucket is null)
                 {
                     continue;
@@ -157,11 +166,13 @@ internal static class ConnectionMapNodeBuilder
                 internetMembers[bucket] = n + row.ConnCount;
             }
 
+            var addrN = addrCounts.GetValueOrDefault(ConnectionMapEndpoint.InternetId, internetMembers.Count);
             nodes.Add(new MapNodeDto
             {
                 Id = ConnectionMapEndpoint.InternetId,
                 Kind = "internet",
-                Label = "Интернет",
+                Label = $"Интернет\n{addrN} адр.",
+                MemberCount = addrN,
                 InternetMembers = internetMembers
                     .OrderByDescending(kv => kv.Value)
                     .Select(kv => new MapInternetMember { Display = kv.Key, ConnCount = kv.Value })
@@ -197,5 +208,33 @@ internal static class ConnectionMapNodeBuilder
         }
 
         return nodes;
+    }
+
+    /// <summary>Уникальные удалённые адреса по id узла (для подписи «N адр.»).</summary>
+    private static Dictionary<string, int> CountRemoteAddresses(
+        ConnectionMapGraphBuilder.BuildResult build,
+        IReadOnlyDictionary<string, IReadOnlyList<Guid>> ipToHosts)
+    {
+        var sets = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        foreach (var row in build.Rows)
+        {
+            var rid = ConnectionMapEndpoint.ResolveRemoteNodeId(
+                row.RemoteAddress, ipToHosts, build.PrivateCollapseMap, out _, out _, out _,
+                build.KnownBroadcasts);
+            if (rid is null || string.IsNullOrWhiteSpace(row.RemoteAddress))
+            {
+                continue;
+            }
+
+            if (!sets.TryGetValue(rid, out var set))
+            {
+                set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                sets[rid] = set;
+            }
+
+            set.Add(row.RemoteAddress.Trim());
+        }
+
+        return sets.ToDictionary(kv => kv.Key, kv => kv.Value.Count, StringComparer.Ordinal);
     }
 }

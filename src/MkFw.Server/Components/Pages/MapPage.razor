@@ -78,52 +78,54 @@
             <span><i class="dash" style="background:#e0a030"></i>закроется</span>
             <span><i style="background:#b8c7d9"></i>как есть</span>
         </span>
+        <MapHelpTip Open="@_helpOpen" OnToggle="() => _helpOpen = !_helpOpen" />
     </div>
 
     <MapStatusBanners Graph="@_graph" View="@_view" Error="@_error" Ok="@_ok" />
 
     <div class="map-wrap">
-        <div id="cy-map" class="map-cy"></div>
-        <aside class="map-side">
+        <div class="map-stage">
+            <div id="cy-map" class="map-cy"></div>
+            @if (_selEdges.Count > 0)
+            {
+                <MapSelectionFloat EdgeCount="@_selEdges.Count" PortCount="@_portSelected.Count"
+                                   CanCreate="@_canCreate" OnCreate="OpenDraftsAsync" OnClear="ClearSelectionAsync" />
+            }
             @if (_loading)
             {
-                <p class="muted">Загрузка…</p>
+                <p class="muted" style="position:absolute;left:12px;bottom:8px;margin:0;z-index:5;">Загрузка…</p>
             }
-            else if (!string.IsNullOrEmpty(_graph?.EmptyReasonRu) && (_graph.Edges.Count == 0))
+            else if (!string.IsNullOrEmpty(_graph?.EmptyReasonRu) && (_graph.Edges.Count == 0) && _sideHost is null && _sideEdge is null)
             {
-                <h3>Нет данных</h3>
-                <p class="muted">@_graph.EmptyReasonRu</p>
+                <p class="muted" style="position:absolute;left:12px;bottom:8px;margin:0;z-index:5;">@_graph.EmptyReasonRu</p>
             }
-            else if (_sideHost is not null)
-            {
-                <MapHostSidePanel Node="@_sideHost" Graph="@_graph" View="@_view" CanCreate="@_canCreate"
-                                  Selected="@_portSelected" OnToggle="TogglePort"
-                                  OnExpandGroup="ExpandGroupAsync" OnClose="ClearSide" />
-            }
-            else if (_sideEdge is not null)
-            {
-                <MapEdgeSidePanel Edge="@_sideEdge" View="@_view" CanCreate="@_canCreate"
-                                  Selected="@_portSelected" OnToggle="TogglePort" OnClose="ClearSide" />
-            }
-            else
-            {
-                <h3>Как пользоваться</h3>
-                <p class="muted">Щелчок по узлу — связи хоста по портам. Щелчок по связи — порты. Выделение: Ctrl+щелчок или рамкой (Shift). Колесо — масштаб.</p>
-                <hr />
-                <h3>Выделено связей: @_selEdges.Count</h3>
-                <p class="muted">Портов с галочкой: @_portSelected.Count</p>
-            }
-
-            @if (_canCreate)
-            {
-                <p style="margin-top:12px;">
-                    <button type="button" class="btn btn-primary" disabled="@(_portSelected.Count == 0)" @onclick="OpenDraftsAsync">
-                        Создать правила…
-                    </button>
-                </p>
-                <p class="muted">Откроется окно как в «Сводке для правил». Ничего не применяется само.</p>
-            }
-        </aside>
+        </div>
+        @if (_sideHost is not null || _sideEdge is not null)
+        {
+            <aside class="map-side">
+                <button type="button" class="map-side-close" title="Закрыть" aria-label="Закрыть" @onclick="ClearSideAsync">×</button>
+                @if (_sideHost is not null)
+                {
+                    <MapHostSidePanel Node="@_sideHost" Graph="@_graph" View="@_view" CanCreate="@_canCreate"
+                                      Selected="@_portSelected" OnToggle="TogglePort"
+                                      OnExpandGroup="ExpandGroupAsync" OnClose="ClearSideAsync" />
+                }
+                else if (_sideEdge is not null)
+                {
+                    <MapEdgeSidePanel Edge="@_sideEdge" View="@_view" CanCreate="@_canCreate"
+                                      Selected="@_portSelected" OnToggle="TogglePort" OnClose="ClearSideAsync" />
+                }
+                @if (_canCreate && _sideHost is null && _sideEdge is not null)
+                {
+                    <p style="margin-top:12px;">
+                        <button type="button" class="btn btn-primary" disabled="@(_portSelected.Count == 0)" @onclick="OpenDraftsAsync">
+                            Создать правила…
+                        </button>
+                    </p>
+                    <p class="muted">Откроется окно как в «Сводке для правил». Ничего не применяется само.</p>
+                }
+            </aside>
+        }
     </div>
 </div>
 
@@ -150,6 +152,7 @@
     private int _gen;
     private bool _jsReady;
     private bool _loading = true;
+    private bool _helpOpen;
     private string? _error;
     private string? _ok;
     private ConnectionMapGraph? _graph;
@@ -234,7 +237,6 @@
         });
     }
 
-    /// <summary>Фильтры из ссылки (при входе и при каждой навигации на /map).</summary>
     private void ApplyQueryString()
     {
         var q = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(Nav.ToAbsoluteUri(Nav.Uri).Query);
@@ -264,6 +266,7 @@
     private async Task ReloadAsync()
     {
         _cts?.Cancel();
+        _cts?.Dispose();
         var cts = new CancellationTokenSource();
         _cts = cts;
         var gen = ++_gen;
@@ -292,7 +295,6 @@
                 ExpandGroupId = _expandGroupId,
                 OnlyClosing = _onlyDiff,
             };
-            // Свой scope (свой DbContext) на каждый запрос: параллельные перезагрузки не делят контекст.
             ConnectionMapGraph graph;
             await using (var scope = ScopeFactory.CreateAsyncScope())
             {
@@ -302,7 +304,7 @@
 
             if (gen != _gen)
             {
-                return; // устаревший ответ
+                return;
             }
 
             _graph = graph;
@@ -387,11 +389,28 @@
     private void ResetHostFilter()
     {
         _filterHostId = null;
-        // Убираем ?host= из адреса: LocationChanged перечитает фильтры и перезагрузит граф.
         Nav.NavigateTo(Nav.GetUriWithQueryParameter("host", (string?)null), replace: true);
     }
 
-    private void ClearSide() => (_sideHost, _sideEdge) = (null, null);
+    private async Task ClearSideAsync()
+    {
+        _sideHost = null;
+        _sideEdge = null;
+        if (_module is not null)
+        {
+            await _module.InvokeVoidAsync("fit");
+        }
+    }
+
+    private async Task ClearSelectionAsync()
+    {
+        _selEdges = [];
+        _portSelected.Clear();
+        if (_module is not null)
+        {
+            await _module.InvokeVoidAsync("clearSelection");
+        }
+    }
 
     private Task TogglePort((string Key, bool On) a)
     {
@@ -405,14 +424,16 @@
         var n = JsonSerializer.Deserialize<MapSideNode>(json, JsonOpts);
         if (n is not null && _graph?.Nodes.FirstOrDefault(x => x.Id == n.Id) is { } gn)
         {
-            // Состав панели — из данных сервера, а не из присланного JS.
             n.MonitorOnly = gn.MonitorOnly;
             n.NowUnavailable = gn.NowUnavailable;
             n.AmbiguousHosts = gn.AmbiguousHosts?.ToList() ?? n.AmbiguousHosts;
+            n.InternetMembers = gn.InternetMembers?.ToList() ?? n.InternetMembers;
+            n.Label = gn.Label;
         }
 
         _sideHost = n;
         _sideEdge = null;
+        _helpOpen = false;
         return InvokeAsync(StateHasChanged);
     }
 
@@ -421,7 +442,40 @@
     {
         _sideEdge = JsonSerializer.Deserialize<MapSideEdge>(json, JsonOpts);
         _sideHost = null;
+        _helpOpen = false;
         return InvokeAsync(StateHasChanged);
+    }
+
+    [JSInvokable]
+    public Task OnBackgroundClick()
+    {
+        _sideHost = null;
+        _sideEdge = null;
+        _helpOpen = false;
+        return InvokeAsync(async () =>
+        {
+            StateHasChanged();
+            if (_module is not null)
+            {
+                await _module.InvokeVoidAsync("fit");
+            }
+        });
+    }
+
+    [JSInvokable]
+    public Task OnEscape()
+    {
+        _sideHost = null;
+        _sideEdge = null;
+        _helpOpen = false;
+        return InvokeAsync(async () =>
+        {
+            StateHasChanged();
+            if (_module is not null)
+            {
+                await _module.InvokeVoidAsync("fit");
+            }
+        });
     }
 
     [JSInvokable]
@@ -475,6 +529,8 @@
     {
         Nav.LocationChanged -= OnLocationChanged;
         _cts?.Cancel();
+        _cts?.Dispose();
+        _cts = null;
         try
         {
             if (_module is not null)

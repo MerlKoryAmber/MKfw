@@ -115,3 +115,70 @@ error: uv trampoline failed to canonicalize script path
 ### Не делалось
 
 - push, merge, деплой.
+
+---
+
+## Раунд 3 — 13.12.2026 ~19:10 МСК
+
+**Кто:** Cursor (строитель)  
+**Ветка:** `fix/map-ui`  
+**Версия:** 0.11.4  
+**ТЗ:** `docs/cursor/TASK-cursor-stage5d-round3.md`  
+**Эталон:** `docs/design/map-demo-5d.html` (сверка по пунктам ТЗ)  
+**Статус:** РЕАЛИЗОВАНО НО НЕ ПРИНЯТО (верификация стенда — Claude)
+
+### Исправления
+
+| # | Что |
+|---|-----|
+| 1 | Боковая панель только по щелчку; закрытие × / Esc / пустое место; «?» в шапке |
+| 2 | Плавающая плашка выделения при N>0 («Создать правила…» / «Снять выделение») |
+| 3 | Стили узлов/связей/фона как в образце (Linux/Windows, hex subnet, inet, служебные) |
+| 4 | `concentric` `minNodeSpacing` ≥ 120; подписи рёбер при >15 — hover/select/zoom≥1.2; `fit` при закрытии панели |
+| 5 | Баннер «Скрыто служебных» убран → «Не показано: N связей (предел), M нераспознанных» |
+| 6 | Broadcast только `255.255.255.255` + directed broadcast известных своих подсетей хостов |
+| 7 | `_cts.Dispose` в `DisposeAsync` |
+| 8 | Тест 200 хостов не пишет `%TEMP%\mkfw-stage5d-r2-metrics.txt` |
+| 9 | §23: рёбра → `ConnectionMapEdgeBuilder`; GraphBuilder ≤350 |
+
+### Скриншоты (образец / панель)
+
+Синтетика локально (`data/`, без IP лабы): 3 хоста, 8 связей. Файлы в `docs/agent_reports/stage5d/shots/`:
+
+| Файл | Содержание |
+|------|------------|
+| `round3-demo.png` | эталон `map-demo-5d.html` |
+| `round3-panel.png` | панель `/map` на всю ширину, граф, без боковой панели |
+| `round3-panel-side.png` | щелчок по связи → панель «Связь» + плашка выделения |
+| `round3-panel-help.png` | подсказка «?» |
+
+### Проверки (сырые числа)
+
+| Проверка | Числа |
+|----------|-------|
+| `dotnet build -c Release` | **0 Error(s), 0 Warning(s)** |
+| `dotnet test -c Release` | **Failed: 0, Passed: 320, Skipped: 1, Total: 321**, Duration ~1 m 11 s |
+| `tools\publish.ps1` | `dist/0.11.4/` (server-linux-x64, agent-linux/win, MSI/RPM/DEB) |
+| `dist/` | оставлены **0.11.3** и **0.11.4** (старые удалены) |
+
+### graphify
+
+`tools\graphify.ps1 query` / `explain` / `update .` — **сработали** (обёртка через Python окружения инструмента). После правок: `update .` → 5984 nodes.
+
+### Размеры (§23)
+
+| Файл | строк |
+|------|-------|
+| `ConnectionMapGraphBuilder.cs` | 109 |
+| `ConnectionMapEdgeBuilder.cs` | 281 |
+| `ConnectionMapNodeBuilder.cs` | ~230 |
+| `MapPage.razor` | ~560 (help/selection вынесены в `MapHelpTip` / `MapSelectionFloat`) |
+
+### Хвосты
+
+- Живая сверка стенда — Claude (§26).
+- `MapPage.razor` у края ориентира §23 по строкам.
+
+### Не делалось
+
+- push, merge в main, деплой на лабу.

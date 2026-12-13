@@ -110,7 +110,6 @@ else if (Node.Kind == "group" && Node.GroupId is Guid gid)
         }
     }
 }
-<p><button type="button" class="btn btn-secondary btn-sm" @onclick="OnClose">← К выделению</button></p>
 
 @code {
     [Parameter, EditorRequired] public MapSideNode Node { get; set; } = new();

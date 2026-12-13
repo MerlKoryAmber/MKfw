@@ -94,6 +94,9 @@ public sealed class MapNodeDto
 
     public int HostCount { get; init; }
 
+    /// <summary>Число адресов в узле (подсеть / Интернет / служебные) — для подписи.</summary>
+    public int MemberCount { get; init; }
+
     /// <summary>Неоднозначный IP — список хостов.</summary>
     public IReadOnlyList<MapAmbiguousHost>? AmbiguousHosts { get; init; }
 
