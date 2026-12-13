@@ -7,6 +7,7 @@ using MkFw.Server.Audit;
 using MkFw.Server.Data;
 using MkFw.Server.Data.Entities;
 using MkFw.Server.Settings;
+using MkFw.Server.Ui;
 using MkFw.Server.Users;
 
 namespace MkFw.Tests;
@@ -1228,6 +1229,47 @@ public class Stage5cRolloutTests : IClassFixture<MkFwWebApplicationFactory>
         Assert.Equal(RolloutStatus.Running, d!.Status);
         Assert.All(d.Hosts, h => Assert.Equal(RolloutHostStatus.Queued, h.Status));
         Assert.All(d.Hosts, h => Assert.Equal(0, h.RequestedVersion));
+    }
+
+    [Fact]
+    public async Task Poll_model_reflects_db_status_change_without_page_reload()
+    {
+        // bUnit не подключён: модель опроса страницы — после смены в БД Reload даёт новый статус и RenderGeneration.
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var (rollout, db, policyId, hosts) = await SeedAsync(scope, count: 2, batchSize: 20);
+        var id = await rollout.StartAsync(policyId, [hosts[0].Id], 20, "admin", UserRole.Admin);
+        await rollout.TickAsync();
+        await MarkAppliedAsync(db, hosts[0].Id);
+        await rollout.TickAsync();
+
+        var model = new RolloutDetailPollModel();
+        await model.ReloadAsync(id, rid => rollout.GetAsync(rid));
+        Assert.NotNull(model.Detail);
+        Assert.Equal(RolloutStatus.WaitingApproval, model.Detail!.Status);
+        Assert.Equal(RolloutDisplay.StatusRu(RolloutStatus.WaitingApproval), model.Detail.StatusRu);
+        Assert.Equal(1, model.Detail.HostApplied);
+        Assert.True(model.ShouldContinuePolling);
+        var gen = model.RenderGeneration;
+
+        db.ChangeTracker.Clear();
+        var row = await db.Rollouts.Include(r => r.Hosts).FirstAsync(r => r.Id == id);
+        row.Status = RolloutStatus.Completed;
+        row.FinishedAtUtc = DateTimeOffset.UtcNow;
+        row.PauseReason = null;
+        foreach (var h in row.Hosts)
+        {
+            h.Status = RolloutHostStatus.Applied;
+            h.FinishedAtUtc ??= DateTimeOffset.UtcNow;
+        }
+
+        await db.SaveChangesAsync();
+
+        await model.ReloadAsync(id, rid => rollout.GetAsync(rid));
+        Assert.Equal(RolloutStatus.Completed, model.Detail!.Status);
+        Assert.Equal("Завершена", model.Detail.StatusRu);
+        Assert.Equal(2, model.Detail.HostApplied);
+        Assert.False(model.ShouldContinuePolling);
+        Assert.True(model.RenderGeneration > gen, "Reload обязан поднять RenderGeneration → StateHasChanged");
     }
 
     private async Task EnsureAuditorAsync()

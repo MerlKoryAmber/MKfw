@@ -294,3 +294,64 @@
 - UI: «Запустить/Продолжить/Повторить» возвращаются сразу; порция уходит фоном без ожидания 5 с.
 - Конкуренция UI-тик + фон: нет Sent/0 и ложной паузы.
 - Пробный TimedOut в «Ожидает» → пауза с текстом причины.
+
+---
+
+## Раунд 5 — 13.12.2026 ~14:08 МСК
+
+**Статус:** РЕАЛИЗОВАНО НО НЕ ПРИНЯТО  
+**Кто:** Cursor (строитель)  
+**Ветка:** `feature/stage5c-rollout`  
+**Версия:** **0.9.4** · `dist/0.9.4/`  
+**ТЗ:** `docs/cursor/TASK-cursor-stage5c-round5.md`  
+**Стенд/лаба/main/push:** не трогались
+
+### graphify
+
+| Команда | Результат |
+|---------|-----------|
+| `graphify query` / `explain` / `update .` | **FAIL** — точная ошибка: `error: uv trampoline failed to canonicalize script path` (exit 1). Бинарь `C:\Users\MerlKory\.local\bin\graphify.exe`, `graphify-out\graph.json` на месте. Навигация — `rg` по `PollLoop` / страницам. |
+
+### Причина и исправления
+
+| # | Что | Как |
+|---|-----|-----|
+| 1 | После poll `_d` менялся, экран нет | `InvokeAsync` → `ReloadAsync` + явный `StateHasChanged` |
+| 2 | Опрос в `OnParametersSetAsync` (в т.ч. пререндер) | старт в `OnAfterRenderAsync(firstRender)`; смена `Id` — `RestartPoll`; `Dispose` — `Cancel` + `Dispose` CTS |
+| 3 | Другие страницы с опросом | `/rollouts` и «Статус применения» **без** `PollLoop` — правок не нужно |
+| 4 | Тест без bUnit | `RolloutDetailPollModel`: Reload из БД → новый статус + рост `RenderGeneration` |
+
+### Проверки (сырые числа)
+
+| Проверка | Число |
+|----------|------:|
+| `dotnet build MkFw.sln -c Release` | **0** ошибок / **0** предупреждений |
+| `dotnet test` Passed | **276** |
+| Skipped | **1** (`WindowsEtwSmokeTests…`) |
+| Failed | **0** |
+| Total | **277** |
+| Stage5c filter Passed | **39** / 39 |
+| Новый тест `Poll_model_reflects_db_status_change_without_page_reload` | **PASS** |
+| `tools\publish.ps1` | `dist/0.9.4/` OK (exit 0) |
+
+### Размеры §23 (строки)
+
+| Файл | Строк | Норма |
+|------|------:|-------|
+| `RolloutDetailPollModel.cs` | 21 | ok |
+| `RolloutDetailPage.razor` | 299 | ok |
+
+### Хвосты раунда 5
+
+- Верификация не автором — Claude (§26).
+- Docs (CHANGELOG / handoff / SKELETON) — перед push по `push-docs.mdc`.
+- Живая выкатка: страница `/rollouts/{id}` сама переходит «Идёт/Отправлено» → «Завершена» без новой вкладки — после выкладки 0.9.4.
+- graphify на этой машине сломан (`uv trampoline…`) — починить окружение отдельно.
+
+### ✅ Проверено автоматически
+
+- build 0/0; test 276 + 1 skip; Stage5c 39/39; publish `dist/0.9.4/`.
+
+### 👀 Требует ручной проверки
+
+- Браузер на стенде: открыть выкатку, дождаться применения пробного — статус на той же вкладке без F5.

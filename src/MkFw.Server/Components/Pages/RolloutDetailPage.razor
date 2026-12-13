@@ -123,6 +123,7 @@ else
         TimeZoneInfo.FindSystemTimeZoneById(
             OperatingSystem.IsWindows() ? "Russian Standard Time" : "Europe/Moscow");
 
+    private readonly RolloutDetailPollModel _poll = new();
     private RolloutDetail? _d;
     private bool _canApply;
     private string _actor = "";
@@ -132,6 +133,8 @@ else
     private bool _busy;
     private ConfirmDialog? _confirm;
     private CancellationTokenSource? _pollCts;
+    private bool _pollStarted;
+    private Guid _polledId;
 
     protected override async Task OnParametersSetAsync()
     {
@@ -140,14 +143,37 @@ else
         _actorRole = PanelClaims.GetRole(state.User) ?? UserRole.ReadOnly;
         _canApply = PanelPermissions.Has(_actorRole, PanelPermissions.ApplyRequest);
         await ReloadAsync();
-        RestartPoll();
+        // Смена Id после старта опроса (навигация) — перезапуск без пререндера.
+        if (_pollStarted && _polledId != Id)
+        {
+            _polledId = Id;
+            RestartPoll();
+        }
     }
 
-    public void Dispose() => _pollCts?.Cancel();
+    protected override Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            _pollStarted = true;
+            _polledId = Id;
+            RestartPoll();
+        }
+
+        return Task.CompletedTask;
+    }
+
+    public void Dispose()
+    {
+        _pollCts?.Cancel();
+        _pollCts?.Dispose();
+        _pollCts = null;
+    }
 
     private void RestartPoll()
     {
         _pollCts?.Cancel();
+        _pollCts?.Dispose();
         _pollCts = new CancellationTokenSource();
         _ = PollLoopAsync(_pollCts.Token);
     }
@@ -161,7 +187,11 @@ else
                 await Task.Delay(TimeSpan.FromSeconds(3), ct);
                 try
                 {
-                    await InvokeAsync(ReloadAsync);
+                    await InvokeAsync(async () =>
+                    {
+                        await ReloadAsync();
+                        StateHasChanged();
+                    });
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested)
                 {
@@ -186,9 +216,9 @@ else
 
     private async Task ReloadAsync()
     {
-        _d = await RolloutSvc.GetAsync(Id);
-        if (_d is not null
-            && _d.Status is RolloutStatus.Completed or RolloutStatus.Cancelled)
+        await _poll.ReloadAsync(Id, id => RolloutSvc.GetAsync(id));
+        _d = _poll.Detail;
+        if (!_poll.ShouldContinuePolling)
         {
             _pollCts?.Cancel();
         }
