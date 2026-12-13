@@ -1,3 +1,4 @@
+using System.Threading;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using MkFw.Contracts.Apply;
@@ -107,6 +108,7 @@ public class Stage5cRolloutTests : IClassFixture<MkFwWebApplicationFactory>
         var (rollout, db, policyId, hosts) = await SeedAsync(scope, count: 4, batchSize: 2);
         var pilots = hosts.Take(2).Select(h => h.Id).ToList();
         var id = await rollout.StartAsync(policyId, pilots, 2, "admin", UserRole.Admin);
+        await rollout.TickAsync();
 
         foreach (var h in hosts.Take(2))
         {
@@ -127,11 +129,13 @@ public class Stage5cRolloutTests : IClassFixture<MkFwWebApplicationFactory>
         await using var scope = _factory.Services.CreateAsyncScope();
         var (rollout, db, policyId, hosts) = await SeedAsync(scope, count: 3, batchSize: 2);
         var id = await rollout.StartAsync(policyId, [hosts[0].Id], 2, "admin", UserRole.Admin);
+        await rollout.TickAsync();
         await MarkAppliedAsync(db, hosts[0].Id);
         await rollout.TickAsync();
         Assert.Equal(RolloutStatus.WaitingApproval, (await rollout.GetAsync(id))!.Status);
 
         await rollout.ContinueAsync(id, "admin", UserRole.Admin);
+        await rollout.TickAsync();
         var d = await rollout.GetAsync(id);
         Assert.Equal(RolloutStatus.Running, d!.Status);
         Assert.Contains(d.Hosts, h => h.Stage == 1 && h.Status == RolloutHostStatus.Sent);
@@ -143,6 +147,7 @@ public class Stage5cRolloutTests : IClassFixture<MkFwWebApplicationFactory>
         await using var scope = _factory.Services.CreateAsyncScope();
         var (rollout, db, policyId, hosts) = await SeedAsync(scope, count: 2, batchSize: 20);
         var id = await rollout.StartAsync(policyId, [hosts[0].Id], 20, "admin", UserRole.Admin);
+        await rollout.TickAsync();
         await MarkRejectedAsync(db, hosts[0].Id);
         await rollout.TickAsync();
         var d = await rollout.GetAsync(id);
@@ -151,6 +156,7 @@ public class Stage5cRolloutTests : IClassFixture<MkFwWebApplicationFactory>
         Assert.DoesNotContain("Rejected", d.PauseReason ?? "", StringComparison.Ordinal);
 
         await rollout.ContinueAsync(id, "admin", UserRole.Admin);
+        await rollout.TickAsync();
         d = await rollout.GetAsync(id);
         Assert.Equal(RolloutHostStatus.Skipped, d!.Hosts.Single(h => h.HostId == hosts[0].Id).Status);
         // Шлюз: ни один пробный Applied → снова ожидание, порции не ушли.
@@ -165,6 +171,7 @@ public class Stage5cRolloutTests : IClassFixture<MkFwWebApplicationFactory>
         await using var scope = _factory.Services.CreateAsyncScope();
         var (rollout, db, policyId, hosts) = await SeedAsync(scope, count: 1, batchSize: 20);
         var id = await rollout.StartAsync(policyId, [hosts[0].Id], 20, "admin", UserRole.Admin);
+        await rollout.TickAsync();
         await MarkStatusAsync(db, hosts[0].Id, ApplyStatus.RolledBack);
         await rollout.TickAsync();
         Assert.Equal(RolloutStatus.Paused, (await rollout.GetAsync(id))!.Status);
@@ -178,10 +185,12 @@ public class Stage5cRolloutTests : IClassFixture<MkFwWebApplicationFactory>
         await using var scope = _factory.Services.CreateAsyncScope();
         var (rollout, db, policyId, hosts) = await SeedAsync(scope, count: 1, batchSize: 20);
         var id = await rollout.StartAsync(policyId, [hosts[0].Id], 20, "admin", UserRole.Admin);
+        await rollout.TickAsync();
         var before = (await db.Hosts.AsNoTracking().FirstAsync(h => h.Id == hosts[0].Id)).DesiredVersion;
         await MarkRejectedAsync(db, hosts[0].Id);
         await rollout.TickAsync();
         await rollout.RetryFailedAsync(id, "admin", UserRole.Admin);
+        await rollout.TickAsync();
         var after = await db.Hosts.AsNoTracking().FirstAsync(h => h.Id == hosts[0].Id);
         Assert.True(after.DesiredVersion > before);
         var d = await rollout.GetAsync(id);
@@ -197,6 +206,7 @@ public class Stage5cRolloutTests : IClassFixture<MkFwWebApplicationFactory>
         await settings.SetAsync(SettingRegistry.RolloutHostTimeoutSecondsKey, "60", "admin", UserRole.Admin);
         var (rollout, db, policyId, hosts) = await SeedAsync(scope, count: 1, batchSize: 20);
         var id = await rollout.StartAsync(policyId, [hosts[0].Id], 20, "admin", UserRole.Admin);
+        await rollout.TickAsync();
         var rh = await db.RolloutHosts.FirstAsync(h => h.RolloutId == id);
         rh.SentAtUtc = DateTimeOffset.UtcNow.AddMinutes(-30);
         await db.SaveChangesAsync();
@@ -212,6 +222,7 @@ public class Stage5cRolloutTests : IClassFixture<MkFwWebApplicationFactory>
         await using var scope = _factory.Services.CreateAsyncScope();
         var (rollout, db, policyId, hosts) = await SeedAsync(scope, count: 1, batchSize: 20);
         var id = await rollout.StartAsync(policyId, [hosts[0].Id], 20, "admin", UserRole.Admin);
+        await rollout.TickAsync();
         var host = await db.Hosts.FirstAsync(h => h.Id == hosts[0].Id);
         var requested = (await db.RolloutHosts.FirstAsync(h => h.RolloutId == id)).RequestedVersion;
         host.DesiredVersion = requested + 1;
@@ -243,6 +254,7 @@ public class Stage5cRolloutTests : IClassFixture<MkFwWebApplicationFactory>
         var policies = scope.ServiceProvider.GetRequiredService<PolicyService>();
         var id = await rollout.StartAsync(policyId, [hosts[0].Id], 2, "admin", UserRole.Admin);
         var db = scope.ServiceProvider.GetRequiredService<MkFwDbContext>();
+        await rollout.TickAsync();
         await MarkAppliedAsync(db, hosts[0].Id);
         await rollout.TickAsync();
         Assert.Equal(RolloutStatus.WaitingApproval, (await rollout.GetAsync(id))!.Status);
@@ -259,6 +271,7 @@ public class Stage5cRolloutTests : IClassFixture<MkFwWebApplicationFactory>
         }, "admin", UserRole.Admin);
 
         await rollout.ContinueAsync(id, "admin", UserRole.Admin);
+        await rollout.TickAsync();
         var d = await rollout.GetAsync(id);
         Assert.Equal(RolloutStatus.Paused, d!.Status);
         Assert.Contains("Политика изменена", d.PauseReason ?? "", StringComparison.Ordinal);
@@ -302,7 +315,7 @@ public class Stage5cRolloutTests : IClassFixture<MkFwWebApplicationFactory>
 
         var id = await rollout.StartAsync(p.Id, [host.Id], 20, "admin", UserRole.Admin);
         await objects.UpdateAsync(obj.Id, "svc-" + suffix, "tcp:9443", null, "admin", UserRole.Admin);
-        await rollout.TickAsync();
+        await rollout.TickAsync(); // Queued → оценка хеша → пауза (отправки нет)
         var d = await rollout.GetAsync(id);
         Assert.Equal(RolloutStatus.Paused, d!.Status);
         Assert.Contains("Политика изменена", d.PauseReason ?? "", StringComparison.Ordinal);
@@ -321,6 +334,7 @@ public class Stage5cRolloutTests : IClassFixture<MkFwWebApplicationFactory>
             rollout.StartAsync(policyId, [hosts[0].Id], 20, "auditor", UserRole.Auditor));
 
         var id = await rollout.StartAsync(policyId, [hosts[0].Id], 20, "admin", UserRole.Admin);
+        await rollout.TickAsync();
         await MarkAppliedAsync(db, hosts[0].Id);
         await rollout.TickAsync();
         await Assert.ThrowsAsync<PanelAccessException>(() =>
@@ -339,6 +353,7 @@ public class Stage5cRolloutTests : IClassFixture<MkFwWebApplicationFactory>
             var (rollout, db, policyId, hosts) = await SeedAsync(scope, count: 1, batchSize: 20);
             hostId = hosts[0].Id;
             rolloutId = await rollout.StartAsync(policyId, [hostId], 20, "admin", UserRole.Admin);
+            await rollout.TickAsync();
             await MarkAppliedAsync(db, hostId);
         }
 
@@ -387,6 +402,7 @@ public class Stage5cRolloutTests : IClassFixture<MkFwWebApplicationFactory>
         var (rollout, db, policyId, hosts) = await SeedAsync(scopeA, count: 2, batchSize: 20);
         var hostId = hosts[0].Id;
         var rolloutId = await rollout.StartAsync(policyId, [hostId], 20, "admin", UserRole.Admin);
+        await rollout.TickAsync();
         var tracked = await db.Rollouts.FirstAsync(r => r.Id == rolloutId);
         Assert.Equal(RolloutStatus.Running, tracked.Status);
 
@@ -402,6 +418,7 @@ public class Stage5cRolloutTests : IClassFixture<MkFwWebApplicationFactory>
 
         // Continue из первого scope: сервис открывает свежую область — не смотрит на устаревший трекер.
         await rollout.ContinueAsync(rolloutId, "admin", UserRole.Admin);
+        await rollout.TickAsync();
         var d = await rollout.GetAsync(rolloutId);
         Assert.NotEqual(RolloutStatus.WaitingApproval, d!.Status);
     }
@@ -412,6 +429,7 @@ public class Stage5cRolloutTests : IClassFixture<MkFwWebApplicationFactory>
         await using var scope = _factory.Services.CreateAsyncScope();
         var (rollout, _, policyId, hosts) = await SeedAsync(scope, count: 2, batchSize: 20);
         var id = await rollout.StartAsync(policyId, [hosts[0].Id], 20, "admin", UserRole.Admin);
+        await rollout.TickAsync();
         var d0 = await rollout.GetAsync(id);
         Assert.Equal(RolloutHostStatus.Sent, d0!.Hosts.Single(h => h.HostId == hosts[0].Id).Status);
 
@@ -427,25 +445,44 @@ public class Stage5cRolloutTests : IClassFixture<MkFwWebApplicationFactory>
     [Fact]
     public async Task Parallel_ticks_send_host_once()
     {
+        // Порция из нескольких хостов: два тика параллельно — каждый хост ровно 1 раз, нет Sent/0.
         await using var scope = _factory.Services.CreateAsyncScope();
-        var (rollout, db, policyId, hosts) = await SeedAsync(scope, count: 1, batchSize: 20);
+        var (rollout, db, policyId, hosts) = await SeedAsync(scope, count: 4, batchSize: 20);
         var audit = scope.ServiceProvider.GetRequiredService<IAuditService>();
         var id = await rollout.StartAsync(policyId, [hosts[0].Id], 20, "admin", UserRole.Admin);
-        var hostId = hosts[0].Id;
-        var beforeAudit = (await audit.QueryAsync(new AuditQuery
-        {
-            Action = AuditActions.HostApplyRequested,
-            Target = hostId.ToString("D"),
-            MaxRows = 100,
-        })).TotalCount;
+        await rollout.TickAsync();
+        await MarkAppliedAsync(db, hosts[0].Id);
+        await rollout.TickAsync();
+        await rollout.ContinueAsync(id, "admin", UserRole.Admin);
 
-        // Вернуть в Queued, чтобы два тика снова пытались отправить.
         db.ChangeTracker.Clear();
-        var rh = await db.RolloutHosts.FirstAsync(h => h.RolloutId == id);
-        rh.Status = RolloutHostStatus.Queued;
-        rh.RequestedVersion = 0;
-        rh.SentAtUtc = null;
+        var batchHosts = await db.RolloutHosts.Where(h => h.RolloutId == id && h.Stage > 0).ToListAsync();
+        Assert.True(batchHosts.Count >= 3);
+        foreach (var h in batchHosts)
+        {
+            h.Status = RolloutHostStatus.Queued;
+            h.RequestedVersion = 0;
+            h.SentAtUtc = null;
+            h.FinishedAtUtc = null;
+            h.Error = null;
+        }
+
+        var r = await db.Rollouts.FirstAsync(x => x.Id == id);
+        r.Status = RolloutStatus.Running;
+        r.AfterPilotsApproved = true;
         await db.SaveChangesAsync();
+
+        var batchHostIds = batchHosts.Where(h => h.HostId is not null).Select(h => h.HostId!.Value).ToList();
+        var before = new Dictionary<Guid, int>();
+        foreach (var hid in batchHostIds)
+        {
+            before[hid] = (await audit.QueryAsync(new AuditQuery
+            {
+                Action = AuditActions.HostApplyRequested,
+                Target = hid.ToString("D"),
+                MaxRows = 100,
+            })).TotalCount;
+        }
 
         var t1 = Task.Run(async () =>
         {
@@ -459,15 +496,25 @@ public class Stage5cRolloutTests : IClassFixture<MkFwWebApplicationFactory>
         });
         await Task.WhenAll(t1, t2);
 
-        var afterAudit = await audit.QueryAsync(new AuditQuery
+        foreach (var hid in batchHostIds)
         {
-            Action = AuditActions.HostApplyRequested,
-            Target = hostId.ToString("D"),
-            MaxRows = 100,
+            var after = (await audit.QueryAsync(new AuditQuery
+            {
+                Action = AuditActions.HostApplyRequested,
+                Target = hid.ToString("D"),
+                MaxRows = 100,
+            })).TotalCount;
+            Assert.Equal(before[hid] + 1, after);
+        }
+
+        var rows = await db.RolloutHosts.AsNoTracking()
+            .Where(h => h.RolloutId == id && h.Stage > 0)
+            .ToListAsync();
+        Assert.All(rows, h =>
+        {
+            Assert.Equal(RolloutHostStatus.Sent, h.Status);
+            Assert.True(h.RequestedVersion > 0, $"Sent/0 на {h.HostName}");
         });
-        Assert.Equal(beforeAudit + 1, afterAudit.TotalCount);
-        var row = await db.RolloutHosts.AsNoTracking().FirstAsync(h => h.RolloutId == id);
-        Assert.Equal(RolloutHostStatus.Sent, row.Status);
     }
 
     [Fact]
@@ -476,14 +523,13 @@ public class Stage5cRolloutTests : IClassFixture<MkFwWebApplicationFactory>
         await using var scope = _factory.Services.CreateAsyncScope();
         var (rollout, db, policyId, hosts) = await SeedAsync(scope, count: 3, batchSize: 20);
         var audit = scope.ServiceProvider.GetRequiredService<IAuditService>();
-        // Один пробный → WaitingApproval → Continue (порция одобрена), затем Queued на порции.
         var id = await rollout.StartAsync(policyId, [hosts[0].Id], 20, "admin", UserRole.Admin);
+        await rollout.TickAsync();
         await MarkAppliedAsync(db, hosts[0].Id);
         await rollout.TickAsync();
         Assert.Equal(RolloutStatus.WaitingApproval, (await rollout.GetAsync(id))!.Status);
         await rollout.ContinueAsync(id, "admin", UserRole.Admin);
 
-        // Сбросить оставшиеся порционные в Queued (Continue мог уже отправить часть).
         db.ChangeTracker.Clear();
         var batchHosts = await db.RolloutHosts
             .Where(h => h.RolloutId == id && h.Stage > 0)
@@ -503,10 +549,10 @@ public class Stage5cRolloutTests : IClassFixture<MkFwWebApplicationFactory>
         await db.SaveChangesAsync();
 
         var batchHostIds = batchHosts.Where(h => h.HostId is not null).Select(h => h.HostId!.Value).ToList();
-        var beforeCounts = new Dictionary<Guid, int>();
+        var beforeTotal = 0;
         foreach (var hid in batchHostIds)
         {
-            beforeCounts[hid] = (await audit.QueryAsync(new AuditQuery
+            beforeTotal += (await audit.QueryAsync(new AuditQuery
             {
                 Action = AuditActions.HostApplyRequested,
                 Target = hid.ToString("D"),
@@ -514,30 +560,68 @@ public class Stage5cRolloutTests : IClassFixture<MkFwWebApplicationFactory>
             })).TotalCount;
         }
 
-        var cancel = Task.Run(async () =>
+        var firstSent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cancelDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sendsAfterCancel = 0;
+        var cancelDoneFlag = 0;
+        RolloutTestHooks.AfterHostSent = () =>
         {
-            await using var s = _factory.Services.CreateAsyncScope();
-            await s.ServiceProvider.GetRequiredService<RolloutService>()
-                .CancelAsync(id, "admin", UserRole.Admin);
-        });
-        var tick = Task.Run(async () =>
-        {
-            await using var s = _factory.Services.CreateAsyncScope();
-            await s.ServiceProvider.GetRequiredService<RolloutProgressor>().TickOneAsync(id);
-        });
-        await Task.WhenAll(cancel, tick);
-
-        var d = await rollout.GetAsync(id);
-        Assert.Equal(RolloutStatus.Cancelled, d!.Status);
-        foreach (var hid in batchHostIds)
-        {
-            var after = await audit.QueryAsync(new AuditQuery
+            firstSent.TrySetResult();
+            if (Volatile.Read(ref cancelDoneFlag) != 0)
             {
-                Action = AuditActions.HostApplyRequested,
-                Target = hid.ToString("D"),
-                MaxRows = 100,
+                Interlocked.Increment(ref sendsAfterCancel);
+            }
+        };
+        // После первого хоста тик ждёт отмену (семафор свободен) — отмена вставляется между хостами.
+        RolloutTestHooks.BeforeNextHost = () =>
+        {
+            if (!firstSent.Task.IsCompleted)
+            {
+                return;
+            }
+
+            cancelDone.Task.Wait(TimeSpan.FromSeconds(30));
+        };
+
+        try
+        {
+            var tick = Task.Run(async () =>
+            {
+                await using var s = _factory.Services.CreateAsyncScope();
+                await s.ServiceProvider.GetRequiredService<RolloutProgressor>().TickOneAsync(id);
             });
-            Assert.Equal(beforeCounts[hid], after.TotalCount);
+            await firstSent.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            await using (var s = _factory.Services.CreateAsyncScope())
+            {
+                await s.ServiceProvider.GetRequiredService<RolloutService>()
+                    .CancelAsync(id, "admin", UserRole.Admin);
+            }
+
+            Volatile.Write(ref cancelDoneFlag, 1);
+            cancelDone.TrySetResult();
+            await tick;
+
+            var d = await rollout.GetAsync(id);
+            Assert.Equal(RolloutStatus.Cancelled, d!.Status);
+            var afterTotal = 0;
+            foreach (var hid in batchHostIds)
+            {
+                afterTotal += (await audit.QueryAsync(new AuditQuery
+                {
+                    Action = AuditActions.HostApplyRequested,
+                    Target = hid.ToString("D"),
+                    MaxRows = 100,
+                })).TotalCount;
+            }
+
+            var newSends = afterTotal - beforeTotal;
+            Assert.True(newSends >= 1, $"ожидали ≥1 отправку до отмены, получили {newSends}");
+            Assert.True(sendsAfterCancel <= 1,
+                $"не больше 1 отправки после отмены, получили {sendsAfterCancel} (всего новых {newSends})");
+        }
+        finally
+        {
+            RolloutTestHooks.Reset();
         }
     }
 
@@ -547,6 +631,7 @@ public class Stage5cRolloutTests : IClassFixture<MkFwWebApplicationFactory>
         await using var scope = _factory.Services.CreateAsyncScope();
         var (rollout, db, policyId, hosts) = await SeedAsync(scope, count: 1, batchSize: 20);
         var id = await rollout.StartAsync(policyId, [hosts[0].Id], 20, "admin", UserRole.Admin);
+        await rollout.TickAsync();
         var hostName = hosts[0].Hostname;
         var hostId = hosts[0].Id;
 
@@ -574,6 +659,7 @@ public class Stage5cRolloutTests : IClassFixture<MkFwWebApplicationFactory>
         await settings.SetAsync(SettingRegistry.RolloutHostTimeoutSecondsKey, "3600", "admin", UserRole.Admin);
         var (rollout, db, policyId, hosts) = await SeedAsync(scope, count: 1, batchSize: 20);
         var id = await rollout.StartAsync(policyId, [hosts[0].Id], 20, "admin", UserRole.Admin);
+        await rollout.TickAsync();
 
         var host = await db.Hosts.FirstAsync(h => h.Id == hosts[0].Id);
         var requested = (await db.RolloutHosts.FirstAsync(h => h.RolloutId == id)).RequestedVersion;
@@ -599,12 +685,14 @@ public class Stage5cRolloutTests : IClassFixture<MkFwWebApplicationFactory>
         var (rollout, db, policyId, hosts) = await SeedAsync(scope, count: 3, batchSize: 20);
         // Два пробных.
         var id = await rollout.StartAsync(policyId, [hosts[0].Id, hosts[1].Id], 20, "admin", UserRole.Admin);
+        await rollout.TickAsync();
         await MarkAppliedAsync(db, hosts[0].Id);
         await MarkRejectedAsync(db, hosts[1].Id);
         await rollout.TickAsync();
         Assert.Equal(RolloutStatus.Paused, (await rollout.GetAsync(id))!.Status);
 
         await rollout.ContinueAsync(id, "admin", UserRole.Admin);
+        await rollout.TickAsync();
         var d = await rollout.GetAsync(id);
         Assert.Equal(RolloutStatus.WaitingApproval, d!.Status);
         Assert.Equal(RolloutHostStatus.Applied, d.Hosts.Single(h => h.HostId == hosts[0].Id).Status);
@@ -668,6 +756,7 @@ public class Stage5cRolloutTests : IClassFixture<MkFwWebApplicationFactory>
         await using var scope = _factory.Services.CreateAsyncScope();
         var (rollout, db, policyId, hosts) = await SeedAsync(scope, count: 1, batchSize: 20);
         var id = await rollout.StartAsync(policyId, [hosts[0].Id], 20, "admin", UserRole.Admin);
+        await rollout.TickAsync();
 
         db.ChangeTracker.Clear();
         var rh = await db.RolloutHosts.FirstAsync(h => h.RolloutId == id);
@@ -692,6 +781,7 @@ public class Stage5cRolloutTests : IClassFixture<MkFwWebApplicationFactory>
 
         var (rollout, db, policyId, hosts) = await SeedAsync(scope, count: 2, batchSize: 20);
         var id = await rollout.StartAsync(policyId, [hosts[0].Id], 20, op, UserRole.Operator);
+        await rollout.TickAsync();
         await MarkAppliedAsync(db, hosts[0].Id);
         await rollout.TickAsync();
         Assert.Equal(RolloutStatus.WaitingApproval, (await rollout.GetAsync(id))!.Status);
@@ -720,6 +810,7 @@ public class Stage5cRolloutTests : IClassFixture<MkFwWebApplicationFactory>
         await using var scope = _factory.Services.CreateAsyncScope();
         var (rollout, db, policyId, hosts) = await SeedAsync(scope, count: 2, batchSize: 20);
         var id = await rollout.StartAsync(policyId, [hosts[0].Id], 20, "admin", UserRole.Admin);
+        await rollout.TickAsync();
         await MarkAppliedAsync(db, hosts[0].Id);
         await rollout.TickAsync();
         await rollout.ContinueAsync(id, "admin", UserRole.Admin);
@@ -756,13 +847,12 @@ public class Stage5cRolloutTests : IClassFixture<MkFwWebApplicationFactory>
         await using var scope = _factory.Services.CreateAsyncScope();
         var (rollout, db, policyId, hosts) = await SeedAsync(scope, count: 6, batchSize: 5);
         var audit = scope.ServiceProvider.GetRequiredService<IAuditService>();
-        var gate = scope.ServiceProvider.GetRequiredService<RolloutGate>();
         var id = await rollout.StartAsync(policyId, [hosts[0].Id], 5, "admin", UserRole.Admin);
+        await rollout.TickAsync();
         await MarkAppliedAsync(db, hosts[0].Id);
         await rollout.TickAsync();
         await rollout.ContinueAsync(id, "admin", UserRole.Admin);
 
-        // Сбросить порцию в Queued и держать Running — отмена посреди отправки.
         db.ChangeTracker.Clear();
         var batch = await db.RolloutHosts.Where(h => h.RolloutId == id && h.Stage == 1).ToListAsync();
         Assert.True(batch.Count >= 5);
@@ -781,10 +871,10 @@ public class Stage5cRolloutTests : IClassFixture<MkFwWebApplicationFactory>
         await db.SaveChangesAsync();
 
         var batchIds = batch.Where(h => h.HostId is not null).Select(h => h.HostId!.Value).ToList();
-        var before = new Dictionary<Guid, int>();
+        var beforeTotal = 0;
         foreach (var hid in batchIds)
         {
-            before[hid] = (await audit.QueryAsync(new AuditQuery
+            beforeTotal += (await audit.QueryAsync(new AuditQuery
             {
                 Action = AuditActions.HostApplyRequested,
                 Target = hid.ToString("D"),
@@ -792,44 +882,71 @@ public class Stage5cRolloutTests : IClassFixture<MkFwWebApplicationFactory>
             })).TotalCount;
         }
 
-        // Держим семафор: тик и отмена встают в очередь; после отпуска — тик шлёт по одному,
-        // отмена проскакивает между хостами (без отпуска семафора все 5 ушли бы до Cancel).
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var holder = gate.RunAsync(_ => release.Task, CancellationToken.None);
-        await Task.Delay(20);
-
-        var tick = Task.Run(async () =>
+        var firstSent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cancelDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sendsAfterCancel = 0;
+        var cancelDoneFlag = 0;
+        RolloutTestHooks.AfterHostSent = () =>
         {
-            await using var s = _factory.Services.CreateAsyncScope();
-            await s.ServiceProvider.GetRequiredService<RolloutProgressor>().TickOneAsync(id);
-        });
-        var cancel = Task.Run(async () =>
-        {
-            await using var s = _factory.Services.CreateAsyncScope();
-            await s.ServiceProvider.GetRequiredService<RolloutService>()
-                .CancelAsync(id, "admin", UserRole.Admin);
-        });
-        await Task.Delay(30);
-        release.SetResult();
-        await Task.WhenAll(holder, tick, cancel);
-
-        var d = await rollout.GetAsync(id);
-        Assert.Equal(RolloutStatus.Cancelled, d!.Status);
-        Assert.Contains(d.Hosts.Where(h => h.Stage == 1), h => h.Status == RolloutHostStatus.Skipped);
-        var newRequests = 0;
-        foreach (var hid in batchIds)
-        {
-            var after = (await audit.QueryAsync(new AuditQuery
+            firstSent.TrySetResult();
+            if (Volatile.Read(ref cancelDoneFlag) != 0)
             {
-                Action = AuditActions.HostApplyRequested,
-                Target = hid.ToString("D"),
-                MaxRows = 50,
-            })).TotalCount;
-            newRequests += after - before[hid];
-        }
+                Interlocked.Increment(ref sendsAfterCancel);
+            }
+        };
+        RolloutTestHooks.BeforeNextHost = () =>
+        {
+            if (!firstSent.Task.IsCompleted)
+            {
+                return;
+            }
 
-        Assert.True(newRequests < batchIds.Count,
-            $"ожидали отмену до полной порции, новых запросов: {newRequests} из {batchIds.Count}");
+            cancelDone.Task.Wait(TimeSpan.FromSeconds(30));
+        };
+
+        try
+        {
+            var tick = Task.Run(async () =>
+            {
+                await using var s = _factory.Services.CreateAsyncScope();
+                await s.ServiceProvider.GetRequiredService<RolloutProgressor>().TickOneAsync(id);
+            });
+            await firstSent.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            await using (var s = _factory.Services.CreateAsyncScope())
+            {
+                await s.ServiceProvider.GetRequiredService<RolloutService>()
+                    .CancelAsync(id, "admin", UserRole.Admin);
+            }
+
+            Volatile.Write(ref cancelDoneFlag, 1);
+            cancelDone.TrySetResult();
+            await tick;
+
+            var d = await rollout.GetAsync(id);
+            Assert.Equal(RolloutStatus.Cancelled, d!.Status);
+            Assert.Contains(d.Hosts.Where(h => h.Stage == 1), h => h.Status == RolloutHostStatus.Skipped);
+            var afterTotal = 0;
+            foreach (var hid in batchIds)
+            {
+                afterTotal += (await audit.QueryAsync(new AuditQuery
+                {
+                    Action = AuditActions.HostApplyRequested,
+                    Target = hid.ToString("D"),
+                    MaxRows = 50,
+                })).TotalCount;
+            }
+
+            var newRequests = afterTotal - beforeTotal;
+            Assert.True(newRequests >= 1, $"ожидали ≥1 до отмены, получили {newRequests}");
+            Assert.True(sendsAfterCancel <= 1,
+                $"не больше 1 отправки после отмены, получили {sendsAfterCancel} (всего новых {newRequests})");
+            Assert.True(newRequests < batchIds.Count,
+                $"ожидали отмену до полной порции, новых запросов: {newRequests} из {batchIds.Count}");
+        }
+        finally
+        {
+            RolloutTestHooks.Reset();
+        }
     }
 
     [Fact]
@@ -843,9 +960,11 @@ public class Stage5cRolloutTests : IClassFixture<MkFwWebApplicationFactory>
 
         var (rollout, db, policyId, hosts) = await SeedAsync(scope, count: 2, batchSize: 20);
         var id = await rollout.StartAsync(policyId, [hosts[0].Id], 20, "admin", UserRole.Admin);
+        await rollout.TickAsync();
         await MarkAppliedAsync(db, hosts[0].Id);
         await rollout.TickAsync();
         await rollout.ContinueAsync(id, op, UserRole.Operator);
+        await rollout.TickAsync();
 
         var batchHostId = hosts[1].Id;
         var rows = await audit.QueryAsync(new AuditQuery
@@ -867,6 +986,7 @@ public class Stage5cRolloutTests : IClassFixture<MkFwWebApplicationFactory>
         await using var scope = _factory.Services.CreateAsyncScope();
         var (rollout, db, policyId, hosts) = await SeedAsync(scope, count: 2, batchSize: 20);
         var id = await rollout.StartAsync(policyId, [hosts[0].Id], 20, "admin", UserRole.Admin);
+        await rollout.TickAsync();
         await MarkAppliedAsync(db, hosts[0].Id);
         await rollout.TickAsync();
 
@@ -876,6 +996,7 @@ public class Stage5cRolloutTests : IClassFixture<MkFwWebApplicationFactory>
         await db.SaveChangesAsync();
 
         await rollout.ContinueAsync(id, "admin", UserRole.Admin);
+        await rollout.TickAsync();
         var d = await rollout.GetAsync(id);
         Assert.NotEqual(RolloutStatus.Paused, d!.Status);
         Assert.DoesNotContain("Политика изменена", d.PauseReason ?? "", StringComparison.Ordinal);
@@ -887,6 +1008,7 @@ public class Stage5cRolloutTests : IClassFixture<MkFwWebApplicationFactory>
         await using var scope = _factory.Services.CreateAsyncScope();
         var (rollout, db, policyId, hosts) = await SeedAsync(scope, count: 3, batchSize: 20);
         var id = await rollout.StartAsync(policyId, [hosts[0].Id], 20, "admin", UserRole.Admin);
+        await rollout.TickAsync();
         await MarkAppliedAsync(db, hosts[0].Id);
         await rollout.TickAsync();
         await rollout.ContinueAsync(id, "admin", UserRole.Admin);
@@ -915,6 +1037,7 @@ public class Stage5cRolloutTests : IClassFixture<MkFwWebApplicationFactory>
         await db.SaveChangesAsync();
 
         await rollout.ContinueAsync(id, "admin", UserRole.Admin);
+        await rollout.TickAsync();
         var d = await rollout.GetAsync(id);
         Assert.NotEqual(RolloutStatus.WaitingApproval, d!.Status);
         Assert.Null(d.PauseReason);
@@ -943,8 +1066,168 @@ public class Stage5cRolloutTests : IClassFixture<MkFwWebApplicationFactory>
         await rollout.TickAsync();
         var d = await rollout.GetAsync(id);
         Assert.Equal(RolloutHostStatus.TimedOut, d!.Hosts.Single(h => h.Stage == 0).Status);
-        // Шлюз остаётся WaitingApproval (R2 — только опрос), либо уходит в паузу если Running — здесь WA.
-        Assert.Equal(RolloutStatus.WaitingApproval, d.Status);
+        // R4: TimedOut/Failed пробного в WA → пауза с причиной.
+        Assert.Equal(RolloutStatus.Paused, d.Status);
+        Assert.False(string.IsNullOrWhiteSpace(d.PauseReason));
+    }
+
+    // --- Раунд 4 ---
+
+    [Fact]
+    public async Task Stale_tracked_revision_still_sends_all_hosts_no_sent_zero()
+    {
+        // Область U загрузила выкатку; другая — Revision++; Tick из U на порцию 12.
+        await using var scopeU = _factory.Services.CreateAsyncScope();
+        var (rollout, dbU, policyId, hosts) = await SeedAsync(scopeU, count: 13, batchSize: 12);
+        var audit = scopeU.ServiceProvider.GetRequiredService<IAuditService>();
+        var id = await rollout.StartAsync(policyId, [hosts[0].Id], 12, "admin", UserRole.Admin);
+        await rollout.TickAsync();
+        await MarkAppliedAsync(dbU, hosts[0].Id);
+        await rollout.TickAsync();
+        await rollout.ContinueAsync(id, "admin", UserRole.Admin);
+
+        dbU.ChangeTracker.Clear();
+        var batch = await dbU.RolloutHosts.Where(h => h.RolloutId == id && h.Stage > 0).ToListAsync();
+        Assert.Equal(12, batch.Count);
+        foreach (var h in batch)
+        {
+            h.Status = RolloutHostStatus.Queued;
+            h.RequestedVersion = 0;
+            h.SentAtUtc = null;
+            h.FinishedAtUtc = null;
+            h.Error = null;
+        }
+
+        var rU = await dbU.Rollouts.Include(x => x.Hosts).FirstAsync(x => x.Id == id);
+        rU.Status = RolloutStatus.Running;
+        rU.AfterPilotsApproved = true;
+        await dbU.SaveChangesAsync();
+
+        // Держим устаревший трекер в U (как после ProbeAndPlan).
+        _ = await dbU.Rollouts.Include(x => x.Hosts).FirstAsync(x => x.Id == id);
+
+        await using (var scopeB = _factory.Services.CreateAsyncScope())
+        {
+            var dbB = scopeB.ServiceProvider.GetRequiredService<MkFwDbContext>();
+            var rB = await dbB.Rollouts.FirstAsync(x => x.Id == id);
+            rB.Revision++;
+            await dbB.SaveChangesAsync();
+        }
+
+        var batchIds = batch.Where(h => h.HostId is not null).Select(h => h.HostId!.Value).ToList();
+        var before = 0;
+        foreach (var hid in batchIds)
+        {
+            before += (await audit.QueryAsync(new AuditQuery
+            {
+                Action = AuditActions.HostApplyRequested,
+                Target = hid.ToString("D"),
+                MaxRows = 50,
+            })).TotalCount;
+        }
+
+        var progressorU = scopeU.ServiceProvider.GetRequiredService<RolloutProgressor>();
+        await progressorU.TickOneAsync(id);
+
+        var after = 0;
+        foreach (var hid in batchIds)
+        {
+            after += (await audit.QueryAsync(new AuditQuery
+            {
+                Action = AuditActions.HostApplyRequested,
+                Target = hid.ToString("D"),
+                MaxRows = 50,
+            })).TotalCount;
+        }
+
+        Assert.Equal(12, after - before);
+        var rows = await dbU.RolloutHosts.AsNoTracking()
+            .Where(h => h.RolloutId == id && h.Stage > 0)
+            .ToListAsync();
+        Assert.DoesNotContain(rows, h => h.Status == RolloutHostStatus.Sent && h.RequestedVersion == 0);
+        Assert.All(rows, h =>
+        {
+            Assert.Equal(RolloutHostStatus.Sent, h.Status);
+            Assert.True(h.RequestedVersion > 0);
+        });
+    }
+
+    [Fact]
+    public async Task Pause_mid_batch_by_other_stops_remaining_queued()
+    {
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var (rollout, db, policyId, hosts) = await SeedAsync(scope, count: 5, batchSize: 20);
+        var id = await rollout.StartAsync(policyId, [hosts[0].Id], 20, "admin", UserRole.Admin);
+        await rollout.TickAsync();
+        await MarkAppliedAsync(db, hosts[0].Id);
+        await rollout.TickAsync();
+        await rollout.ContinueAsync(id, "admin", UserRole.Admin);
+
+        db.ChangeTracker.Clear();
+        var batch = await db.RolloutHosts.Where(h => h.RolloutId == id && h.Stage > 0).ToListAsync();
+        Assert.True(batch.Count >= 3);
+        foreach (var h in batch)
+        {
+            h.Status = RolloutHostStatus.Queued;
+            h.RequestedVersion = 0;
+            h.SentAtUtc = null;
+            h.FinishedAtUtc = null;
+            h.Error = null;
+        }
+
+        var r = await db.Rollouts.FirstAsync(x => x.Id == id);
+        r.Status = RolloutStatus.Running;
+        r.AfterPilotsApproved = true;
+        await db.SaveChangesAsync();
+
+        var pausedOnce = 0;
+        RolloutTestHooks.AfterHostSent = () =>
+        {
+            // Пауза синхронно после первого хоста — до захвата следующего (семафор ещё у тика).
+            if (Interlocked.Exchange(ref pausedOnce, 1) != 0)
+            {
+                return;
+            }
+
+            using var pauseScope = _factory.Services.CreateScope();
+            var dbP = pauseScope.ServiceProvider.GetRequiredService<MkFwDbContext>();
+            // ExecuteUpdate — без гонки Revision с TryBump текущего хоста.
+            dbP.Rollouts.Where(x => x.Id == id && x.Status == RolloutStatus.Running)
+                .ExecuteUpdate(s => s
+                    .SetProperty(x => x.Status, RolloutStatus.Paused)
+                    .SetProperty(x => x.PauseReason, "пауза из другого исполнителя"));
+        };
+        try
+        {
+            await using var tickScope = _factory.Services.CreateAsyncScope();
+            await tickScope.ServiceProvider.GetRequiredService<RolloutProgressor>().TickOneAsync(id);
+
+            var d = await rollout.GetAsync(id);
+            Assert.Equal(RolloutStatus.Paused, d!.Status);
+            var batchRows = d.Hosts.Where(h => h.Stage > 0).ToList();
+            Assert.Contains(batchRows, h => h.Status == RolloutHostStatus.Queued);
+            Assert.Contains(batchRows, h => h.Status == RolloutHostStatus.Sent);
+            Assert.True(
+                batchRows.Count(h => h.Status == RolloutHostStatus.Sent) < batchRows.Count,
+                "после паузы другого исполнителя не все порционные ушли в Sent");
+        }
+        finally
+        {
+            RolloutTestHooks.Reset();
+        }
+    }
+
+    [Fact]
+    public async Task Start_returns_without_sending_batch()
+    {
+        // Кнопка сохраняет и возвращается; порцию шлёт фон/Tick, не запрос пользователя.
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var (rollout, _, policyId, hosts) = await SeedAsync(scope, count: 2, batchSize: 20);
+        var id = await rollout.StartAsync(policyId, [hosts[0].Id], 20, "admin", UserRole.Admin);
+        var d = await rollout.GetAsync(id);
+        Assert.Equal(RolloutStatus.Running, d!.Status);
+        Assert.All(d.Hosts, h => Assert.Equal(RolloutHostStatus.Queued, h.Status));
+        Assert.All(d.Hosts, h => Assert.Equal(0, h.RequestedVersion));
     }
 
     private async Task EnsureAuditorAsync()

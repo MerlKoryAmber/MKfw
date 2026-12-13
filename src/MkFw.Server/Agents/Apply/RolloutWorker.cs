@@ -7,6 +7,7 @@ namespace MkFw.Server.Agents.Apply;
 /// <summary>Фон выкатки: опрос итогов и отправка порций. Состояние — в БД, переживает рестарт.</summary>
 public sealed class RolloutWorker(
     IServiceScopeFactory scopeFactory,
+    RolloutWake wake,
     ILogger<RolloutWorker> logger) : BackgroundService
 {
     private static readonly TimeSpan Interval = TimeSpan.FromSeconds(5);
@@ -58,7 +59,7 @@ public sealed class RolloutWorker(
 
             try
             {
-                await Task.Delay(Interval, stoppingToken).ConfigureAwait(false);
+                await wake.WaitAsync(Interval, stoppingToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {

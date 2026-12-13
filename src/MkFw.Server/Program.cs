@@ -132,6 +132,7 @@ builder.Services.AddScoped<MkFw.Server.Agents.Apply.HostGroupService>();
 builder.Services.AddScoped<MkFw.Server.Agents.Apply.NetObjectService>();
 builder.Services.AddScoped<MkFw.Server.Agents.Apply.PolicyService>();
 builder.Services.AddSingleton<MkFw.Server.Agents.Apply.RolloutGate>();
+builder.Services.AddSingleton<MkFw.Server.Agents.Apply.RolloutWake>();
 builder.Services.AddScoped<MkFw.Server.Agents.Apply.RolloutProgressor>();
 builder.Services.AddScoped<MkFw.Server.Agents.Apply.RolloutService>();
 builder.Services.AddScoped<MkFw.Server.Agents.Apply.HostTagService>();

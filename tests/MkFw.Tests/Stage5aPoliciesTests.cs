@@ -233,6 +233,7 @@ public class Stage5aPoliciesTests : IClassFixture<MkFwWebApplicationFactory>
 
         var rollout = scope.ServiceProvider.GetRequiredService<RolloutService>();
         var id = await rollout.StartAsync(p.Id, [enf.Id], 20, "admin", UserRole.Admin);
+        await rollout.TickAsync();
         var detail = await rollout.GetAsync(id);
         Assert.NotNull(detail);
         Assert.Equal(1, detail!.HostTotal);

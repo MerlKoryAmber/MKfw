@@ -31,6 +31,7 @@ public sealed class RolloutProgressor(
         // Семафор между хостами: «Отменить»/«Продолжить» не ждут всю порцию.
         foreach (var hostRowId in plan.QueuedHostIds)
         {
+            RolloutTestHooks.NotifyBeforeNextHost();
             var stop = false;
             await gate.RunAsync(async c =>
             {
@@ -72,6 +73,7 @@ public sealed class RolloutProgressor(
 
         foreach (var hostRowId in plan.QueuedHostIds)
         {
+            RolloutTestHooks.NotifyBeforeNextHost();
             if (!await RolloutSender.SendOneQueuedAsync(
                     db, audit, apply, rolloutId, hostRowId, plan.Diffs, ct)
                 .ConfigureAwait(false))
@@ -130,8 +132,20 @@ public sealed class RolloutProgressor(
             await db.SaveChangesAsync(ct).ConfigureAwait(false);
         }
 
+        // R2/R4: пробный TimedOut/Failed в WaitingApproval → пауза с причиной (не висеть «Ожидает»).
         if (r.Status == RolloutStatus.WaitingApproval)
         {
+            var waFail = r.Hosts.FirstOrDefault(h => RolloutDisplay.IsFailure(h.Status));
+            if (waFail is not null)
+            {
+                var name = RolloutSentProbe.DisplayName(waFail, hostMap);
+                await RolloutSender.PauseAsync(
+                        db, audit, r,
+                        $"Сбой на хосте «{name}»: {waFail.Error ?? RolloutDisplay.HostStatusRu(waFail.Status)}",
+                        ct)
+                    .ConfigureAwait(false);
+            }
+
             return null;
         }
 

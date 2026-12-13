@@ -218,3 +218,79 @@
 - Отмена посреди большой порции в UI — оставшиеся не уходят в Sent.
 - Пауза «нет права» после понижения роли автора; «Продолжить» от другого → журнал от его имени.
 - Правка только Comment правила — выкатка не встаёт на паузу.
+
+---
+
+## Раунд 4 — 13.12.2026 ~13:53 МСК
+
+**Статус:** РЕАЛИЗОВАНО НО НЕ ПРИНЯТО  
+**Кто:** Cursor (строитель)  
+**Ветка:** `feature/stage5c-rollout`  
+**Версия:** **0.9.3** · `dist/0.9.3/`  
+**ТЗ:** `docs/cursor/TASK-cursor-stage5c-round4.md`  
+**Стенд/лаба/main/push:** не трогались
+
+### Исправления по пунктам ТЗ
+
+| # | Что | Как |
+|---|-----|-----|
+| 1 HIGH R3-H1 | Sent/0 при устаревшем Revision | перед хостом `Clear` + `AsNoTracking` статуса; захват без `Bump`; `RequestApply` + `RequestedVersion`; `TryBumpRolloutAsync` после версии с повтором; сбой отправки → Failed + пауза |
+| 2 LOW | Кнопки не ждут порцию | `Start`/`Continue`/`Retry` → `wake.Pulse()`, без `TickOneFresh`; фон `RolloutWorker` ждёт `RolloutWake` или 5 с |
+| 3 LOW R2 | WA + TimedOut/Failed пробного | зонд в WA → пауза с причиной; `PauseAsync` принимает Running и WaitingApproval |
+| 4 LOW | Детерминизм тестов | `RolloutTestHooks.AfterHostSent` / `BeforeNextHost`; отмена после 1-го хоста; ≤1 отправки после отмены; `Parallel_ticks` на порции + нет Sent/0 |
+
+### Падение тестов без исправления (откат правки)
+
+| Тест | Откат | Результат |
+|------|-------|-----------|
+| `Stale_tracked_revision_still_sends_all_hosts_no_sent_zero` | `RolloutSender` из HEAD (Bump+Save до RequestApply) | **FAIL** Expected 12 / Actual **11** |
+| `Waiting_approval_still_probes_sent_pilot` | без WA→Paused после Failure | **FAIL** Expected Paused / Actual WaitingApproval |
+| `Start_returns_without_sending_batch` | вернуть `TickOneFreshAsync` в Start | **FAIL** Queued → Actual Sent |
+| `Pause_mid_batch_by_other_stops_remaining_queued` | без `Clear`+AsNoTracking статуса | **FAIL** Expected 1 Sent / Actual **2** (проскальзывает) |
+
+### Нестабильные ×20 (`--filter` в цикле)
+
+| Тест | pass | fail |
+|------|-----:|-----:|
+| `Parallel_tick_and_cancel_no_send_after_cancel` | **20** | **0** |
+| `Cancel_mid_batch_of_five_stops_remaining` | **20** | **0** |
+
+### Проверки (сырые числа)
+
+| Проверка | Число |
+|----------|------:|
+| `dotnet build MkFw.sln -c Release` | **0** ошибок / **0** предупреждений |
+| `dotnet test` run1 Passed | **275** |
+| `dotnet test` run2 Passed | **275** |
+| Skipped | **1** (`WindowsEtwSmokeTests…`) |
+| Failed | **0** |
+| Total | **276** |
+| Stage5c filter Passed | **38** / 38 |
+| `tools\publish.ps1` | `dist/0.9.3/` OK (exit 0) |
+
+### Размеры §23 (строки)
+
+| Файл | Строк | Норма |
+|------|------:|-------|
+| `RolloutSender.cs` | 302 | ≤350 |
+| `RolloutProgressor.cs` | 271 | ≤350 |
+| `RolloutService.cs` | 195 | ok |
+| `RolloutWorker.cs` | 70 | ok |
+| `RolloutWake.cs` | 39 | ok |
+| `RolloutTestHooks.cs` | 41 | ok |
+
+### Хвосты раунда 4
+
+- Верификация не автором — Claude (§26).
+- Docs (CHANGELOG / handoff / SKELETON) — перед push по `push-docs.mdc`.
+- Живая выкатка / кнопки без ожидания порции на стенде — после выкладки 0.9.3.
+
+### ✅ Проверено автоматически
+
+- build 0/0; test ×2 = 275 + 1 skip; Stage5c 38/38; cancel ×20 = 0 fail; откаты новых тестов записаны; publish `dist/0.9.3/`.
+
+### 👀 Требует ручной проверки
+
+- UI: «Запустить/Продолжить/Повторить» возвращаются сразу; порция уходит фоном без ожидания 5 с.
+- Конкуренция UI-тик + фон: нет Sent/0 и ложной паузы.
+- Пробный TimedOut в «Ожидает» → пауза с текстом причины.

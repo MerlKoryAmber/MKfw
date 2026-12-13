@@ -48,6 +48,22 @@ internal static class RolloutSender
         IReadOnlyList<AffectedHostDiff> diffs,
         CancellationToken ct)
     {
+        // Свежий статус: Cancelled/Paused между хостами (не устаревший трекер порции).
+        db.ChangeTracker.Clear();
+        var status = await db.Rollouts.AsNoTracking()
+            .Where(x => x.Id == rolloutId)
+            .Select(x => (RolloutStatus?)x.Status)
+            .FirstOrDefaultAsync(ct)
+            .ConfigureAwait(false);
+        if (status is null
+            or RolloutStatus.Cancelled
+            or RolloutStatus.Paused
+            or RolloutStatus.WaitingApproval
+            or RolloutStatus.Completed)
+        {
+            return false;
+        }
+
         var r = await db.Rollouts
             .Include(x => x.Hosts)
             .FirstOrDefaultAsync(x => x.Id == rolloutId, ct)
@@ -105,7 +121,12 @@ internal static class RolloutSender
             return false;
         }
 
+        var hostId = rh.HostId.Value;
+        var policyName = r.PolicyName;
+        var displayName = RolloutSentProbe.DisplayName(rh, hostMap);
         var sentAt = DateTimeOffset.UtcNow;
+
+        // Захват не зависит от Revision выкатки — без Bump/Save до RequestApply.
         var claimed = await db.RolloutHosts
             .Where(h => h.Id == rh.Id && h.Status == RolloutHostStatus.Queued)
             .ExecuteUpdateAsync(
@@ -119,18 +140,14 @@ internal static class RolloutSender
             return true;
         }
 
-        await db.Entry(rh).ReloadAsync(ct).ConfigureAwait(false);
-        Bump(r);
-        await db.SaveChangesAsync(ct).ConfigureAwait(false);
-
         try
         {
             var ver = await apply.RequestApplyAsync(
-                    rh.HostId.Value,
+                    hostId,
                     actor.Value.Login,
                     actor.Value.Role,
                     ct,
-                    v => $"Запрошено применение версии {v} (выкатка «{r.PolicyName}»)")
+                    v => $"Запрошено применение версии {v} (выкатка «{policyName}»)")
                 .ConfigureAwait(false);
 
             await db.RolloutHosts
@@ -141,24 +158,64 @@ internal static class RolloutSender
                         .SetProperty(h => h.Error, (string?)null),
                     ct)
                 .ConfigureAwait(false);
-            rh.RequestedVersion = ver;
-            rh.Error = null;
+
+            // Bump после RequestedVersion; повтор конкурентности не откатывает захват.
+            await TryBumpRolloutAsync(db, rolloutId, ct).ConfigureAwait(false);
+            RolloutTestHooks.NotifyHostSent();
+            return true;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            rh.Status = RolloutHostStatus.Failed;
-            rh.FinishedAtUtc = DateTimeOffset.UtcNow;
-            rh.Error = RolloutSentProbe.Truncate(ex.Message, 1024);
-            Bump(r);
-            await db.SaveChangesAsync(ct).ConfigureAwait(false);
-            var name = RolloutSentProbe.DisplayName(rh, hostMap);
-            await PauseAsync(db, audit, r, $"Сбой на хосте «{name}»: {rh.Error}", ct).ConfigureAwait(false);
+            var err = RolloutSentProbe.Truncate(ex.Message, 1024);
+            var finished = DateTimeOffset.UtcNow;
+            await db.RolloutHosts
+                .Where(h => h.Id == rh.Id && h.Status == RolloutHostStatus.Sent)
+                .ExecuteUpdateAsync(
+                    s => s
+                        .SetProperty(h => h.Status, RolloutHostStatus.Failed)
+                        .SetProperty(h => h.FinishedAtUtc, finished)
+                        .SetProperty(h => h.Error, err),
+                    ct)
+                .ConfigureAwait(false);
+
+            db.ChangeTracker.Clear();
+            var fresh = await db.Rollouts
+                .FirstOrDefaultAsync(x => x.Id == rolloutId, ct)
+                .ConfigureAwait(false);
+            if (fresh is not null)
+            {
+                await PauseAsync(db, audit, fresh, $"Сбой на хосте «{displayName}»: {err}", ct)
+                    .ConfigureAwait(false);
+            }
+
             return false;
         }
+    }
 
-        Bump(r);
-        await db.SaveChangesAsync(ct).ConfigureAwait(false);
-        return true;
+    /// <summary>Инкремент Revision без зависимости от уже захваченного хоста.</summary>
+    private static async Task TryBumpRolloutAsync(MkFwDbContext db, Guid rolloutId, CancellationToken ct)
+    {
+        for (var attempt = 0; attempt < 4; attempt++)
+        {
+            try
+            {
+                db.ChangeTracker.Clear();
+                var r = await db.Rollouts.FirstOrDefaultAsync(x => x.Id == rolloutId, ct)
+                    .ConfigureAwait(false);
+                if (r is null)
+                {
+                    return;
+                }
+
+                Bump(r);
+                await db.SaveChangesAsync(ct).ConfigureAwait(false);
+                return;
+            }
+            catch (DbUpdateConcurrencyException) when (attempt < 3)
+            {
+                // Хост уже Sent + RequestedVersion — повтор только маркера.
+            }
+        }
     }
 
     public static async Task<(string Login, UserRole Role)?> ResolveSendActorAsync(
@@ -208,7 +265,8 @@ internal static class RolloutSender
     public static async Task PauseAsync(
         MkFwDbContext db, IAuditService audit, Rollout r, string reason, CancellationToken ct)
     {
-        if (r.Status != RolloutStatus.Running)
+        // Running и WaitingApproval (пробный TimedOut/Failed на шлюзе).
+        if (r.Status is not (RolloutStatus.Running or RolloutStatus.WaitingApproval))
         {
             return;
         }

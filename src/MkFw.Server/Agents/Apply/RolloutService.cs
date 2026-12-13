@@ -10,8 +10,9 @@ namespace MkFw.Server.Agents.Apply;
 /// <summary>
 /// Поэтапная выкатка политики. Мутации — в своей DI-области + <see cref="RolloutGate"/>
 /// (нет устаревшего трекера Blazor, нет гонок с фоном).
+/// Кнопки сохраняют действие и возвращаются сразу; порцию шлёт фон по сигналу.
 /// </summary>
-public sealed class RolloutService(IServiceScopeFactory scopes, RolloutGate gate)
+public sealed class RolloutService(IServiceScopeFactory scopes, RolloutGate gate, RolloutWake wake)
 {
     public async Task<IReadOnlyList<RolloutHostCandidate>> GetCandidatesAsync(
         Guid policyId,
@@ -75,7 +76,7 @@ public sealed class RolloutService(IServiceScopeFactory scopes, RolloutGate gate
                 RolloutGate.UiWaitTimeout,
                 ct)
             .ConfigureAwait(false);
-        await TickOneFreshAsync(id, ct).ConfigureAwait(false);
+        wake.Pulse();
         return id;
     }
 
@@ -93,7 +94,7 @@ public sealed class RolloutService(IServiceScopeFactory scopes, RolloutGate gate
                 RolloutGate.UiWaitTimeout,
                 ct)
             .ConfigureAwait(false);
-        await TickOneFreshAsync(rolloutId, ct).ConfigureAwait(false);
+        wake.Pulse();
     }
 
     public async Task RetryFailedAsync(
@@ -110,7 +111,7 @@ public sealed class RolloutService(IServiceScopeFactory scopes, RolloutGate gate
                 RolloutGate.UiWaitTimeout,
                 ct)
             .ConfigureAwait(false);
-        await TickOneFreshAsync(rolloutId, ct).ConfigureAwait(false);
+        wake.Pulse();
     }
 
     public Task CancelAsync(Guid rolloutId, string actorLogin, UserRole actorRole, CancellationToken ct = default) =>
@@ -190,12 +191,5 @@ public sealed class RolloutService(IServiceScopeFactory scopes, RolloutGate gate
         }
 
         return new HostActiveRolloutRef(row.RolloutId, row.Rollout.PolicyName, row.Stage);
-    }
-
-    private async Task TickOneFreshAsync(Guid rolloutId, CancellationToken ct)
-    {
-        await using var scope = scopes.CreateAsyncScope();
-        var progressor = scope.ServiceProvider.GetRequiredService<RolloutProgressor>();
-        await progressor.TickOneAsync(rolloutId, ct).ConfigureAwait(false);
     }
 }
