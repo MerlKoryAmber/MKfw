@@ -1,0 +1,37 @@
+@using MkFw.Server.Agents.Apply
+
+@if (View == "will")
+{
+    <div class="map-banner">Режим «Станет»: по назначенным политикам. Жёлтым — связи, которые будут закрыты после выкатки.</div>
+}
+@if (View == "now" && Graph?.NowUnavailableAny == true)
+{
+    <div class="map-banner">Для части хостов «Сейчас» пока недоступно: идёт выкатка правил. Эти связи показаны как «как есть», после завершения выкатки обновите карту.</div>
+}
+@if (!string.IsNullOrEmpty(Error))
+{
+    <p class="form-error" style="margin:8px 16px;">@Error</p>
+}
+@if (!string.IsNullOrEmpty(Ok))
+{
+    <p class="form-ok" style="margin:8px 16px;">@Ok</p>
+}
+@if (Graph?.EdgesTruncated == true)
+{
+    <p class="muted" style="margin:4px 16px;">Показаны самые активные @Graph.Edges.Count из @Graph.TotalEdgesBeforeCap рёбер (лимит @Graph.MaxEdges).</p>
+}
+@if (Graph is { HiddenServiceCount: > 0 } or { UnparsedCount: > 0 })
+{
+    <p class="muted" style="margin:4px 16px;font-size:12px;">
+        @if (Graph.HiddenServiceCount > 0) { <text>Скрыто служебных: @Graph.HiddenServiceCount</text> }
+        @if (Graph.HiddenServiceCount > 0 && Graph.UnparsedCount > 0) { <text> · </text> }
+        @if (Graph.UnparsedCount > 0) { <text>Не распознано: @Graph.UnparsedCount</text> }
+    </p>
+}
+
+@code {
+    [Parameter] public ConnectionMapGraph? Graph { get; set; }
+    [Parameter] public string View { get; set; } = "now";
+    [Parameter] public string? Error { get; set; }
+    [Parameter] public string? Ok { get; set; }
+}

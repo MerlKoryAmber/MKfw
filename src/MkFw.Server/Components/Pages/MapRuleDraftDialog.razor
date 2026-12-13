@@ -1,0 +1,194 @@
+@using MkFw.Contracts.Apply
+@using MkFw.Server.Agents.Apply
+@using MkFw.Server.Data.Entities
+@using MkFw.Server.Ui
+@using MkFw.Server.Users
+@inject HostApplyService Apply
+@inject PolicyService Policies
+@inject ConnectionMapService MapSvc
+
+@if (Visible)
+{
+    <div class="modal-backdrop" @onclick="Cancel">
+        <div class="modal-card modal-card-wide panel-card" @onclick:stopPropagation="true">
+            <h2 class="modal-title">Черновики правил с карты</h2>
+            <p class="field-hint">Ничего не применяется автоматически — только сохранение в карточку или политику.</p>
+            <div class="field">
+                <span class="label">Куда сохранить</span>
+                <div class="field-check" style="display:flex;flex-direction:column;gap:6px;margin-top:6px;">
+                    <label>
+                        <input type="radio" name="map-draft-target" checked="@(_target == "host")" @onchange="SetTargetHost" />
+                        Карточка хоста
+                    </label>
+                    <label>
+                        <input type="radio" name="map-draft-target" checked="@(_target == "policy")" @onchange="SetTargetPolicy" />
+                        Политика
+                    </label>
+                </div>
+            </div>
+            @if (_target == "host" && PerDraftHost)
+            {
+                <p class="field-hint">Каждое правило сохранится в карточку своего хоста-получателя.</p>
+            }
+            else if (_target == "host")
+            {
+                <div class="field">
+                    <label for="map-draft-host">Хост</label>
+                    <select id="map-draft-host" class="input" @bind="_hostTargetId">
+                        <option value="">— выберите —</option>
+                        @foreach (var h in Hosts)
+                        {
+                            <option value="@h.Id.ToString("D")">@h.Name</option>
+                        }
+                    </select>
+                </div>
+            }
+            else
+            {
+                <p class="field-hint">Одинаковые правила для нескольких хостов группы сохранятся в политику один раз.</p>
+                <div class="field">
+                    <label for="map-draft-pol">Политика</label>
+                    <select id="map-draft-pol" class="input" @bind="_policyId">
+                        <option value="">— выберите —</option>
+                        @foreach (var p in _policies)
+                        {
+                            <option value="@p.Id.ToString("D")">@p.Name</option>
+                        }
+                    </select>
+                </div>
+            }
+            <div class="table-wrap">
+                <table class="data-table">
+                    <thead><tr><th>#</th>@if (PerDraftHost) { <th>Хост</th> }<th>Протокол</th><th>Порт</th><th>Источник</th><th>Комментарий</th></tr></thead>
+                    <tbody>
+                    @for (var i = 0; i < Drafts.Count; i++)
+                    {
+                        var d = Drafts[i];
+                        <tr>
+                            <td>@(i + 1)</td>
+                            @if (PerDraftHost)
+                            {
+                                <td>@HostName(DraftHostIds[i])</td>
+                            }
+                            <td>@NetObjectDisplay.ProtoRu(d.Protocol.ToString())</td>
+                            <td>@(d.Ports ?? "—")</td>
+                            <td>@(string.IsNullOrWhiteSpace(d.RemoteAddresses) ? "любой" : d.RemoteAddresses)</td>
+                            <td>@(d.Comment ?? "")</td>
+                        </tr>
+                    }
+                    </tbody>
+                </table>
+            </div>
+            @if (!string.IsNullOrEmpty(_error))
+            {
+                <p class="form-error">@_error</p>
+            }
+            <div class="form-actions">
+                <button type="button" class="btn btn-primary" @onclick="SaveAsync">Сохранить</button>
+                <button type="button" class="btn btn-secondary" @onclick="Cancel">Отмена</button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public bool Visible { get; set; }
+    [Parameter] public EventCallback<bool> VisibleChanged { get; set; }
+    [Parameter] public IReadOnlyList<HostRuleDraft> Drafts { get; set; } = [];
+    /// <summary>Хост-получатель каждого черновика (параллельно Drafts); пусто — один хост на все.</summary>
+    [Parameter] public IReadOnlyList<Guid?> DraftHostIds { get; set; } = [];
+    [Parameter] public IReadOnlyList<(Guid Id, string Name)> Hosts { get; set; } = [];
+    [Parameter] public string Actor { get; set; } = "";
+    [Parameter] public UserRole ActorRole { get; set; } = UserRole.ReadOnly;
+    [Parameter] public EventCallback<string> Saved { get; set; }
+
+    private string _target = "policy";
+    private string _policyId = "";
+    private string _hostTargetId = "";
+    private List<PolicyListItem> _policies = [];
+    private string? _error;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (!Visible)
+        {
+            return;
+        }
+
+        _policies = (await Policies.ListAsync()).ToList();
+        _target = Hosts.Count == 1 ? "host" : "policy";
+        _hostTargetId = Hosts.Count == 1 ? Hosts[0].Id.ToString("D") : "";
+        _error = null;
+    }
+
+    private bool PerDraftHost =>
+        Drafts.Count > 0 && DraftHostIds.Count == Drafts.Count && DraftHostIds.All(x => x is not null);
+
+    private string HostName(Guid? id) =>
+        Hosts.FirstOrDefault(h => h.Id == id).Name ?? "—";
+
+    private void SetTargetHost() => _target = "host";
+    private void SetTargetPolicy() => _target = "policy";
+
+    private async Task Cancel() => await VisibleChanged.InvokeAsync(false);
+
+    private async Task SaveAsync()
+    {
+        _error = null;
+        try
+        {
+            await MapSvc.EnsureCanCreateRulesAsync(Actor, ActorRole);
+            if (_target == "host")
+            {
+                if (PerDraftHost)
+                {
+                    for (var i = 0; i < Drafts.Count; i++)
+                    {
+                        await Apply.AddRuleAsync(DraftHostIds[i]!.Value, Drafts[i], Actor, ActorRole);
+                    }
+                }
+                else
+                {
+                    if (!Guid.TryParse(_hostTargetId, out var hid))
+                    {
+                        _error = "Выберите хост.";
+                        return;
+                    }
+
+                    foreach (var d in Drafts)
+                    {
+                        await Apply.AddRuleAsync(hid, d, Actor, ActorRole);
+                    }
+                }
+
+                await Saved.InvokeAsync($"Сохранено в карточку: {RuPlural.Rules(Drafts.Count)}.");
+            }
+            else
+            {
+                if (!Guid.TryParse(_policyId, out var pid))
+                {
+                    _error = "Выберите политику.";
+                    return;
+                }
+
+                // Группа-получатель: одинаковое правило для разных хостов — в политику один раз.
+                var unique = Drafts
+                    .GroupBy(d => (d.Protocol, d.Ports, d.RemoteAddresses))
+                    .Select(g => g.First())
+                    .ToList();
+                foreach (var d in unique)
+                {
+                    await Policies.AddRuleAsync(pid, d, Actor, ActorRole);
+                }
+
+                await Saved.InvokeAsync($"Сохранено в политику: {RuPlural.Rules(unique.Count)}.");
+            }
+
+            await VisibleChanged.InvokeAsync(false);
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+    }
+}

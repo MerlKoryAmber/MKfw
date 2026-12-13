@@ -644,3 +644,118 @@ a:hover { color: var(--ir-accent-hover); }
 /* Кнопки-ссылки: a:hover не должен перекрашивать текст кнопки (золото на золоте) */
 a.btn-primary, a.btn-primary:hover, a.btn-primary:visited { color: var(--on-accent); }
 a.btn-secondary, a.btn-secondary:hover, a.btn-secondary:visited { color: var(--fg); }
+
+/* Карта связей (этап 5d) — палитра как в docs/design/map-demo-5d.html */
+.map-page {
+  --map-ok: #3fb67a;
+  --map-deny: #e5534b;
+  --map-new: #e0a030;
+  --map-none: #b8c7d9;
+  display: flex;
+  flex-direction: column;
+  min-height: calc(100vh - 120px);
+  margin: -8px -12px 0;
+}
+.map-bar {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+.map-bar .seg {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+}
+.map-bar .seg button {
+  background: transparent;
+  color: var(--muted);
+  border: 0;
+  padding: 6px 12px;
+  cursor: pointer;
+  font: inherit;
+}
+.map-bar .seg button.on {
+  background: var(--ir-accent);
+  color: #111;
+}
+.map-legend {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.map-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.map-legend i {
+  width: 22px;
+  height: 3px;
+  display: inline-block;
+  border-radius: 2px;
+}
+.map-legend i.dash { height: 0; border-top: 3px dashed var(--map-new); background: transparent !important; width: 22px; }
+.map-banner {
+  background: #3d3018;
+  color: var(--map-new);
+  padding: 6px 16px;
+  font-size: 13px;
+}
+.map-note {
+  background: #3d3018;
+  color: var(--map-new);
+  padding: 6px 10px;
+  border-radius: 4px;
+  font-size: 12px;
+}
+.map-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  font-size: 13px;
+}
+.map-wrap {
+  flex: 1;
+  display: flex;
+  min-height: 480px;
+}
+.map-cy {
+  flex: 1;
+  min-width: 0;
+  background: #0a0f15;
+  background-image: radial-gradient(#1a2633 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+.map-side {
+  width: 420px;
+  max-width: 45vw;
+  border-left: 1px solid var(--border);
+  background: var(--panel, var(--bg-elevated, #16212d));
+  padding: 14px;
+  overflow: auto;
+}
+.map-side h3 { margin: 0 0 8px; font-size: 15px; }
+.map-side .tag {
+  padding: 1px 6px;
+  border-radius: 3px;
+  font-size: 11px;
+}
+.map-side .t-ok { background: #1d3b2c; color: var(--map-ok); }
+.map-side .t-deny { background: #40201f; color: var(--map-deny); }
+.map-side .t-new { background: #3d3018; color: var(--map-new); }
+.map-side .t-none { background: #25303c; color: var(--map-none); }
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  border: 0;
+}

@@ -25,18 +25,88 @@ public sealed class EffectiveHostConfigService(
 
     public async Task<EffectiveHostConfig> ResolveAsync(HostEntity host, CancellationToken ct = default)
     {
-        var membershipList = await memberships.ResolveAsync(host, ct).ConfigureAwait(false);
+        var allGroups = await memberships.LoadGroupsAsync(ct).ConfigureAwait(false);
+        var objects = await db.NetObjects.AsNoTracking().ToDictionaryAsync(o => o.Id, ct).ConfigureAwait(false);
+        var hostRules = await db.HostRules.AsNoTracking()
+            .Where(r => r.HostId == host.Id && r.Enabled)
+            .OrderBy(r => r.Order)
+            .ToListAsync(ct)
+            .ConfigureAwait(false);
+        return await ResolveCoreAsync(host, allGroups, objects, hostRules, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Батч для карты: группы и объекты — один раз; правила хостов — одним запросом.</summary>
+    public async Task<Dictionary<Guid, EffectiveHostConfig>> ResolveManyAsync(
+        IReadOnlyList<HostEntity> hosts,
+        CancellationToken ct = default)
+    {
+        var result = new Dictionary<Guid, EffectiveHostConfig>();
+        if (hosts.Count == 0)
+        {
+            return result;
+        }
+
+        var allGroups = await memberships.LoadGroupsAsync(ct).ConfigureAwait(false);
+        var objects = await db.NetObjects.AsNoTracking().ToDictionaryAsync(o => o.Id, ct).ConfigureAwait(false);
+        var hostIds = hosts.Select(h => h.Id).ToList();
+        var allHostRules = await db.HostRules.AsNoTracking()
+            .Where(r => hostIds.Contains(r.HostId) && r.Enabled)
+            .OrderBy(r => r.Order)
+            .ToListAsync(ct)
+            .ConfigureAwait(false);
+        var rulesByHost = allHostRules.GroupBy(r => r.HostId)
+            .ToDictionary(g => g.Key, g => (IReadOnlyList<HostRule>)g.ToList());
+
+        // Глобальные настройки — один раз на батч (иначе N×GetBool).
+        var netGlobal = await settings.GetBoolAsync(SettingRegistry.NetStatsEnabledKey, ct)
+            .ConfigureAwait(false);
+        var hostRulesGlobal = await settings.GetBoolAsync(SettingRegistry.PolicyHostRulesEnabledKey, ct)
+            .ConfigureAwait(false);
+        var globals = new ResolveGlobals(netGlobal, hostRulesGlobal);
+
+        foreach (var host in hosts)
+        {
+            rulesByHost.TryGetValue(host.Id, out var hrs);
+            hrs ??= Array.Empty<HostRule>();
+            result[host.Id] = ResolveCore(host, allGroups, objects, hrs, globals);
+        }
+
+        return result;
+    }
+
+    private async Task<EffectiveHostConfig> ResolveCoreAsync(
+        HostEntity host,
+        IReadOnlyList<HostGroup> allGroups,
+        IReadOnlyDictionary<Guid, NetObject> objects,
+        IReadOnlyList<HostRule> hostRules,
+        CancellationToken ct)
+    {
+        var netGlobal = await settings.GetBoolAsync(SettingRegistry.NetStatsEnabledKey, ct)
+            .ConfigureAwait(false);
+        var hostRulesGlobal = await settings.GetBoolAsync(SettingRegistry.PolicyHostRulesEnabledKey, ct)
+            .ConfigureAwait(false);
+        return ResolveCore(host, allGroups, objects, hostRules, new ResolveGlobals(netGlobal, hostRulesGlobal));
+    }
+
+    private EffectiveHostConfig ResolveCore(
+        HostEntity host,
+        IReadOnlyList<HostGroup> allGroups,
+        IReadOnlyDictionary<Guid, NetObject> objects,
+        IReadOnlyList<HostRule> hostRules,
+        ResolveGlobals globals)
+    {
+        var membershipList = memberships.ResolveFrom(host, allGroups);
         var groups = membershipList
             .OrderBy(m => m.Group.Order)
             .ThenBy(m => m.Group.Name, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
         var (mode, modeSrc) = ResolveMode(host, groups);
-        var (inbound, inboundSrc) = await ResolveInboundAsync(host, groups, ct).ConfigureAwait(false);
-        var (netOn, netSrc) = await ResolveNetStatsAsync(host, groups, ct).ConfigureAwait(false);
-        var (hostRulesOn, hostRulesSrc) = await ResolveHostRulesEnabledAsync(groups, ct).ConfigureAwait(false);
+        var (inbound, inboundSrc) = ResolveInbound(host, groups);
+        var (netOn, netSrc) = ResolveNetStats(host, groups, globals.NetStatsGlobal);
+        var (hostRulesOn, hostRulesSrc) = ResolveHostRulesEnabled(groups, globals.HostRulesGlobal);
 
-        var rules = await BuildRulesAsync(host, groups, hostRulesOn, ct).ConfigureAwait(false);
+        var rules = BuildRulesFrom(host, groups, hostRulesOn, objects, hostRules);
 
         return new EffectiveHostConfig
         {
@@ -59,6 +129,8 @@ public sealed class EffectiveHostConfigService(
             Rules = rules,
         };
     }
+
+    private readonly record struct ResolveGlobals(bool NetStatsGlobal, bool HostRulesGlobal);
 
     public async Task<IReadOnlyList<AffectedHostDiff>> DiffPolicyImpactAsync(
         Guid policyId,
@@ -141,7 +213,9 @@ public sealed class EffectiveHostConfigService(
             .OrderBy(m => m.Group.Order)
             .ThenBy(m => m.Group.Name, StringComparer.OrdinalIgnoreCase)
             .ToList();
-        var (hostRulesOn, _) = await ResolveHostRulesEnabledAsync(groups, ct).ConfigureAwait(false);
+        var hostRulesGlobal = await settings.GetBoolAsync(SettingRegistry.PolicyHostRulesEnabledKey, ct)
+            .ConfigureAwait(false);
+        var (hostRulesOn, _) = ResolveHostRulesEnabled(groups, hostRulesGlobal);
         var rules = await BuildRulesAsync(host, groups, hostRulesOn, ct, excludePolicyId).ConfigureAwait(false);
         return rules.Select(r => r.Fingerprint).ToHashSet(StringComparer.Ordinal);
     }
@@ -164,12 +238,10 @@ public sealed class EffectiveHostConfigService(
         return (HostMode.MonitorOnly, "из общих настроек (по умолчанию — наблюдение)");
     }
 
-    private async Task<(InboundDefault Value, string SourceRu)> ResolveInboundAsync(
+    private static (InboundDefault Value, string SourceRu) ResolveInbound(
         HostEntity host,
-        List<HostGroupMembership> groups,
-        CancellationToken ct)
+        List<HostGroupMembership> groups)
     {
-        _ = ct;
         if (!host.InboundDefaultInherited)
         {
             return (host.InboundDefault, "задано на хосте");
@@ -183,7 +255,6 @@ public sealed class EffectiveHostConfigService(
             }
         }
 
-        // Самое строгое из политик групп хоста
         var fromPolicies = new List<(InboundDefault V, string PolicyName, string GroupName)>();
         foreach (var m in groups)
         {
@@ -207,10 +278,10 @@ public sealed class EffectiveHostConfigService(
         return (InboundDefault.AsIs, "из общих настроек (как есть)");
     }
 
-    private async Task<(bool Enabled, string SourceRu)> ResolveNetStatsAsync(
+    private static (bool Enabled, string SourceRu) ResolveNetStats(
         HostEntity host,
         List<HostGroupMembership> groups,
-        CancellationToken ct)
+        bool global)
     {
         if (host.NetStatsOverride == NetStatsOverride.Enabled)
         {
@@ -235,13 +306,12 @@ public sealed class EffectiveHostConfigService(
             }
         }
 
-        var global = await settings.GetBoolAsync(SettingRegistry.NetStatsEnabledKey, ct).ConfigureAwait(false);
         return (global, "из общих настроек");
     }
 
-    private async Task<(bool Enabled, string SourceRu)> ResolveHostRulesEnabledAsync(
+    private static (bool Enabled, string SourceRu) ResolveHostRulesEnabled(
         List<HostGroupMembership> groups,
-        CancellationToken ct)
+        bool global)
     {
         foreach (var m in groups)
         {
@@ -251,8 +321,6 @@ public sealed class EffectiveHostConfigService(
             }
         }
 
-        var global = await settings.GetBoolAsync(SettingRegistry.PolicyHostRulesEnabledKey, ct)
-            .ConfigureAwait(false);
         return (global, "из общих настроек");
     }
 
@@ -264,6 +332,28 @@ public sealed class EffectiveHostConfigService(
         Guid? excludePolicyId = null)
     {
         var objects = await db.NetObjects.AsNoTracking().ToDictionaryAsync(o => o.Id, ct).ConfigureAwait(false);
+        IReadOnlyList<HostRule> hostRules = [];
+        if (includeHostRules)
+        {
+            hostRules = await db.HostRules.AsNoTracking()
+                .Where(r => r.HostId == host.Id && r.Enabled)
+                .OrderBy(r => r.Order)
+                .ToListAsync(ct)
+                .ConfigureAwait(false);
+        }
+
+        return BuildRulesFrom(host, groups, includeHostRules, objects, hostRules, excludePolicyId);
+    }
+
+    private static List<EffectiveRule> BuildRulesFrom(
+        HostEntity host,
+        List<HostGroupMembership> groups,
+        bool includeHostRules,
+        IReadOnlyDictionary<Guid, NetObject> objects,
+        IReadOnlyList<HostRule> hostRules,
+        Guid? excludePolicyId = null)
+    {
+        _ = host;
         var list = new List<EffectiveRule>();
         var order = 0;
 
@@ -298,12 +388,6 @@ public sealed class EffectiveHostConfigService(
 
         if (includeHostRules)
         {
-            var hostRules = await db.HostRules.AsNoTracking()
-                .Where(r => r.HostId == host.Id && r.Enabled)
-                .OrderBy(r => r.Order)
-                .ToListAsync(ct)
-                .ConfigureAwait(false);
-
             foreach (var hr in hostRules)
             {
                 if (!TryExpandHost(hr, objects, order++, out var draft, out _))

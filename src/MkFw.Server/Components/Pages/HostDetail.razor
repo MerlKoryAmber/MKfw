@@ -197,6 +197,9 @@
     }
     else if (_tab == "conn-summary")
     {
+        <p style="margin-bottom:12px;">
+            <a class="btn btn-secondary btn-sm" href="@($"/map?host={Host.Id:D}")">Карта связей хоста</a>
+        </p>
         <ConnectionSummaryPanel HostId="@Host.Id" IsAdmin="@IsAdmin" Actor="@Actor" />
     }
     else if (_tab == "netstats")

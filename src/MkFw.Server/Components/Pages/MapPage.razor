@@ -1,0 +1,493 @@
+@page "/map"
+@attribute [Authorize]
+@using System.Text.Json
+@using Microsoft.AspNetCore.Components.Routing
+@using Microsoft.EntityFrameworkCore
+@using MkFw.Contracts.Apply
+@using MkFw.Server.Agents.Apply
+@using MkFw.Server.Auth
+@using MkFw.Server.Data
+@using MkFw.Server.Data.Entities
+@using MkFw.Server.Users
+@inject ConnectionMapService MapSvc
+@inject IServiceScopeFactory ScopeFactory
+@inject HostGroupService Groups
+@inject AuthenticationStateProvider AuthState
+@inject NavigationManager Nav
+@inject IJSRuntime Js
+@inject ILogger<MapPage> Log
+@implements IAsyncDisposable
+@rendermode InteractiveServer
+
+<PageTitle>Карта связей — MK FW</PageTitle>
+
+<div class="map-page">
+    <div class="map-bar">
+        <span class="seg" role="group" aria-label="Режим">
+            <button type="button" class="@(_view == "now" ? "on" : null)" @onclick='() => SetViewAsync("now")'>Сейчас</button>
+            <button type="button" class="@(_view == "will" ? "on" : null)" @onclick='() => SetViewAsync("will")'>Станет</button>
+        </span>
+        <div class="field" style="margin:0;">
+            <label class="sr-only" for="map-period">Период</label>
+            <select id="map-period" class="input" @bind="_periodStr" @bind:after="ReloadAsync">
+                <option value="24">24 часа</option>
+                <option value="7">7 дней</option>
+                <option value="30">30 дней</option>
+            </select>
+        </div>
+        <div class="field" style="margin:0;">
+            <label class="sr-only" for="map-group">Группа</label>
+            <select id="map-group" class="input" @bind="_groupStr" @bind:after="OnGroupChangedAsync">
+                <option value="">Все группы</option>
+                @if (_groupIds.Count > 1)
+                {
+                    <option value="@MultiGroup">Несколько групп (@_groupIds.Count)</option>
+                }
+                @foreach (var g in _groups)
+                {
+                    <option value="@g.Id.ToString("D")">@g.Name</option>
+                }
+            </select>
+        </div>
+        <div class="field" style="margin:0;">
+            <label class="sr-only" for="map-port">Порт</label>
+            <input id="map-port" class="input" style="width:7rem;" placeholder="Порт" @bind="_portStr" @bind:event="onchange" @bind:after="ReloadAsync" />
+        </div>
+        <div class="field" style="margin:0;">
+            <label class="sr-only" for="map-host">Хост</label>
+            <input id="map-host" class="input" style="width:9rem;" placeholder="Поиск хоста" @bind="_hostSearch" @bind:event="onchange" @bind:after="ReloadAsync" />
+        </div>
+        <label class="field-check" style="margin:0;">
+            <input type="checkbox" checked="@_collapse" @onchange="OnCollapseChanged" />
+            Свернуть группы
+        </label>
+        <label class="field-check" style="margin:0;">
+            <input type="checkbox" checked="@_onlyDiff" @onchange="OnOnlyDiffChanged" />
+            Только «что отвалится»
+        </label>
+        @if (_filterHostId is not null)
+        {
+            <span class="map-chip">
+                Хост: @HostFilterLabel()
+                <button type="button" class="btn btn-secondary btn-sm" @onclick="ResetHostFilter">Сбросить</button>
+            </span>
+        }
+        <span class="map-legend">
+            <span><i style="background:#3fb67a"></i>разрешено</span>
+            <span><i style="background:#e5534b"></i>запрещено</span>
+            <span><i class="dash" style="background:#e0a030"></i>закроется</span>
+            <span><i style="background:#b8c7d9"></i>как есть</span>
+        </span>
+    </div>
+
+    <MapStatusBanners Graph="@_graph" View="@_view" Error="@_error" Ok="@_ok" />
+
+    <div class="map-wrap">
+        <div id="cy-map" class="map-cy"></div>
+        <aside class="map-side">
+            @if (_loading)
+            {
+                <p class="muted">Загрузка…</p>
+            }
+            else if (!string.IsNullOrEmpty(_graph?.EmptyReasonRu) && (_graph.Edges.Count == 0))
+            {
+                <h3>Нет данных</h3>
+                <p class="muted">@_graph.EmptyReasonRu</p>
+            }
+            else if (_sideHost is not null)
+            {
+                <MapHostSidePanel Node="@_sideHost" Graph="@_graph" View="@_view" CanCreate="@_canCreate"
+                                  Selected="@_portSelected" OnToggle="TogglePort"
+                                  OnExpandGroup="ExpandGroupAsync" OnClose="ClearSide" />
+            }
+            else if (_sideEdge is not null)
+            {
+                <MapEdgeSidePanel Edge="@_sideEdge" View="@_view" CanCreate="@_canCreate"
+                                  Selected="@_portSelected" OnToggle="TogglePort" OnClose="ClearSide" />
+            }
+            else
+            {
+                <h3>Как пользоваться</h3>
+                <p class="muted">Щелчок по узлу — связи хоста по портам. Щелчок по связи — порты. Выделение: Ctrl+щелчок или рамкой (Shift). Колесо — масштаб.</p>
+                <hr />
+                <h3>Выделено связей: @_selEdges.Count</h3>
+                <p class="muted">Портов с галочкой: @_portSelected.Count</p>
+            }
+
+            @if (_canCreate)
+            {
+                <p style="margin-top:12px;">
+                    <button type="button" class="btn btn-primary" disabled="@(_portSelected.Count == 0)" @onclick="OpenDraftsAsync">
+                        Создать правила…
+                    </button>
+                </p>
+                <p class="muted">Откроется окно как в «Сводке для правил». Ничего не применяется само.</p>
+            }
+        </aside>
+    </div>
+</div>
+
+<MapRuleDraftDialog @bind-Visible="@_draftsVisible"
+                    Drafts="@_drafts"
+                    DraftHostIds="@_draftHostIds"
+                    Hosts="@_draftHosts"
+                    Actor="@_actor"
+                    ActorRole="@_actorRole"
+                    Saved="OnDraftsSaved" />
+
+@code {
+    private const string MultiGroup = "multi";
+
+    private static readonly JsonSerializerOptions JsonOpts = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        PropertyNameCaseInsensitive = true,
+    };
+
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<MapPage>? _self;
+    private CancellationTokenSource? _cts;
+    private int _gen;
+    private bool _jsReady;
+    private bool _loading = true;
+    private string? _error;
+    private string? _ok;
+    private ConnectionMapGraph? _graph;
+    private string _view = "now";
+    private string _periodStr = "7";
+    private string _groupStr = "";
+    private string _portStr = "";
+    private string _hostSearch = "";
+    private bool _collapse;
+    private bool _collapseUserSet;
+    private bool _onlyDiff;
+    private Guid? _expandGroupId;
+    private Guid? _filterHostId;
+    private List<Guid> _groupIds = [];
+    private List<HostGroupListItem> _groups = [];
+    private string _actor = "";
+    private UserRole _actorRole = UserRole.ReadOnly;
+    private bool _canCreate;
+    private MapSideNode? _sideHost;
+    private MapSideEdge? _sideEdge;
+    private List<MapSideEdge> _selEdges = [];
+    private readonly HashSet<string> _portSelected = [];
+    private bool _draftsVisible;
+    private List<HostRuleDraft> _drafts = [];
+    private List<Guid?> _draftHostIds = [];
+    private List<(Guid Id, string Name)> _draftHosts = [];
+
+    protected override async Task OnInitializedAsync()
+    {
+        var auth = await AuthState.GetAuthenticationStateAsync();
+        _actor = auth.User.Identity?.Name ?? "";
+        _actorRole = PanelClaims.GetRole(auth.User) ?? UserRole.ReadOnly;
+        _canCreate = PanelPermissions.Has(_actorRole, PanelPermissions.HostsEdit)
+                     || PanelPermissions.Has(_actorRole, PanelPermissions.PoliciesEdit);
+        _groups = (await Groups.ListAsync()).ToList();
+        ApplyQueryString();
+        Nav.LocationChanged += OnLocationChanged;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _jsReady)
+        {
+            return;
+        }
+
+        try
+        {
+            _self = DotNetObjectReference.Create(this);
+            _module = await Js.InvokeAsync<IJSObjectReference>("import", "./js/map.js");
+            await _module.InvokeVoidAsync("init", _self, "cy-map");
+            _jsReady = true;
+            await ReloadAsync();
+        }
+        catch (Exception ex)
+        {
+            Log.LogError(ex, "Карта: не удалось запустить клиентскую часть");
+            _error = "Не удалось запустить карту в браузере. Обновите страницу; подробности — в журнале сервера.";
+            _loading = false;
+            StateHasChanged();
+        }
+    }
+
+    private void OnLocationChanged(object? sender, LocationChangedEventArgs e)
+    {
+        if (!Nav.ToBaseRelativePath(e.Location).StartsWith("map", StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        _ = InvokeAsync(async () =>
+        {
+            ApplyQueryString();
+            if (_jsReady)
+            {
+                await ReloadAsync();
+            }
+            else
+            {
+                StateHasChanged();
+            }
+        });
+    }
+
+    /// <summary>Фильтры из ссылки (при входе и при каждой навигации на /map).</summary>
+    private void ApplyQueryString()
+    {
+        var q = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(Nav.ToAbsoluteUri(Nav.Uri).Query);
+        _groupIds = [];
+        if (q.TryGetValue("group", out var gs))
+        {
+            foreach (var g in gs)
+            {
+                if (Guid.TryParse(g, out var gid) && !_groupIds.Contains(gid))
+                {
+                    _groupIds.Add(gid);
+                }
+            }
+        }
+
+        _groupStr = _groupIds.Count switch
+        {
+            0 => "",
+            1 => _groupIds[0].ToString("D"),
+            _ => MultiGroup,
+        };
+        _filterHostId = q.TryGetValue("host", out var h) && Guid.TryParse(h, out var hid) ? hid : null;
+        _view = q.TryGetValue("view", out var v) && v == "will" ? "will" : "now";
+        _onlyDiff = q.TryGetValue("diff", out var d) && (d == "1" || d == "true");
+    }
+
+    private async Task ReloadAsync()
+    {
+        _cts?.Cancel();
+        var cts = new CancellationTokenSource();
+        _cts = cts;
+        var gen = ++_gen;
+        _loading = true;
+        _error = null;
+        _ok = null;
+        _sideHost = null;
+        _sideEdge = null;
+        StateHasChanged();
+        try
+        {
+            var period = _periodStr switch
+            {
+                "30" => SummaryPeriod.Days30,
+                "24" => SummaryPeriod.Hours24,
+                _ => SummaryPeriod.Days7,
+            };
+            var query = new ConnectionMapQuery
+            {
+                Period = period,
+                GroupIds = _groupIds.Count > 0 ? _groupIds.ToList() : null,
+                HostId = _filterHostId,
+                Port = int.TryParse(_portStr, out var pv) && pv > 0 ? pv : null,
+                HostSearch = string.IsNullOrWhiteSpace(_hostSearch) ? null : _hostSearch,
+                CollapseGroups = _collapseUserSet ? _collapse : null,
+                ExpandGroupId = _expandGroupId,
+                OnlyClosing = _onlyDiff,
+            };
+            // Свой scope (свой DbContext) на каждый запрос: параллельные перезагрузки не делят контекст.
+            ConnectionMapGraph graph;
+            await using (var scope = ScopeFactory.CreateAsyncScope())
+            {
+                var svc = scope.ServiceProvider.GetRequiredService<ConnectionMapService>();
+                graph = await svc.BuildAsync(query, _actor, _actorRole, cts.Token);
+            }
+
+            if (gen != _gen)
+            {
+                return; // устаревший ответ
+            }
+
+            _graph = graph;
+            if (!_collapseUserSet)
+            {
+                _collapse = graph.CollapseApplied;
+            }
+
+            _portSelected.Clear();
+            if (_jsReady && _module is not null)
+            {
+                await _module.InvokeVoidAsync("setGraph", JsonSerializer.Serialize(graph, JsonOpts), _view);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // заменён более новым запросом
+        }
+        catch (Exception ex)
+        {
+            if (gen == _gen)
+            {
+                Log.LogError(ex, "Карта: не удалось построить граф");
+                _error = "Не удалось построить карту. Повторите попытку; подробности — в журнале сервера.";
+                _graph = null;
+            }
+        }
+        finally
+        {
+            if (gen == _gen)
+            {
+                _loading = false;
+                await InvokeAsync(StateHasChanged);
+            }
+        }
+    }
+
+    private async Task SetViewAsync(string v)
+    {
+        _view = v;
+        if (_module is not null)
+        {
+            await _module.InvokeVoidAsync("setViewMode", _view);
+        }
+    }
+
+    private async Task OnGroupChangedAsync()
+    {
+        if (_groupStr != MultiGroup)
+        {
+            _groupIds = Guid.TryParse(_groupStr, out var gid) ? [gid] : [];
+        }
+
+        await ReloadAsync();
+    }
+
+    private async Task OnCollapseChanged(ChangeEventArgs e)
+    {
+        _collapse = (bool)(e.Value ?? false);
+        _collapseUserSet = true;
+        _expandGroupId = null;
+        await ReloadAsync();
+    }
+
+    private async Task OnOnlyDiffChanged(ChangeEventArgs e)
+    {
+        _onlyDiff = (bool)(e.Value ?? false);
+        await ReloadAsync();
+    }
+
+    private async Task ExpandGroupAsync(Guid gid)
+    {
+        _collapse = true;
+        _collapseUserSet = true;
+        _expandGroupId = gid;
+        await ReloadAsync();
+    }
+
+    private string HostFilterLabel() =>
+        _graph?.Nodes.FirstOrDefault(n => n.HostId == _filterHostId)?.Label ?? "выбранный";
+
+    private void ResetHostFilter()
+    {
+        _filterHostId = null;
+        // Убираем ?host= из адреса: LocationChanged перечитает фильтры и перезагрузит граф.
+        Nav.NavigateTo(Nav.GetUriWithQueryParameter("host", (string?)null), replace: true);
+    }
+
+    private void ClearSide() => (_sideHost, _sideEdge) = (null, null);
+
+    private Task TogglePort((string Key, bool On) a)
+    {
+        if (a.On) _portSelected.Add(a.Key); else _portSelected.Remove(a.Key);
+        return Task.CompletedTask;
+    }
+
+    [JSInvokable]
+    public Task OnNodeClick(string json)
+    {
+        var n = JsonSerializer.Deserialize<MapSideNode>(json, JsonOpts);
+        if (n is not null && _graph?.Nodes.FirstOrDefault(x => x.Id == n.Id) is { } gn)
+        {
+            // Состав панели — из данных сервера, а не из присланного JS.
+            n.MonitorOnly = gn.MonitorOnly;
+            n.NowUnavailable = gn.NowUnavailable;
+            n.AmbiguousHosts = gn.AmbiguousHosts?.ToList() ?? n.AmbiguousHosts;
+        }
+
+        _sideHost = n;
+        _sideEdge = null;
+        return InvokeAsync(StateHasChanged);
+    }
+
+    [JSInvokable]
+    public Task OnEdgeClick(string json)
+    {
+        _sideEdge = JsonSerializer.Deserialize<MapSideEdge>(json, JsonOpts);
+        _sideHost = null;
+        return InvokeAsync(StateHasChanged);
+    }
+
+    [JSInvokable]
+    public Task OnSelectionChanged(string json)
+    {
+        _selEdges = JsonSerializer.Deserialize<List<MapSideEdge>>(json, JsonOpts) ?? [];
+        foreach (var p in _selEdges.SelectMany(e => e.Ports ?? []).Where(p => !p.IsOutbound))
+        {
+            _portSelected.Add(p.Key);
+        }
+
+        return InvokeAsync(StateHasChanged);
+    }
+
+    private async Task OpenDraftsAsync()
+    {
+        _error = null;
+        var ports = _graph is null ? [] : MapSvc.ResolvePortKeys(_graph, _portSelected);
+        var (drafts, hostIds) = MapDraftFactory.Build(ports);
+
+        if (drafts.Count == 0)
+        {
+            _error = "Выберите входящие порты (исходящие — следующий этап).";
+            return;
+        }
+
+        var ids = hostIds.OfType<Guid>().Distinct().ToList();
+        var names = new Dictionary<Guid, string>();
+        if (ids.Count > 0)
+        {
+            await using var scope = ScopeFactory.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<MkFwDbContext>();
+            names = await db.Hosts.AsNoTracking().Where(h => ids.Contains(h.Id))
+                .ToDictionaryAsync(h => h.Id, h => h.Hostname);
+        }
+
+        _drafts = drafts;
+        _draftHostIds = hostIds;
+        _draftHosts = ids.Select(id => (id, names.TryGetValue(id, out var nm) ? nm : id.ToString("D")[..8])).ToList();
+        _draftsVisible = true;
+    }
+
+    private Task OnDraftsSaved(string msg)
+    {
+        _ok = msg;
+        _portSelected.Clear();
+        return Task.CompletedTask;
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        Nav.LocationChanged -= OnLocationChanged;
+        _cts?.Cancel();
+        try
+        {
+            if (_module is not null)
+            {
+                await _module.InvokeVoidAsync("dispose");
+                await _module.DisposeAsync();
+            }
+        }
+        catch
+        {
+            // ignore
+        }
+
+        _self?.Dispose();
+    }
+}

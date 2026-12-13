@@ -1,4 +1,3 @@
-using System.Net;
 using MkFw.Contracts.Apply;
 using MkFw.Server.Data.Entities;
 
@@ -20,10 +19,16 @@ public static class ConnectionCoverage
             return CoverageMark.None;
         }
 
-        var covered = IsAllowed(compiled.Rules, protocol, localPort, remoteDisplay);
-        if (covered)
+        var match = MatchInbound(compiled.Rules, protocol, localPort, remoteDisplay);
+        if (match == true)
         {
             return CoverageMark.Covered;
+        }
+
+        if (match == false)
+        {
+            // Явный запрет (приоритет как в компиляторе/Windows).
+            return CoverageMark.WillClose;
         }
 
         if (inbound == InboundDefault.AsIs)
@@ -46,23 +51,18 @@ public static class ConnectionCoverage
         return hitsOwn ? CoverageMark.WillClose : CoverageMark.None;
     }
 
-    public static bool IsAllowed(
+    /// <summary>true — Allow, false — Deny/Block, null — нет совпадения.</summary>
+    public static bool? MatchInbound(
         IReadOnlyList<CompiledFirewallRule> rules,
         string protocol,
         int localPort,
         string remoteDisplay)
     {
         var proto = NormalizeProto(protocol);
-        foreach (var r in rules)
+        foreach (var r in rules.OrderBy(x => x.Priority))
         {
             if (!string.Equals(r.Direction, "In", StringComparison.OrdinalIgnoreCase)
                 && !string.Equals(r.Direction, nameof(RuleDirection.In), StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-
-            if (!string.Equals(r.Action, "Allow", StringComparison.OrdinalIgnoreCase)
-                && !string.Equals(r.Action, nameof(RuleAction.Allow), StringComparison.OrdinalIgnoreCase))
             {
                 continue;
             }
@@ -77,21 +77,43 @@ public static class ConnectionCoverage
                 continue;
             }
 
-            if (string.IsNullOrWhiteSpace(r.RemoteAddress))
+            if (!string.IsNullOrWhiteSpace(r.RemoteAddress)
+                && !SubnetCollapse.OverlapsCidr(remoteDisplay, r.RemoteAddress)
+                && !(SubnetCollapse.TryParseIp(remoteDisplay, out var ip)
+                     && CidrList.ContainsIp(r.RemoteAddress, ip)))
+            {
+                continue;
+            }
+
+            if (IsAllow(r.Action))
             {
                 return true;
             }
 
-            if (SubnetCollapse.OverlapsCidr(remoteDisplay, r.RemoteAddress)
-                || (SubnetCollapse.TryParseIp(remoteDisplay, out var ip)
-                    && CidrList.ContainsIp(r.RemoteAddress, ip)))
+            if (IsDeny(r.Action))
             {
-                return true;
+                return false;
             }
         }
 
-        return false;
+        return null;
     }
+
+    public static bool IsAllowed(
+        IReadOnlyList<CompiledFirewallRule> rules,
+        string protocol,
+        int localPort,
+        string remoteDisplay) =>
+        MatchInbound(rules, protocol, localPort, remoteDisplay) == true;
+
+    private static bool IsAllow(string? action) =>
+        string.Equals(action, "Allow", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(action, nameof(RuleAction.Allow), StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsDeny(string? action) =>
+        string.Equals(action, "Deny", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(action, nameof(RuleAction.Deny), StringComparison.OrdinalIgnoreCase)
+        || string.Equals(action, "Block", StringComparison.OrdinalIgnoreCase);
 
     private static bool ProtocolMatches(string? ruleProto, string connProto)
     {

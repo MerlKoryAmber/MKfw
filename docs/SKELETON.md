@@ -1,6 +1,6 @@
 # SKELETON — структурная карта MK FW
 
-Актуально: 13.12.2026 МСК · стадия: **этап 5c — поэтапная выкатка** (влит в main, 0.9.4); этапы 3–5b — в main.
+Актуально: 13.12.2026 МСК · стадия: **этап 5d — карта связей** (влит в main, 0.10.1); этапы 3–5c — в main.
 Читать перед задачей, обновлять перед push (§6, `push-docs.mdc`). Код прав — скелет чинить.
 
 ## Файлы и роли
@@ -11,10 +11,11 @@
 | `.cursor/rules/*.mdc` | Выжимки правил для Cursor |
 | `.claude/settings.json`, `.claude/hooks/graphify-gate.ps1` | Хук: широкий поиск по коду — через graphify |
 | `tools/rehydrate.ps1` | Срез проекта в начале сессии |
+| `tools/graphify.ps1` | Обёртка graphify (обход «uv trampoline» в песочнице Cursor) |
 | `tools/publish.ps1` | Агенты → **MSI/RPM/DEB** (+ `.sha256`) → `server-linux-x64/agents/{rid,packages}/` |
 | `tools/.cache/` | Кэш nFPM (вне git) |
 | `global.json` | SDK 10.0.405, `rollForward: latestFeature` |
-| `Directory.Build.props` | `net10.0`, Nullable, анализаторы, **Version 0.8.3** |
+| `Directory.Build.props` | `net10.0`, Nullable, анализаторы, **Version 0.10.0** |
 | `dotnet-tools.json` | `dotnet-ef` 10.0.16, **`wix` 5.0.2** |
 | `MkFw.sln` | Решение: Contracts / Server / Agent / Tests |
 | `src/MkFw.Contracts` | DTO агента + **`Apply/`** (компилятор, CIDR/порты, **`NftRulesetBuilder`**) |
@@ -29,7 +30,7 @@
 | `src/MkFw.Server/Audit` | Журнал аудита + фильтры/CSV + очистка по сроку |
 | `src/MkFw.Server/Settings` | Реестр + сервис (Панель / **Вход через AD** / Агенты / Статистика / Применение / Политики) |
 | `src/MkFw.Server/Agents` | Enroll/poll/renew/state/netstats/**desired/apply-result/confirm**, mTLS, токены, хосты |
-| `src/MkFw.Server/Agents/Apply` | `HostApplyService` (+ `.Preview`, `.Lifecycle`) — правила хоста, предпросмотр, заморозка, выкатка; **5a:** `EffectiveHostConfigService` (итоговые правила и переопределения с источником), `HostGroupMembershipService` / `HostGroupService` / `HostTagService` (группы: статически, теги, ОС; порядок), `PolicyService` (политики, назначения, затронутые хосты, «Применить на N»), `NetObjectService` (объекты адресов/сервисов), `ConnectionSummaryService` + `SubnetCollapse` + `ConnectionCoverage` (сводка соединений по IP/портам → черновики правил) |
+| `src/MkFw.Server/Agents/Apply` | `HostApplyService` (+ `.Preview`, `.Lifecycle`) — правила хоста, предпросмотр, заморозка, выкатка; **5a:** `EffectiveHostConfigService`, группы/политики/объекты, `ConnectionSummaryService` + `SubnetCollapse` + `ConnectionCoverage`; **5d:** `ConnectionMapService` / `ConnectionMapGraphBuilder` / `ConnectionMapEndpoint` — граф связей для `/map` |
 | `src/MkFw.Server/Agents/Monitoring` | `HostStateService`, `NetStatsService`, `RuleDiff`, retention |
 | `src/MkFw.Server/Pages/Account` | Razor Pages: `/login`, `/account/logout` |
 | `src/MkFw.Agent` | Worker + `configure` + чтение + netstats + **применение nft `inet mkfw`** |
@@ -103,6 +104,7 @@ SQLite `DataDir/mkfw.db`, WAL. Миграции: … `AddHostRules`, `AddHostDes
 | `apply.management_addresses` | пусто |
 | `apply.management_ports` | `22,9090` |
 | `apply.confirm_window_seconds` | 60 (15…600) |
+| `map.collapse_threshold` / `map.max_edges` | 150 / 3000 |
 
 Конфиг до старта (`MkFw`): `PanelPort`, `AgentPort`, `PanelCertificatePath`/`KeyPath`, `DataDir`, `DevPasswordlessLogin`.
 
@@ -113,6 +115,7 @@ SQLite `DataDir/mkfw.db`, WAL. Миграции: … `AddHostRules`, `AddHostDes
 | `/` | Главная |
 | `/hosts`, `/hosts/{id}` | Список + карточка: Сводка / **Применение** / Правила / Порты / Статистика / Журнал |
 | `/hosts/add` | Токен + пакеты |
+| `/map` | **Карта связей** (Cytoscape; «Сейчас/Станет», черновики правил) |
 | `/tokens` | Токены |
 | `/network-stats` | Связи всех хостов |
 | `/settings` | Только Admin; группы вкл. «Вход через AD» |
@@ -128,4 +131,8 @@ SQLite `DataDir/mkfw.db`, WAL. Миграции: … `AddHostRules`, `AddHostDes
 
 **Политики и группы (этап 5a):** сущности `HostGroup` (Order — приоритет; членство: статически ∪ теги ∪ ОС; переопределения Mode / InboundDefault / NetStats / HostRulesEnabled, null = не задано), `HostTag`, `NetObject` (Addresses / Service), `Policy` + `PolicyRule` (объекты или значения) + `PolicyAssignment` (политика ↔ группа). Итоговый набор хоста = правила политик его групп (по порядку групп) + правила карточки (если включены: хост → верхняя группа → `policy.host_rules_enabled`). Переопределения: хост → верхняя группа с заданным значением → общие настройки; «входящие по умолчанию» — хост → группа → самое строгое из политик → «как есть». Выкатка — «Выкатить на N хостов…» в карточке политики (этап 5c, ниже). Страницы `/policies`, `/groups`, `/objects`; вкладка карточки хоста «Сводка для правил».
 
+**Карта связей (этап 5d):** страница `/map`, JS `wwwroot/js/map.js`, lib `wwwroot/lib/{cytoscape,cytoscape-fcose,cose-base,layout-base}`; агрегация на сервере (`ConnectionMapService`); настройки группы «Карта связей».
+
 **Выкатка (этап 5c):** сущности `Rollout` (политика, снимок хеша политики, размер порции, статус Running / WaitingApproval / Paused / Completed / Cancelled, причина паузы, `AfterPilotsApproved`, `LastActor`, `Revision` — маркер конкурентности) и `RolloutHost` (этап 0 = пробные, 1..k = порции; Queued / Sent / Applied / Failed / TimedOut / Skipped / Superseded; `RequestedVersion`; `HostId` SetNull + снимок `HostName`). Код в `Agents/Apply`: `RolloutService` (запуск, «Продолжить», «Повторить на сбойных», «Отменить»; своя DI-область на вызов), `RolloutMutations`, `RolloutProgressor` (шаг выкатки, хеш политики, diff на порцию), `RolloutSender` (условный захват Queued→Sent + `HostApplyService.RequestApplyAsync`), `RolloutSentProbe` (итог по `Host.AppliedVersion`/`ApplyStatus`, таймаут), `RolloutGate` (семафор), `RolloutWorker` (фон, 5 с + пробуждение сигналом). Настройки `rollout.batch_size`, `rollout.host_timeout_seconds`. Страницы `/rollouts`, `/rollouts/{id}`, окно `RolloutStartDialog`.
+
+**Карта связей (этап 5d):** `Agents/Apply`: `ConnectionMapService` (батч-загрузка, фильтры в SQL, граф), `ConnectionMapGraphBuilder` + `ConnectionMapNodeBuilder` (ребро = пара узлов + направление, порты внутри; свёртка приватных в /24 и /64, «Интернет», «Служебные», «Локальные адреса канала», «неоднозначно: N хостов»), `ConnectionMapEndpoint` (классификация адресов), `ConnectionMapHostContext` + `…Cache` (контекст хоста: «Сейчас» из замороженного `HostDesiredStates`, «Станет» из итогового набора; кэш ≤30 с по отпечатку), `ConnectionCoverage` (оценка разрешено/запрещено с учётом явных запретов — общая с «Сводкой для правил»). UI: `Components/Pages/MapPage.razor` (`/map?group=…&host=…&view=will&diff=1`), `MapHostSidePanel`, `MapEdgeSidePanel`, `MapRuleDraftDialog` + `MapDraftFactory`, `MapStatusBanners`; JS — `wwwroot/js/map.js` (модуль, `IJSObjectReference`); библиотеки — `wwwroot/lib/` (cytoscape, cytoscape-fcose, cose-base, layout-base; MIT, `README.md` с версиями). Настройки `map.collapse_threshold`, `map.max_edges`. Образец UI — `docs/design/map-demo-5d.html`.
