@@ -1,14 +1,18 @@
 # Handoff — MK FW
 
-## 13.12.2026 ~16:05 МСК — сертификат панели раунд 2: РЕАЛИЗОВАНО НО НЕ ПРИНЯТО — ветка, без push
+## 13.12.2026 ~16:20 МСК — сертификат панели раунд 3: РЕАЛИЗОВАНО НО НЕ ПРИНЯТО — ветка, без push
 
-**Срез:** Cursor-строитель, ветка `feature/settings-users-cert`, версия **0.11.1**, `dist/0.11.1/`. ТЗ `docs/cursor/TASK-cursor-settings-users-cert-round2.md`, отчёт `docs/agent_reports/settings-users-cert/REPORT.md` (раздел «Раунд 2»). Стенд/лаба/main/push — не трогали.
+**Срез:** Cursor-строитель, ветка `feature/settings-users-cert`, версия **0.11.2**, `dist/0.11.2/`. ТЗ `docs/cursor/TASK-cursor-settings-users-cert-round3.md`, отчёт `docs/agent_reports/settings-users-cert/REPORT.md` (раздел «Раунд 3»). Стенд/лаба/main/push — не трогали.
 
-**Сделано (р.2):** пароль PFX в `PanelCertificatePendingApply` до Confirm; ActorGuard первой строкой; цепочка/лист PEM; reject в UI; LoadStored с причиной; Kestrel `PanelHttpsExtensions`; LOW (SslContext cache, 600/700, SemaphoreSlim, тексты, tabs scroll). Тесты Round2: 9; полный suite 311+1 skip; build 0/0.
+**Сделано (р.3):** причина upload-not-applied + время в singleton `PanelCertificateProvider`; битый install не валит старт (Program try/catch + TryLoadInstall→null); Revert проверяет цель до удаления upload; `MutateGate` singleton; Replace — очередь Dispose без Cancel; system reject без дубля на старте; тонкий scrollbar вкладок; удалён тавтологичный Pending-тест. Тесты Round3: 7; полный suite — см. REPORT.
 
 **Хвосты:** живая загрузка на стенде — владелец; верификация — Claude Code (§26).
 
 **Не делать:** push/мерж/деплой без команды.
+
+## 13.12.2026 ~16:05 МСК — сертификат панели раунд 2: РЕАЛИЗОВАНО НО НЕ ПРИНЯТО — ветка, без push (архив)
+
+**Срез:** версия **0.11.1**, `dist/0.11.1/`. ТЗ round2. См. раунд 3 выше.
 
 ## 13.12.2026 ~15:50 МСК — пользователи в настройках + сертификат панели: РЕАЛИЗОВАНО НО НЕ ПРИНЯТО — ветка (архив р.1)
 

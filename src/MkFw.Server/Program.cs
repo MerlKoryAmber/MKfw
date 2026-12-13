@@ -48,20 +48,34 @@ var pki = PkiBootstrap.Ensure(mkfwOptions.DataDir);
 builder.Services.AddSingleton(pki);
 
 // Сертификат панели: приоритет после старта БД — загруженный > install > встроенный.
-// До миграции — install (если задан) или встроенный; Kestrel читает через селектор.
+// До миграции — install (если задан) или встроенный; битый install не валит старт.
 var panelCertProvider = new PanelCertificateProvider(pki.ServerCertificate);
+string? panelInstallBootstrapError = null;
 if (!string.IsNullOrWhiteSpace(mkfwOptions.PanelCertificatePath))
 {
-    var installLoaded = PanelCertificateLoader.Load(
-        mkfwOptions.PanelCertificatePath,
-        mkfwOptions.PanelCertificateKeyPath
-            ?? throw new InvalidOperationException("Задан MkFw:PanelCertificatePath, но не задан MkFw:PanelCertificateKeyPath."));
-    panelCertProvider.Replace(new PanelCertificateInfo
+    try
     {
-        Certificate = installLoaded.Certificate,
-        Chain = installLoaded.Chain,
-        Source = PanelCertSource.Install,
-    });
+        if (string.IsNullOrWhiteSpace(mkfwOptions.PanelCertificateKeyPath))
+        {
+            throw new InvalidOperationException(
+                "Задан MkFw:PanelCertificatePath, но не задан MkFw:PanelCertificateKeyPath.");
+        }
+
+        var installLoaded = PanelCertificateLoader.Load(
+            mkfwOptions.PanelCertificatePath,
+            mkfwOptions.PanelCertificateKeyPath);
+        panelCertProvider.Replace(new PanelCertificateInfo
+        {
+            Certificate = installLoaded.Certificate,
+            Chain = installLoaded.Chain,
+            Source = PanelCertSource.Install,
+        });
+    }
+    catch (Exception ex)
+    {
+        // Самоблокировка панели недопустима — остаёмся на встроенном до LoadStored.
+        panelInstallBootstrapError = ex.Message;
+    }
 }
 
 builder.Services.AddSingleton(panelCertProvider);
@@ -208,6 +222,13 @@ var app = builder.Build();
 var logger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("Startup");
 logger.LogInformation("DataDir={DataDir}; PanelPort={PanelPort}; AgentPort={AgentPort}",
     mkfwOptions.DataDir, mkfwOptions.PanelPort, mkfwOptions.AgentPort);
+
+if (!string.IsNullOrWhiteSpace(panelInstallBootstrapError))
+{
+    logger.LogWarning(
+        "Сертификат установки панели не загружен при bootstrap — встроенный до LoadStored: {Error}",
+        panelInstallBootstrapError);
+}
 
 using (var scope = app.Services.CreateScope())
 {

@@ -8,7 +8,7 @@ public sealed partial class PanelCertificateService
 {
     public async Task LoadStoredAsync(CancellationToken cancellationToken = default)
     {
-        _uploadNotAppliedReasonRu = null;
+        provider.ClearUploadNotApplied();
 
         var metaRaw = await settings.GetStringAsync(MetaKey, cancellationToken).ConfigureAwait(false);
         PanelCertMeta? meta = null;
@@ -40,7 +40,7 @@ public sealed partial class PanelCertificateService
                         logger.LogWarning("{Message}", expiredMsg);
                         _activeWarningRu =
                             $"Срок действия загруженного сертификата истёк ({loaded.NotAfter:dd.MM.yyyy}).";
-                        await WriteRejectAsync("system", expiredMsg, loaded.Thumbprint, cancellationToken)
+                        await WriteSystemRejectIfChangedAsync(expiredMsg, loaded.Thumbprint, cancellationToken)
                             .ConfigureAwait(false);
                     }
 
@@ -63,24 +63,68 @@ public sealed partial class PanelCertificateService
             }
         }
 
-        FallBackToInstallOrBuiltin();
+        await FallBackToInstallOrBuiltinAsync(cancellationToken).ConfigureAwait(false);
     }
 
     private async Task FailUploadedAsync(string reason, string? thumbprint, CancellationToken cancellationToken)
     {
         var message = "загруженный сертификат не применён при старте: " + reason;
-        _uploadNotAppliedReasonRu = message;
-        await WriteRejectAsync("system", message, thumbprint, cancellationToken).ConfigureAwait(false);
+        provider.SetUploadNotApplied(message);
+        await WriteSystemRejectIfChangedAsync(message, thumbprint, cancellationToken).ConfigureAwait(false);
     }
 
-    private void FallBackToInstallOrBuiltin()
+    /// <summary>
+    /// system reject только при смене причины (истёкший / повреждённый — не дублировать на каждом старте).
+    /// </summary>
+    private async Task WriteSystemRejectIfChangedAsync(
+        string reasonRu,
+        string? thumbprint,
+        CancellationToken cancellationToken)
     {
-        var install = TryLoadInstall(options.Value);
+        var truncated = TruncateAudit(reasonRu);
+        if (string.Equals(provider.LastSystemRejectReasonRu, truncated, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        // После рестарта процесса — сверка с журналом (не только последняя чужая запись).
+        var recent = await audit.QueryAsync(
+                new AuditQuery
+                {
+                    Actor = "system",
+                    Action = AuditActions.PanelCertReject,
+                    Target = thumbprint,
+                    PageSize = 20,
+                },
+                cancellationToken)
+            .ConfigureAwait(false);
+
+        if (recent.Items.Any(e => string.Equals(e.After, truncated, StringComparison.Ordinal)))
+        {
+            provider.RememberSystemReject(truncated);
+            return;
+        }
+
+        await WriteRejectAsync("system", reasonRu, thumbprint, cancellationToken).ConfigureAwait(false);
+        provider.RememberSystemReject(truncated);
+    }
+
+    private async Task FallBackToInstallOrBuiltinAsync(CancellationToken cancellationToken)
+    {
+        var install = TryLoadInstall(options.Value, out var installError);
         if (install is not null)
         {
             provider.Replace(install);
             RefreshActiveWarning(provider.Current);
             return;
+        }
+
+        if (!string.IsNullOrWhiteSpace(installError))
+        {
+            var msg = "сертификат установки не загружен при старте: " + installError;
+            logger.LogWarning("{Message}", msg);
+            await WriteSystemRejectIfChangedAsync(msg, thumbprint: null, cancellationToken)
+                .ConfigureAwait(false);
         }
 
         provider.Replace(new PanelCertificateInfo

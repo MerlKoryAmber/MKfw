@@ -108,7 +108,7 @@ SQLite `DataDir/mkfw.db`, WAL. Миграции: … `AddHostRules`, `AddHostDes
 
 Конфиг до старта (`MkFw`): `PanelPort`, `AgentPort`, `PanelCertificatePath`/`KeyPath`, `DataDir`, `DevPasswordlessLogin`.
 
-**Сертификат панели (8443):** `Pki/PanelCertificateProvider` + `PanelCertificateService` (загрузка PFX/PEM, проверки, hot-swap); Kestrel — `TlsHandshakeCallbackOptions`. Приоритет: uploaded (`pki/panel-upload.*` + `panel.cert.meta` / `panel.cert.pfx_password`) → install (`PanelCertificatePath`) → builtin. UI — вкладка `/settings?tab=panel_cert` (`PanelCertificatePanel`). Агенты 8444 — всегда `PkiBootstrap.ServerCertificate`.
+**Сертификат панели (8443):** `Pki/PanelCertificateProvider` (singleton: текущий cert, причина «upload не применён», `MutateGate`, очередь Dispose) + `PanelCertificateService` (scoped; загрузка PFX/PEM, проверки, hot-swap); Kestrel — `TlsHandshakeCallbackOptions`. Приоритет: uploaded (`pki/panel-upload.*` + `panel.cert.meta` / `panel.cert.pfx_password`) → install (`PanelCertificatePath`) → builtin. Битый install не валит старт (лог + журнал + builtin). UI — вкладка `/settings?tab=panel_cert` (`PanelCertificatePanel`). Агенты 8444 — всегда `PkiBootstrap.ServerCertificate`.
 
 ## Панель (этап 3)
 

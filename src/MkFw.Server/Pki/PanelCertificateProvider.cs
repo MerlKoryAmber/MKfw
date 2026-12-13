@@ -6,12 +6,22 @@ namespace MkFw.Server.Pki;
 /// <summary>
 /// Текущий сертификат панели (порт 8443). Kestrel читает через селектор — подмена без перезапуска.
 /// Канал агентов (8444) этим провайдером не пользуется.
+/// Singleton: причина «загруженный не применён», общая блокировка apply/revert, очередь Dispose.
 /// </summary>
 public sealed class PanelCertificateProvider
 {
     private PanelCertificateInfo _current;
     private readonly object _gate = new();
-    private CancellationTokenSource? _retireCts;
+    private string? _uploadNotAppliedReasonRu;
+    private DateTimeOffset? _uploadNotAppliedAt;
+    private string? _lastSystemRejectReasonRu;
+    private readonly List<PanelCertificateInfo> _pendingRetire = new();
+
+    /// <summary>Общий gate для Apply/Revert — один на процесс, не на scoped-сервис.</summary>
+    public SemaphoreSlim MutateGate { get; } = new(1, 1);
+
+    /// <summary>Задержка Dispose прежнего uploaded-сертификата (тесты могут укоротить).</summary>
+    public TimeSpan RetireDelay { get; set; } = TimeSpan.FromSeconds(30);
 
     public PanelCertificateProvider(X509Certificate2 builtinCertificate)
     {
@@ -35,6 +45,80 @@ public sealed class PanelCertificateProvider
         }
     }
 
+    /// <summary>Почему загруженный не действует (старт / повреждение) — видно из любого scope.</summary>
+    public string? UploadNotAppliedReasonRu
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _uploadNotAppliedReasonRu;
+            }
+        }
+    }
+
+    public DateTimeOffset? UploadNotAppliedAt
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _uploadNotAppliedAt;
+            }
+        }
+    }
+
+    /// <summary>Число отложенных Dispose (для тестов двойной подмены).</summary>
+    public int PendingRetireCount
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _pendingRetire.Count;
+            }
+        }
+    }
+
+    public void SetUploadNotApplied(string reasonRu)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(reasonRu);
+        lock (_gate)
+        {
+            _uploadNotAppliedReasonRu = reasonRu;
+            _uploadNotAppliedAt = DateTimeOffset.UtcNow;
+        }
+    }
+
+    public void ClearUploadNotApplied()
+    {
+        lock (_gate)
+        {
+            _uploadNotAppliedReasonRu = null;
+            _uploadNotAppliedAt = null;
+        }
+    }
+
+    /// <summary>Последняя причина system reject (дедуп в процессе + сверка с журналом).</summary>
+    public string? LastSystemRejectReasonRu
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _lastSystemRejectReasonRu;
+            }
+        }
+    }
+
+    public void RememberSystemReject(string reasonRu)
+    {
+        lock (_gate)
+        {
+            _lastSystemRejectReasonRu = reasonRu;
+        }
+    }
+
     public X509Certificate2 GetServerCertificate() => Current.Certificate;
 
     public SslStreamCertificateContext GetSslContext()
@@ -52,21 +136,15 @@ public sealed class PanelCertificateProvider
         ArgumentNullException.ThrowIfNull(next.Certificate);
 
         PanelCertificateInfo previous;
-        CancellationTokenSource? oldCts;
-        CancellationTokenSource retireCts;
         lock (_gate)
         {
             previous = _current;
-            oldCts = _retireCts;
-            retireCts = new CancellationTokenSource();
-            _retireCts = retireCts;
             _current = BuildInfo(next);
         }
 
         // Прежний сертификат не Dispose сразу — текущие рукопожатия могут ещё держать контекст.
-        oldCts?.Cancel();
-        oldCts?.Dispose();
-        ScheduleRetire(previous, retireCts.Token);
+        // Двойная подмена за RetireDelay: каждая версия уходит в очередь сама, без Cancel прошлой.
+        ScheduleRetire(previous);
     }
 
     private static PanelCertificateInfo BuildInfo(PanelCertificateInfo next)
@@ -88,7 +166,7 @@ public sealed class PanelCertificateProvider
         };
     }
 
-    private static void ScheduleRetire(PanelCertificateInfo previous, CancellationToken token)
+    private void ScheduleRetire(PanelCertificateInfo previous)
     {
         // Встроенный и install живут весь процесс (Program / PkiBootstrap).
         if (previous.Source is PanelCertSource.Builtin or PanelCertSource.Install)
@@ -96,15 +174,21 @@ public sealed class PanelCertificateProvider
             return;
         }
 
+        lock (_gate)
+        {
+            _pendingRetire.Add(previous);
+        }
+
+        var delay = RetireDelay;
         _ = Task.Run(async () =>
         {
             try
             {
-                await Task.Delay(TimeSpan.FromSeconds(30), token).ConfigureAwait(false);
+                await Task.Delay(delay).ConfigureAwait(false);
             }
-            catch (OperationCanceledException)
+            catch
             {
-                return;
+                // Delay не отменяется — сюда не попадаем; защита от неожиданного.
             }
 
             try
@@ -115,6 +199,13 @@ public sealed class PanelCertificateProvider
             {
                 // best-effort
             }
-        }, CancellationToken.None);
+            finally
+            {
+                lock (_gate)
+                {
+                    _pendingRetire.Remove(previous);
+                }
+            }
+        });
     }
 }

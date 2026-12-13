@@ -125,3 +125,63 @@ build 0/0; test 311+1 skip; 9 тестов Round2 + откат 6 ключевы�
 
 ### 👀 Требует ручной проверки
 Вкладка «Сертификат панели»: SAN-confirm с паролем PFX → после F5 отпечаток тот же; отказ проверки в журнале; вкладки настроек в одну строку с прокруткой.
+
+---
+
+## Раунд 3 (13.12.2026 ~16:20 МСК)
+
+**Роль:** Cursor-строитель  
+**Ветка:** `feature/settings-users-cert` (поверх `7fef672`)  
+**Версия:** **0.11.2**  
+**ТЗ:** `docs/cursor/TASK-cursor-settings-users-cert-round3.md`
+
+### Graphify
+
+**Сработал ли `tools\graphify.ps1`:** **да** (`query` / `explain` / `path` / `update .`).  
+После `update .`: граф **5917** nodes / **12580** edges.
+
+### Сделано (MEDIUM / LOW)
+
+1. **MEDIUM:** причина «загруженный не применён» (+ время) в singleton `PanelCertificateProvider`; scoped-сервис читает оттуда.  
+2. **MEDIUM:** битый install не валит старт (`Program` try/catch; `TryLoadInstall` → null + журнал); `RevertToBuiltinAsync` сначала выбирает цель (install/builtin), потом удаляет upload.  
+3. **LOW:** `MutateGate` на provider (общий для scope); `Replace` — очередь Dispose без `Cancel`; PEM→PFX→`LoadStored` тест; system `panel.cert.reject` без дубля (память provider + журнал по Target); удалён `Pending_apply_retains_password_after_form_clear`; тонкий scrollbar вкладок.
+
+### Откат новых тестов (падают без исправления)
+
+| # | Тест | Откат | Итог |
+|---|------|-------|------|
+| 1 | `Upload_not_applied_reason_visible_in_new_scope` | не писать причину в singleton | **FAIL as expected** (`Assert.NotNull` → null) |
+| 2 | `Corrupt_install_falls_back_to_builtin_without_throw` | `TryLoadInstall` снова бросает | **FAIL as expected** (`CryptographicException`) |
+| 3 | `Revert_checks_install_before_deleting_upload` | то же (throw до/вместо builtin) | **FAIL as expected** (`CryptographicException`) |
+| 4 | `Parallel_apply_from_two_scopes_serializes_on_singleton_gate` | локальный `SemaphoreSlim` в Apply | **FAIL as expected** («не должен пройти мимо занятого singleton MutateGate») |
+| 5 | `Replace_double_swap_schedules_both_retires` | `Cancel` прошлой retire-задачи | **FAIL as expected** (`Assert.ThrowsAny` — Dispose потерян) |
+| 6 | `Pem_stored_as_pfx_loadstored_same_thumbprint` | PEM пишется как PEM, не PFX | **FAIL as expected** (`Assert.True` PFX exists → False) |
+| 7 | `Expired_uploaded_reject_not_duplicated_on_second_load` | всегда `WriteReject` | **FAIL as expected** (Expected 1 / Actual 2) |
+
+После откатов код восстановлен; повторный прогон Round3 — зелёный.
+
+### Проверки (сырые числа)
+
+| Шаг | Результат |
+|-----|-----------|
+| `dotnet build MkFw.sln -c Release` | **0 Warning(s), 0 Error(s)** |
+| `dotnet test MkFw.sln -c Release` | **Failed: 0, Passed: 317, Skipped: 1, Total: 318** (~1 m 8 s) |
+| из них `PanelCertificateRound3Tests` | **Passed: 7, Failed: 0** |
+| `PanelCertificateRound2Tests` | **Passed: 8** (был 9; тавтологичный удалён) |
+| `tools\publish.ps1` | **exit 0**, `dist/0.11.2/` (повтор после очистки старых `dist/*` — на диске было ~20 МБ свободно) |
+
+### Publish
+- `dist/0.11.2/server-linux-x64`
+- `dist/0.11.2/agent-linux-x64`, `agent-win-x64`
+- пакеты MSI/RPM/DEB + `.sha256`
+
+### Хвосты
+- Живая загрузка сертификата на стенде — владелец.  
+- Верификация не автором — Claude Code (§26).  
+- Место на диске C: — старые `dist/0.*` съели ~15 ГБ; при publish чистить неактуальные артефакты.
+
+### ✅ Проверено автоматически
+build 0/0; test 317+1 skip; 7 тестов Round3 + откат всех 7; publish `dist/0.11.2/`; graphify обёртка ок.
+
+### 👀 Требует ручной проверки
+Вкладка «Сертификат панели»: после F5 видна причина, если загруженный не применён; битый install-cert на стенде — сервер стартует на встроенном; тонкая полоса прокрутки вкладок.

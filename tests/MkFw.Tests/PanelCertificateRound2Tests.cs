@@ -285,29 +285,6 @@ public sealed class PanelCertificateRound2Tests : IClassFixture<MkFwWebApplicati
         }
     }
 
-    [Fact]
-    public void Pending_apply_retains_password_after_form_clear()
-    {
-        var password = "keep-me";
-        var pfx = MakePfx(password, "panel.example.local");
-        var svc = CreateService(NewPkiDir()).Svc;
-        var validated = svc.ValidatePfx(pfx, password, "wrong.host");
-        Assert.True(validated.Ok, validated.ErrorRu);
-        Assert.True(validated.SanMismatchWarning);
-
-        var pending = new PanelCertificatePendingApply
-        {
-            Validated = validated,
-            IsPfx = true,
-            PfxBytes = pfx,
-            PfxPassword = password,
-        };
-        var formPassword = string.Empty; // finally ApplyAsync
-        Assert.Equal(string.Empty, formPassword);
-        Assert.Equal(password, pending.PfxPassword);
-        validated.Certificate?.Dispose();
-    }
-
     private (IPanelCertificateService Svc, PanelCertificateProvider Provider, PkiBootstrap Pki) CreateService(
         string pkiDir,
         PkiBootstrap? reusePki = null)

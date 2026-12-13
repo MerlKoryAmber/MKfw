@@ -75,11 +75,9 @@ public sealed partial class PanelCertificateService(
     public static string MetaKey => SettingRegistry.PanelCertMetaKey;
     public static string PfxPasswordKey => SettingRegistry.PanelCertPfxPasswordKey;
 
-    private readonly SemaphoreSlim _mutateGate = new(1, 1);
-    private string? _uploadNotAppliedReasonRu;
     private string? _activeWarningRu;
 
-    public string? UploadNotAppliedReasonRu => _uploadNotAppliedReasonRu;
+    public string? UploadNotAppliedReasonRu => provider.UploadNotAppliedReasonRu;
 
     public string? ActiveWarningRu => _activeWarningRu;
 
@@ -209,7 +207,7 @@ public sealed partial class PanelCertificateService(
             throw new InvalidOperationException(validated.ErrorRu ?? "Сертификат не прошёл проверку.");
         }
 
-        await _mutateGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await provider.MutateGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             var cert = validated.Certificate;
@@ -265,7 +263,7 @@ public sealed partial class PanelCertificateService(
                 UploadedAt = uploadedAt,
             });
 
-            _uploadNotAppliedReasonRu = null;
+            provider.ClearUploadNotApplied();
             RefreshActiveWarning(provider.Current);
 
             await audit.WriteAsync(
@@ -278,7 +276,7 @@ public sealed partial class PanelCertificateService(
         }
         finally
         {
-            _mutateGate.Release();
+            provider.MutateGate.Release();
         }
     }
 
@@ -291,17 +289,17 @@ public sealed partial class PanelCertificateService(
                 db, actorLogin, actorRole, PanelPermissions.SettingsEdit, cancellationToken)
             .ConfigureAwait(false);
 
-        await _mutateGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await provider.MutateGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            ClearUploadFiles(pki.PkiDirectory);
-            await settings.SetAsync(PfxPasswordKey, string.Empty, actorLogin, actorRole, cancellationToken)
-                .ConfigureAwait(false);
-
-            var install = TryLoadInstall(options.Value);
+            // Сначала убедиться, что цель возврата загружается — иначе не трогаем файлы upload.
+            var install = TryLoadInstall(options.Value, out var installError);
+            PanelCertificateInfo target;
+            PanelCertMeta meta;
             if (install is not null)
             {
-                var metaInstall = new PanelCertMeta
+                target = install;
+                meta = new PanelCertMeta
                 {
                     Source = nameof(PanelCertSource.Install),
                     Format = "pem",
@@ -309,13 +307,22 @@ public sealed partial class PanelCertificateService(
                     Subject = install.Certificate.Subject,
                     NotAfterUtc = install.Certificate.NotAfter.ToUniversalTime(),
                 };
-                await settings.SetAsync(MetaKey, JsonSerializer.Serialize(metaInstall), actorLogin, actorRole, cancellationToken)
-                    .ConfigureAwait(false);
-                provider.Replace(install);
             }
             else
             {
-                var meta = new PanelCertMeta
+                if (!string.IsNullOrWhiteSpace(installError))
+                {
+                    logger.LogWarning(
+                        "Возврат: сертификат установки не загружен ({Error}) — используем встроенный",
+                        installError);
+                }
+
+                target = new PanelCertificateInfo
+                {
+                    Certificate = pki.ServerCertificate,
+                    Source = PanelCertSource.Builtin,
+                };
+                meta = new PanelCertMeta
                 {
                     Source = nameof(PanelCertSource.Builtin),
                     Format = "",
@@ -323,16 +330,16 @@ public sealed partial class PanelCertificateService(
                     Subject = pki.ServerCertificate.Subject,
                     NotAfterUtc = pki.ServerCertificate.NotAfter.ToUniversalTime(),
                 };
-                await settings.SetAsync(MetaKey, JsonSerializer.Serialize(meta), actorLogin, actorRole, cancellationToken)
-                    .ConfigureAwait(false);
-                provider.Replace(new PanelCertificateInfo
-                {
-                    Certificate = pki.ServerCertificate,
-                    Source = PanelCertSource.Builtin,
-                });
             }
 
-            _uploadNotAppliedReasonRu = null;
+            ClearUploadFiles(pki.PkiDirectory);
+            await settings.SetAsync(PfxPasswordKey, string.Empty, actorLogin, actorRole, cancellationToken)
+                .ConfigureAwait(false);
+            await settings.SetAsync(MetaKey, JsonSerializer.Serialize(meta), actorLogin, actorRole, cancellationToken)
+                .ConfigureAwait(false);
+            provider.Replace(target);
+
+            provider.ClearUploadNotApplied();
             RefreshActiveWarning(provider.Current);
 
             await audit.WriteAsync(
@@ -345,7 +352,7 @@ public sealed partial class PanelCertificateService(
         }
         finally
         {
-            _mutateGate.Release();
+            provider.MutateGate.Release();
         }
     }
 
@@ -399,23 +406,38 @@ public sealed partial class PanelCertificateService(
         }
     }
 
-    private static PanelCertificateInfo? TryLoadInstall(MkFwOptions opts)
+    /// <summary>
+    /// Загрузка сертификата установки. Ошибка → null + текст (старт не валим).
+    /// </summary>
+    private static PanelCertificateInfo? TryLoadInstall(MkFwOptions opts, out string? errorRu)
     {
+        errorRu = null;
         if (string.IsNullOrWhiteSpace(opts.PanelCertificatePath))
         {
             return null;
         }
 
-        var keyPath = opts.PanelCertificateKeyPath
-            ?? throw new InvalidOperationException(
-                "Задан MkFw:PanelCertificatePath, но не задан MkFw:PanelCertificateKeyPath.");
-        var loaded = PanelCertificateLoader.Load(opts.PanelCertificatePath, keyPath);
-        return new PanelCertificateInfo
+        if (string.IsNullOrWhiteSpace(opts.PanelCertificateKeyPath))
         {
-            Certificate = loaded.Certificate,
-            Chain = loaded.Chain,
-            Source = PanelCertSource.Install,
-        };
+            errorRu = "задан путь к сертификату установки, но не задан путь к ключу";
+            return null;
+        }
+
+        try
+        {
+            var loaded = PanelCertificateLoader.Load(opts.PanelCertificatePath, opts.PanelCertificateKeyPath);
+            return new PanelCertificateInfo
+            {
+                Certificate = loaded.Certificate,
+                Chain = loaded.Chain,
+                Source = PanelCertSource.Install,
+            };
+        }
+        catch (Exception ex)
+        {
+            errorRu = ex.Message;
+            return null;
+        }
     }
 
     private static string TruncateAudit(string text) =>
