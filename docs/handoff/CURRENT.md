@@ -238,7 +238,7 @@
 
 | Агент | Задача | Ветка | Файлы |
 |-------|--------|-------|-------|
-| — | Свободно (сертификат влит); следующая — карта, `fix/map-ui` | — | — |
+| Cursor | Карта: вид как в образце, панель по щелчку (ТЗ `docs/cursor/TASK-cursor-stage5d-round3.md`) | `fix/map-ui` | Pages/Map*, wwwroot/js/map.js, mk.css, ConnectionMap* |
 | Claude | Ревью раунда 3, выкладка 0.5.1, lab188 (docker-порты + снятие) | `feature/stage3-apply-linux` | не автор |
 
 **Старт следующего агента:** `tools\rehydrate.ps1` → этот файл → `docs/agent_reports/stage3/REPORT.md` (§ Раунд 3) → ревью/lab188 (не автор кода). Коммит — по команде владельца.
