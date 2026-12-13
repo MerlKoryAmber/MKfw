@@ -1,6 +1,6 @@
 # SKELETON — структурная карта MK FW
 
-Актуально: 13.12.2026 МСК · стадия: **этап 5d — карта связей** (ветка `feature/stage5d-map`, 0.10.0); 5c и ранее — в main.
+Актуально: 13.12.2026 МСК · стадия: **этап 5d — карта связей** (влит в main, 0.10.1); этапы 3–5c — в main.
 Читать перед задачей, обновлять перед push (§6, `push-docs.mdc`). Код прав — скелет чинить.
 
 ## Файлы и роли
@@ -11,6 +11,7 @@
 | `.cursor/rules/*.mdc` | Выжимки правил для Cursor |
 | `.claude/settings.json`, `.claude/hooks/graphify-gate.ps1` | Хук: широкий поиск по коду — через graphify |
 | `tools/rehydrate.ps1` | Срез проекта в начале сессии |
+| `tools/graphify.ps1` | Обёртка graphify (обход «uv trampoline» в песочнице Cursor) |
 | `tools/publish.ps1` | Агенты → **MSI/RPM/DEB** (+ `.sha256`) → `server-linux-x64/agents/{rid,packages}/` |
 | `tools/.cache/` | Кэш nFPM (вне git) |
 | `global.json` | SDK 10.0.405, `rollForward: latestFeature` |
@@ -133,3 +134,5 @@ SQLite `DataDir/mkfw.db`, WAL. Миграции: … `AddHostRules`, `AddHostDes
 **Карта связей (этап 5d):** страница `/map`, JS `wwwroot/js/map.js`, lib `wwwroot/lib/{cytoscape,cytoscape-fcose,cose-base,layout-base}`; агрегация на сервере (`ConnectionMapService`); настройки группы «Карта связей».
 
 **Выкатка (этап 5c):** сущности `Rollout` (политика, снимок хеша политики, размер порции, статус Running / WaitingApproval / Paused / Completed / Cancelled, причина паузы, `AfterPilotsApproved`, `LastActor`, `Revision` — маркер конкурентности) и `RolloutHost` (этап 0 = пробные, 1..k = порции; Queued / Sent / Applied / Failed / TimedOut / Skipped / Superseded; `RequestedVersion`; `HostId` SetNull + снимок `HostName`). Код в `Agents/Apply`: `RolloutService` (запуск, «Продолжить», «Повторить на сбойных», «Отменить»; своя DI-область на вызов), `RolloutMutations`, `RolloutProgressor` (шаг выкатки, хеш политики, diff на порцию), `RolloutSender` (условный захват Queued→Sent + `HostApplyService.RequestApplyAsync`), `RolloutSentProbe` (итог по `Host.AppliedVersion`/`ApplyStatus`, таймаут), `RolloutGate` (семафор), `RolloutWorker` (фон, 5 с + пробуждение сигналом). Настройки `rollout.batch_size`, `rollout.host_timeout_seconds`. Страницы `/rollouts`, `/rollouts/{id}`, окно `RolloutStartDialog`.
+
+**Карта связей (этап 5d):** `Agents/Apply`: `ConnectionMapService` (батч-загрузка, фильтры в SQL, граф), `ConnectionMapGraphBuilder` + `ConnectionMapNodeBuilder` (ребро = пара узлов + направление, порты внутри; свёртка приватных в /24 и /64, «Интернет», «Служебные», «Локальные адреса канала», «неоднозначно: N хостов»), `ConnectionMapEndpoint` (классификация адресов), `ConnectionMapHostContext` + `…Cache` (контекст хоста: «Сейчас» из замороженного `HostDesiredStates`, «Станет» из итогового набора; кэш ≤30 с по отпечатку), `ConnectionCoverage` (оценка разрешено/запрещено с учётом явных запретов — общая с «Сводкой для правил»). UI: `Components/Pages/MapPage.razor` (`/map?group=…&host=…&view=will&diff=1`), `MapHostSidePanel`, `MapEdgeSidePanel`, `MapRuleDraftDialog` + `MapDraftFactory`, `MapStatusBanners`; JS — `wwwroot/js/map.js` (модуль, `IJSObjectReference`); библиотеки — `wwwroot/lib/` (cytoscape, cytoscape-fcose, cose-base, layout-base; MIT, `README.md` с версиями). Настройки `map.collapse_threshold`, `map.max_edges`. Образец UI — `docs/design/map-demo-5d.html`.

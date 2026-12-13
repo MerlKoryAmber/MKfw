@@ -196,7 +196,7 @@ IP стендов, хосты, логины, shared secret, токены — н�
 - **Перекрёстная верификация (§1, §4).** Код от Cursor проверяет Claude Code и наоборот; автор себе «принято» не ставит.
 - **Подпись в коммитах.** Трейлер `Co-Authored-By` агента сохранять — по нему видно, чей коммит.
 - **Пути.** Локально репо в `C:\Code\fw`. В правилах ссылаться относительными путями от корня репо.
-- **Hooks Claude Code.** `.claude/settings.json` гоняет `.claude/hooks/graphify-gate.ps1` на Grep/Glob/Bash (широкий обзор кода — только через graphify). Нет `graphify` в PATH — сообщить человеку, хуки не выключать молча.
+- **Hooks Claude Code.** `.claude/settings.json` гоняет `.claude/hooks/graphify-gate.ps1` на Grep/Glob/Bash (широкий обзор кода — только через graphify). Нет `graphify` в PATH — сообщить человеку, хуки не выключать молча. Если `graphify` падает с «uv trampoline failed to canonicalize script path» (так в песочнице Cursor) — обёртка `tools\graphify.ps1` (тот же набор команд через Python окружения инструмента).
 
 ## 27. Ничего руками на серверах — всё через продукт
 

@@ -18,7 +18,7 @@ alwaysApply: true
 5. Коммиты точечные, **без** `git add .`; push кода — только по команде Merl.
 6. **Перед любым push** — `README.md` (если нужно), **`CHANGELOG.md`**, **`docs/handoff/CURRENT.md`**, при смене структуры — **`docs/SKELETON.md`**. Правило: `push-docs.mdc`.
 7. Время — **МСК (UTC+3)**. Всё по-русски.
-8. Сначала код/docs репо и **graphify** (`graphify query/explain/path`), не выдумывать (§16, §22).
+8. Сначала код/docs репо и **graphify** (`graphify query/explain/path`), не выдумывать (§16, §22). У Cursor `graphify` напрямую падает («uv trampoline failed to canonicalize script path») — вызывать через обёртку: `powershell -NoProfile -ExecutionPolicy Bypass -File tools\graphify.ps1 query "…"` (и `explain`, `path`, после правок — `update .`).
 9. UI панели — §21: русские подписи, пояснения, checkbox/radio/select; без браузерных диалогов.
 10. После install стек сразу рабочий (`admin`/`admin`, без lab-IP) — `install-ready.mdc`.
 11. Отчёт — `✅ Проверено автоматически` + `👀 Требует ручной проверки` (§11).
