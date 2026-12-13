@@ -28,7 +28,9 @@ public sealed class HostAdminService(
 
         var hosts = await db.Hosts.AsNoTracking()
             .Include(h => h.Certificates)
+            .ThenInclude(c => c.EnrollToken)
             .Include(h => h.Tags)
+            .Include(h => h.EnrollToken)
             .OrderBy(h => h.Hostname)
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
@@ -53,7 +55,9 @@ public sealed class HostAdminService(
 
         var host = await db.Hosts.AsNoTracking()
             .Include(h => h.Certificates)
+            .ThenInclude(c => c.EnrollToken)
             .Include(h => h.Tags)
+            .Include(h => h.EnrollToken)
             .FirstOrDefaultAsync(h => h.Id == hostId, cancellationToken)
             .ConfigureAwait(false);
         return host is null
@@ -147,7 +151,8 @@ public sealed class HostAdminService(
         return new HostDashboardStats(
             Online: items.Count(i => i.Status == HostConnectionStatus.Online),
             Offline: items.Count(i => i.Status == HostConnectionStatus.Offline),
-            Revoked: items.Count(i => i.Status == HostConnectionStatus.Revoked));
+            Revoked: items.Count(i => i.Status == HostConnectionStatus.Revoked),
+            PendingApproval: items.Count(i => i.ApprovalState == ApprovalState.Pending || i.HasPendingReenroll));
     }
 
     public string GetCaFingerprint() => issuer.GetCaFingerprintSha256Hex();
@@ -164,23 +169,10 @@ public sealed class HostAdminService(
             return configured;
         }
 
-        if (string.IsNullOrWhiteSpace(requestHost))
-        {
-            return $"127.0.0.1:{agentPort}";
-        }
-
-        var host = requestHost.Trim();
-        if (host.Contains(':', StringComparison.Ordinal) && !host.StartsWith('['))
-        {
-            // host:panelPort → заменить порт на агентский, если указан
-            var lastColon = host.LastIndexOf(':');
-            if (lastColon > 0 && int.TryParse(host[(lastColon + 1)..], out _))
-            {
-                host = host[..lastColon];
-            }
-        }
-
-        return $"{host}:{agentPort}";
+        _ = requestHost;
+        _ = agentPort;
+        throw new InvalidOperationException(
+            "Задайте адрес сервера для агентов в «Настройки → Агенты». Из заголовка браузера адрес не берётся.");
     }
 
     private async Task<HostListItem> ToListItemAsync(
@@ -238,9 +230,39 @@ public sealed class HostAdminService(
             .OrderByDescending(c => c.NotAfterUtc)
             .FirstOrDefault();
 
+        var hasPendingReenroll = host.Certificates.Any(c => c.RevokedAtUtc is null && c.IsPendingReplacement);
+        var pendingApps = host.Certificates
+            .Where(c => c.RevokedAtUtc is null
+                        && (c.IsPendingReplacement || host.ApprovalState == ApprovalState.Pending))
+            .GroupBy(c => c.ApplicationId == Guid.Empty ? c.Thumbprint : c.ApplicationId.ToString("D"))
+            .Select(g => g.OrderByDescending(c => c.IssuedAtUtc).ThenByDescending(c => c.RequestedAtUtc).First())
+            .OrderByDescending(c => c.RequestedAtUtc ?? c.IssuedAtUtc)
+            .Select(c =>
+            {
+                var lastPoll = c.LastPolledAtUtc;
+                var pollStatus = lastPoll is null || now - lastPoll.Value > offlineAfter
+                    ? HostConnectionStatus.Offline
+                    : HostConnectionStatus.Online;
+                return new HostPendingApplication(
+                    Thumbprint: c.Thumbprint,
+                    RequestedHostname: c.RequestedHostname ?? "",
+                    RequestedOsName: c.RequestedOsName ?? "",
+                    RequestedOsVersion: c.RequestedOsVersion ?? "",
+                    RequestedAgentVersion: c.RequestedAgentVersion ?? "",
+                    RequestedIpAddresses: IpAddressesJson.Deserialize(c.RequestedIpAddresses ?? "[]"),
+                    RequestedAtUtc: c.RequestedAtUtc ?? c.IssuedAtUtc,
+                    TokenName: c.EnrollToken?.Name ?? host.EnrollToken?.Name,
+                    IsReplacement: c.IsPendingReplacement,
+                    CertThumbprint: c.Thumbprint,
+                    LastPolledAtUtc: lastPoll,
+                    PollStatus: pollStatus);
+            })
+            .ToList();
         return new HostListItem(
             Id: host.Id,
             Hostname: host.Hostname,
+            ApprovalState: host.ApprovalState,
+            EnrollTokenName: host.EnrollToken?.Name,
             OsFamily: host.OsFamily,
             OsName: host.OsName,
             OsVersion: host.OsVersion,
@@ -273,7 +295,9 @@ public sealed class HostAdminService(
             NetStatsSourceRu: null,
             HostRulesEnabled: true,
             HostRulesEnabledSourceRu: null,
-            GroupDetails: []);
+            GroupDetails: [],
+            HasPendingReenroll: hasPendingReenroll,
+            PendingApplications: pendingApps);
     }
 }
 
@@ -287,6 +311,8 @@ public enum HostConnectionStatus
 public sealed record HostListItem(
     Guid Id,
     string Hostname,
+    ApprovalState ApprovalState,
+    string? EnrollTokenName,
     OsFamily OsFamily,
     string OsName,
     string OsVersion,
@@ -319,6 +345,22 @@ public sealed record HostListItem(
     string? NetStatsSourceRu = null,
     bool HostRulesEnabled = true,
     string? HostRulesEnabledSourceRu = null,
-    IReadOnlyList<Apply.HostGroupMembershipInfo>? GroupDetails = null);
+    IReadOnlyList<Apply.HostGroupMembershipInfo>? GroupDetails = null,
+    bool HasPendingReenroll = false,
+    IReadOnlyList<HostPendingApplication>? PendingApplications = null);
 
-public sealed record HostDashboardStats(int Online, int Offline, int Revoked);
+public sealed record HostPendingApplication(
+    string Thumbprint,
+    string RequestedHostname,
+    string RequestedOsName,
+    string RequestedOsVersion,
+    string RequestedAgentVersion,
+    string[] RequestedIpAddresses,
+    DateTimeOffset RequestedAtUtc,
+    string? TokenName,
+    bool IsReplacement,
+    string CertThumbprint,
+    DateTimeOffset? LastPolledAtUtc = null,
+    HostConnectionStatus PollStatus = HostConnectionStatus.Offline);
+
+public sealed record HostDashboardStats(int Online, int Offline, int Revoked, int PendingApproval);

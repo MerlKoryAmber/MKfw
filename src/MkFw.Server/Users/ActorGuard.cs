@@ -66,4 +66,33 @@ public static class ActorGuard
 
         return actor.Role;
     }
+
+    public static async Task RequireAdminAsync(
+        MkFwDbContext db,
+        string actorLogin,
+        UserRole claimedRole,
+        CancellationToken cancellationToken)
+    {
+        if (claimedRole != UserRole.Admin)
+        {
+            throw new PanelAccessException("Нужна роль Администратор.");
+        }
+
+        if (string.IsNullOrWhiteSpace(actorLogin))
+        {
+            throw new PanelAccessException("Нужна роль Администратор.");
+        }
+
+        var login = actorLogin.Trim();
+        var actor = await db.Users.AsNoTracking()
+            .Where(x => x.Login == login)
+            .Select(x => new { x.Role, x.IsDisabled })
+            .FirstOrDefaultAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        if (actor is null || actor.IsDisabled || actor.Role != UserRole.Admin)
+        {
+            throw new PanelAccessException("Нужна роль Администратор.");
+        }
+    }
 }

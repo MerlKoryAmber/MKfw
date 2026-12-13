@@ -3,20 +3,19 @@ using MkFw.Server.Audit;
 using MkFw.Server.Auth;
 using MkFw.Server.Data;
 using MkFw.Server.Data.Entities;
-using MkFw.Server.Settings;
 using MkFw.Server.Users;
 
 namespace MkFw.Server.Agents;
 
 public sealed class EnrollTokenService(
     MkFwDbContext db,
-    ISettingsService settings,
-    IAuditService audit)
+    IAuditService audit,
+    IEnrollTokenProtector protector,
+    AgentEnrollPackageService packages)
 {
     public async Task<(EnrollToken Entity, string RawToken)> CreateAsync(
         string actorLogin,
         UserRole actorRole,
-        EnrollTokenKind kind,
         string name,
         int? maxUses,
         int? validDays,
@@ -31,40 +30,18 @@ public sealed class EnrollTokenService(
         }
 
         var now = DateTimeOffset.UtcNow;
-        int uses;
-        DateTimeOffset expires;
-        if (kind == EnrollTokenKind.Single)
-        {
-            uses = 1;
-            var ttlMin = await settings.GetIntAsync(SettingRegistry.AgentEnrollTokenTtlMinutesKey, cancellationToken)
-                .ConfigureAwait(false);
-            expires = now.AddMinutes(ttlMin);
-        }
-        else
-        {
-            if (maxUses is null or < 1)
-            {
-                throw new ArgumentException("Для группового токена укажите число хостов (≥ 1).");
-            }
-
-            var maxDays = await settings.GetIntAsync(SettingRegistry.AgentEnrollGroupTokenMaxDaysKey, cancellationToken)
-                .ConfigureAwait(false);
-            var days = validDays ?? maxDays;
-            if (days < 1 || days > maxDays)
-            {
-                throw new ArgumentException($"Срок группового токена: от 1 до {maxDays} дн.");
-            }
-
-            uses = maxUses.Value;
-            expires = now.AddDays(days);
-        }
+        var uses = maxUses is null or < 1 ? 0 : maxUses.Value;
+        var expires = validDays is null or < 1
+            ? EnrollTokenRules.PerpetualExpiresUtc
+            : now.AddDays(validDays.Value);
 
         var raw = TokenHash.CreateRawToken();
         var entity = new EnrollToken
         {
             Id = Guid.NewGuid(),
-            Kind = kind,
+            Kind = EnrollTokenKind.Group,
             TokenHash = TokenHash.Sha256Hex(raw),
+            TokenProtected = protector.Protect(raw),
             Name = name.Trim(),
             CreatedBy = actorLogin.Trim(),
             CreatedAtUtc = now,
@@ -75,11 +52,13 @@ public sealed class EnrollTokenService(
         db.EnrollTokens.Add(entity);
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
 
+        var usesLabel = uses == 0 ? "без лимита" : uses.ToString();
+        var expLabel = validDays is null or < 1 ? "бессрочно" : expires.ToString("O");
         await audit.WriteAsync(
                 actorLogin,
                 AuditActions.EnrollTokenCreate,
                 entity.Id.ToString("D"),
-                after: $"{kind}; name={entity.Name}; maxUses={entity.MaxUses}; expires={expires:O}",
+                after: $"name={entity.Name}; maxUses={usesLabel}; expires={expLabel}",
                 cancellationToken: cancellationToken)
             .ConfigureAwait(false);
 
@@ -109,6 +88,7 @@ public sealed class EnrollTokenService(
 
         token.RevokedAtUtc = DateTimeOffset.UtcNow;
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        packages.PurgeTokenFiles(token.Id);
         await audit.WriteAsync(
                 actorLogin,
                 AuditActions.EnrollTokenRevoke,
@@ -118,11 +98,16 @@ public sealed class EnrollTokenService(
             .ConfigureAwait(false);
     }
 
+    public async Task<EnrollToken?> GetAsync(Guid tokenId, CancellationToken cancellationToken = default) =>
+        await db.EnrollTokens.AsNoTracking()
+            .FirstOrDefaultAsync(t => t.Id == tokenId, cancellationToken)
+            .ConfigureAwait(false);
+
     public async Task<IReadOnlyList<EnrollToken>> ListActiveAsync(CancellationToken cancellationToken = default)
     {
         var now = DateTimeOffset.UtcNow;
         return await db.EnrollTokens.AsNoTracking()
-            .Where(t => t.RevokedAtUtc == null && t.ExpiresAtUtc >= now && t.UsedCount < t.MaxUses)
+            .Where(t => t.RevokedAtUtc == null && t.ExpiresAtUtc > now && (t.MaxUses == 0 || t.UsedCount < t.MaxUses))
             .OrderByDescending(t => t.CreatedAtUtc)
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);

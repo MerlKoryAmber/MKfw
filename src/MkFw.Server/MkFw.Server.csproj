@@ -6,6 +6,14 @@
 
   <ItemGroup>
     <ProjectReference Include="..\MkFw.Contracts\MkFw.Contracts.csproj" />
+    <ProjectReference Include="..\MkFw.MsiPatch\MkFw.MsiPatch.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Include="..\..\installer\linux\**\*"
+             Link="installer\linux\%(RecursiveDir)%(Filename)%(Extension)"
+             CopyToOutputDirectory="PreserveNewest"
+             CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

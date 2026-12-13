@@ -209,7 +209,7 @@ public sealed class AgentSecurityFixesTests : IClassFixture<MkFwWebApplicationFa
     {
         await using var scope = _factory.Services.CreateAsyncScope();
         return await scope.ServiceProvider.GetRequiredService<EnrollTokenService>()
-            .CreateAsync("admin", UserRole.Admin, EnrollTokenKind.Single, name + "-" + Guid.NewGuid().ToString("N")[..6], null, null);
+            .CreateAsync("admin", UserRole.Admin, name + "-" + Guid.NewGuid().ToString("N")[..6], null, null);
     }
 
     private async Task<(EnrollResponse Enroll, string CertPem, ECDsa Key)> EnrollAsync(string raw, string mid, string hostname)
@@ -220,6 +220,12 @@ public sealed class AgentSecurityFixesTests : IClassFixture<MkFwWebApplicationFa
         var body = await resp.Content.ReadAsStringAsync();
         Assert.True(resp.IsSuccessStatusCode, body);
         var enroll = JsonSerializer.Deserialize<EnrollResponse>(body, JsonOptions)!;
+        await using (var scope = _factory.Services.CreateAsyncScope())
+        {
+            await scope.ServiceProvider.GetRequiredService<HostApprovalService>()
+                .ApproveAsync([enroll.HostId], "admin", UserRole.Admin);
+        }
+
         return (enroll, enroll.CertificatePem, key);
     }
 }

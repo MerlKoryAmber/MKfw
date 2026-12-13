@@ -1,9 +1,11 @@
+using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using MkFw.Contracts.Agent;
 using MkFw.Server.Audit;
 using MkFw.Server.Data;
 using MkFw.Server.Data.Entities;
+using MkFw.Server.Pki;
 using MkFw.Server.Settings;
 
 namespace MkFw.Server.Agents;
@@ -15,11 +17,13 @@ public sealed class EnrollService(
     AgentCertificateIssuer issuer,
     AgentCertStatusCache certCache,
     LastSeenStore lastSeen,
-    EnrollRateLimiter rateLimiter)
+    EnrollRateLimiter rateLimiter,
+    PkiBootstrap pki)
 {
     public async Task<EnrollResponse> EnrollAsync(
         EnrollRequest request,
         string? clientIp,
+        X509Certificate2? clientCert,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -56,10 +60,7 @@ public sealed class EnrollService(
             .FirstOrDefaultAsync(t => t.TokenHash == tokenHash, cancellationToken)
             .ConfigureAwait(false);
 
-        if (token is null
-            || token.RevokedAtUtc is not null
-            || token.ExpiresAtUtc < now
-            || token.UsedCount >= token.MaxUses)
+        if (token is null || !EnrollTokenRules.IsValid(token, now))
         {
             throw new AgentProtocolException("Токен регистрации недействителен.")
             {
@@ -80,22 +81,22 @@ public sealed class EnrollService(
         var jitter = await settings.GetIntAsync(SettingRegistry.AgentPollJitterPercentKey, cancellationToken)
             .ConfigureAwait(false);
 
-        // Порядок (аудит безопасности 1b, H1): сначала всё, что может упасть без записи в БД
-        // (CSR, выпуск сертификата), затем ОДНА транзакция: списание токена → изменения хоста → журнал.
-        // Кэш сертификатов меняется только после коммита. Отказ на любом шаге — в БД ничего.
-        var isReenroll = existing is not null;
+        var provenThumb = "";
+        var proven = existing is not null
+                     && EnrollOwnership.TryProve(clientCert, pki, certCache, existing, out provenThumb);
+        var rotateNow = proven && !existing!.IsRevoked && existing.ApprovalState == ApprovalState.Approved;
         var hostId = existing?.Id ?? Guid.NewGuid();
         var issued = issuer.IssueFromCsr(request.CsrPem, hostId, lifetime);
 
-        var revokedThumbs = new List<string>();
+        var pendingReplacement = false;
         await using (var tx = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false))
         {
             var tokenId = token.Id;
             var consumed = await db.EnrollTokens
                 .Where(t => t.Id == tokenId
                             && t.RevokedAtUtc == null
-                            && t.ExpiresAtUtc >= now
-                            && t.UsedCount < t.MaxUses)
+                            && t.ExpiresAtUtc > now
+                            && (t.MaxUses == 0 || t.UsedCount < t.MaxUses))
                 .ExecuteUpdateAsync(
                     s => s.SetProperty(t => t.UsedCount, t => t.UsedCount + 1)
                           .SetProperty(t => t.LastUsedAtUtc, now),
@@ -125,54 +126,43 @@ public sealed class EnrollService(
                     AgentVersion = string.Empty,
                     Mode = HostMode.MonitorOnly,
                     EnrolledAtUtc = now,
+                    ApprovalState = ApprovalState.Pending,
                 };
                 db.Hosts.Add(host);
             }
             else
             {
                 host = existing;
-                // Флаг «возможен клон» ставит CloneDetector, когда после этой перерегистрации кто-то
-                // придёт со старым сертификатом. Сама перерегистрация (переустановка) флаг снимает.
-                host.DuplicateSuspected = false;
 
-                if (host.IsRevoked)
+                if (rotateNow)
                 {
-                    await audit.WriteAsync("agent", AuditActions.HostReenroll, host.Id.ToString("D"),
-                            before: "отозван", after: $"снят отзыв повторной регистрацией; token={token.Name}",
-                            cancellationToken: cancellationToken)
-                        .ConfigureAwait(false);
-                    host.IsRevoked = false;
-                    host.RevokedAtUtc = null;
-                    host.RevokedBy = null;
+                    ApplyIdentity(host, request, osFamily, token.Id, now);
+                    host.DuplicateSuspected = false;
                 }
-
-                foreach (var old in host.Certificates.Where(c => c.RevokedAtUtc is null))
+                else
                 {
-                    old.RevokedAtUtc = now;
-                    revokedThumbs.Add(old.Thumbprint);
+                    pendingReplacement = true;
+                    if (host.ApprovalState == ApprovalState.Rejected)
+                    {
+                        host.ApprovalState = ApprovalState.Pending;
+                    }
                 }
             }
 
-            var beforeIdentity = isReenroll
-                ? JsonSerializer.Serialize(new { host.Hostname, host.OsVersion, host.IpAddresses, host.AgentVersion })
-                : null;
-
-            host.Hostname = request.Hostname.Trim();
-            host.OsFamily = osFamily;
-            host.OsName = (request.OsName ?? string.Empty).Trim();
-            host.OsVersion = (request.OsVersion ?? string.Empty).Trim();
-            host.IpAddresses = IpAddressesJson.Serialize(request.IpAddresses);
-            host.AgentVersion = (request.AgentVersion ?? string.Empty).Trim();
-            host.LastSeenAtUtc = now;
-
-            if (beforeIdentity is not null)
+            var appId = Guid.NewGuid();
+            var issuedAt = now;
+            if (rotateNow)
             {
-                var afterIdentity = JsonSerializer.Serialize(new { host.Hostname, host.OsVersion, host.IpAddresses, host.AgentVersion });
-                if (!string.Equals(beforeIdentity, afterIdentity, StringComparison.Ordinal))
+                var current = host.Certificates.FirstOrDefault(c =>
+                    string.Equals(c.Thumbprint, provenThumb, StringComparison.OrdinalIgnoreCase));
+                if (current is not null)
                 {
-                    await audit.WriteAsync("agent", AuditActions.HostIdentityChange, host.Id.ToString("D"),
-                            before: beforeIdentity, after: afterIdentity, cancellationToken: cancellationToken)
-                        .ConfigureAwait(false);
+                    appId = current.ApplicationId != Guid.Empty ? current.ApplicationId : Guid.NewGuid();
+                    current.ApplicationId = appId;
+                    if (current.IssuedAtUtc >= issuedAt)
+                    {
+                        issuedAt = current.IssuedAtUtc.AddTicks(1);
+                    }
                 }
             }
 
@@ -180,16 +170,30 @@ public sealed class EnrollService(
             {
                 Thumbprint = issued.Thumbprint,
                 HostId = host.Id,
+                ApplicationId = appId,
                 SerialNumber = issued.SerialNumber,
                 NotBeforeUtc = issued.NotBeforeUtc,
                 NotAfterUtc = issued.NotAfterUtc,
-                IssuedAtUtc = now,
+                IssuedAtUtc = issuedAt,
                 RevokedAtUtc = null,
+                IsPendingReplacement = pendingReplacement,
+                RequestedHostname = request.Hostname.Trim(),
+                RequestedOsFamily = osFamily.ToString(),
+                RequestedOsName = (request.OsName ?? string.Empty).Trim(),
+                RequestedOsVersion = (request.OsVersion ?? string.Empty).Trim(),
+                RequestedAgentVersion = (request.AgentVersion ?? string.Empty).Trim(),
+                RequestedIpAddresses = IpAddressesJson.Serialize(request.IpAddresses),
+                RequestedAtUtc = now,
+                EnrollTokenId = token.Id,
             });
 
-            await audit.WriteAsync("agent", isReenroll ? AuditActions.HostReenroll : AuditActions.HostEnroll,
+            var kind = existing is null ? AuditActions.HostEnroll : AuditActions.HostReenroll;
+            var proofLabel = existing is null ? "" : (rotateNow ? "proof=mtls" : "proof=none; pending_replacement");
+            await audit.WriteAsync(
+                    "agent",
+                    kind,
                     host.Id.ToString("D"),
-                    after: $"token={token.Name}; hostname={host.Hostname}; machineId={host.MachineId}",
+                    after: $"token={token.Name}; hostname={request.Hostname.Trim()}; {proofLabel}",
                     cancellationToken: cancellationToken)
                 .ConfigureAwait(false);
 
@@ -197,13 +201,12 @@ public sealed class EnrollService(
             await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
         }
 
-        foreach (var thumb in revokedThumbs)
+        certCache.Upsert(issued.Thumbprint, hostId, pendingReplacement);
+        if (rotateNow)
         {
-            certCache.Remove(thumb);
+            lastSeen.Touch(hostId, now);
         }
 
-        certCache.Upsert(issued.Thumbprint, hostId);
-        lastSeen.Touch(hostId, now);
         return new EnrollResponse
         {
             HostId = hostId,
@@ -214,6 +217,23 @@ public sealed class EnrollService(
         };
     }
 
+    private static void ApplyIdentity(
+        Data.Entities.Host host,
+        EnrollRequest request,
+        OsFamily osFamily,
+        Guid tokenId,
+        DateTimeOffset now)
+    {
+        host.Hostname = request.Hostname.Trim();
+        host.OsFamily = osFamily;
+        host.OsName = (request.OsName ?? string.Empty).Trim();
+        host.OsVersion = (request.OsVersion ?? string.Empty).Trim();
+        host.IpAddresses = IpAddressesJson.Serialize(request.IpAddresses);
+        host.AgentVersion = (request.AgentVersion ?? string.Empty).Trim();
+        host.EnrollTokenId = tokenId;
+        host.LastSeenAtUtc = now;
+    }
+
     private static bool TryParseOsFamily(string? raw, out OsFamily family)
     {
         family = OsFamily.Linux;
@@ -222,11 +242,6 @@ public sealed class EnrollService(
             return false;
         }
 
-        if (Enum.TryParse(raw.Trim(), ignoreCase: true, out family))
-        {
-            return true;
-        }
-
-        return false;
+        return Enum.TryParse(raw.Trim(), ignoreCase: true, out family);
     }
 }

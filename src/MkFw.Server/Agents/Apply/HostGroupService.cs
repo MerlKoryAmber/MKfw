@@ -23,7 +23,7 @@ public sealed class HostGroupService(
             .ToListAsync(ct)
             .ConfigureAwait(false);
 
-        var hosts = await db.Hosts.AsNoTracking().Include(h => h.Tags).Where(h => !h.IsRevoked).ToListAsync(ct)
+        var hosts = await db.Hosts.AsNoTracking().Include(h => h.Tags).WhereOpsParticipating().ToListAsync(ct)
             .ConfigureAwait(false);
 
         var result = new List<HostGroupListItem>();
@@ -56,7 +56,7 @@ public sealed class HostGroupService(
             .ConfigureAwait(false);
         if (g is null) return null;
 
-        var hosts = await db.Hosts.AsNoTracking().Include(h => h.Tags).Where(h => !h.IsRevoked).ToListAsync(ct)
+        var hosts = await db.Hosts.AsNoTracking().Include(h => h.Tags).WhereOpsParticipating().ToListAsync(ct)
             .ConfigureAwait(false);
         var members = new List<HostGroupMemberView>();
         foreach (var h in hosts)

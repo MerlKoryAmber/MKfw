@@ -27,5 +27,11 @@ public sealed class PollResponse
 
     /// <summary>Снять все правила MK FW на хосте (кнопка панели).</summary>
     public bool ClearRules { get; init; }
+
+    /// <summary>Хост зарегистрирован, но администратор ещё не подтвердил — политики и статистика не выдаются.</summary>
+    public bool AwaitingApproval { get; init; }
+
+    /// <summary>Интервал записи в журнал ожидания подтверждения (мин). 0 — не задано.</summary>
+    public int ApprovalLogIntervalMinutes { get; init; }
 }
 

@@ -471,6 +471,7 @@ public sealed partial class HostApplyService(
             throw new InvalidOperationException("Хост отозван.");
         }
 
+        HostApprovalGate.EnsureApprovedForPanelOps(host);
         return host;
     }
 

@@ -3,6 +3,13 @@ using MkFw.Contracts.Agent;
 using MkFw.Contracts.Apply;
 using MkFw.Server.Agents.Apply;
 using MkFw.Server.Agents.Monitoring;
+using MkFw.Server.Auth;
+using MkFw.Server.Configuration;
+using MkFw.Server.Data.Entities;
+using MkFw.Server.Users;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace MkFw.Server.Agents;
 
@@ -32,6 +39,9 @@ public static class AgentEndpointMapper
         group.MapPost("/enroll", async (
             HttpContext http,
             EnrollService enroll,
+            IHostEnvironment env,
+            IConfiguration configuration,
+            ILoggerFactory logFactory,
             CancellationToken ct) =>
         {
             EnrollRequest? body;
@@ -53,12 +63,14 @@ public static class AgentEndpointMapper
             try
             {
                 var ip = http.Connection.RemoteIpAddress?.ToString();
-                var result = await enroll.EnrollAsync(body, ip, ct).ConfigureAwait(false);
+                using var clientCert = AgentMtlsMiddleware.TryPeekClientCertificate(
+                    http, env, configuration, logFactory.CreateLogger("enroll"));
+                var result = await enroll.EnrollAsync(body, ip, clientCert, ct).ConfigureAwait(false);
                 return Results.Json(result, JsonOptions);
             }
             catch (AgentProtocolException ex)
             {
-                return Results.Json(new { error = ex.Message }, JsonOptions, statusCode: ex.StatusCode);
+                return AgentError(ex);
             }
         });
 
@@ -95,7 +107,7 @@ public static class AgentEndpointMapper
             }
             catch (AgentProtocolException ex)
             {
-                return Results.Json(new { error = ex.Message }, JsonOptions, statusCode: ex.StatusCode);
+                return AgentError(ex);
             }
         });
 
@@ -132,7 +144,7 @@ public static class AgentEndpointMapper
             }
             catch (AgentProtocolException ex)
             {
-                return Results.Json(new { error = ex.Message }, JsonOptions, statusCode: ex.StatusCode);
+                return AgentError(ex);
             }
         });
 
@@ -174,7 +186,7 @@ public static class AgentEndpointMapper
             }
             catch (AgentProtocolException ex)
             {
-                return Results.Json(new { error = ex.Message }, JsonOptions, statusCode: ex.StatusCode);
+                return AgentError(ex);
             }
         });
 
@@ -216,7 +228,7 @@ public static class AgentEndpointMapper
             }
             catch (AgentProtocolException ex)
             {
-                return Results.Json(new { error = ex.Message }, JsonOptions, statusCode: ex.StatusCode);
+                return AgentError(ex);
             }
         });
 
@@ -230,13 +242,20 @@ public static class AgentEndpointMapper
                 return Results.Unauthorized();
             }
 
-            var desired = await apply.GetDesiredAsync(hostId, ct).ConfigureAwait(false);
-            if (desired is null)
+            try
             {
-                return Results.NoContent();
-            }
+                var desired = await apply.GetDesiredAsync(hostId, ct).ConfigureAwait(false);
+                if (desired is null)
+                {
+                    return Results.NoContent();
+                }
 
-            return Results.Json(desired, JsonOptions);
+                return Results.Json(desired, JsonOptions);
+            }
+            catch (AgentProtocolException ex)
+            {
+                return AgentError(ex);
+            }
         });
 
         group.MapPost("/apply-result", async (
@@ -272,7 +291,7 @@ public static class AgentEndpointMapper
             }
             catch (AgentProtocolException ex)
             {
-                return Results.Json(new { error = ex.Message }, JsonOptions, statusCode: ex.StatusCode);
+                return AgentError(ex);
             }
         });
 
@@ -309,7 +328,7 @@ public static class AgentEndpointMapper
             }
             catch (AgentProtocolException ex)
             {
-                return Results.Json(new { error = ex.Message }, JsonOptions, statusCode: ex.StatusCode);
+                return AgentError(ex);
             }
         });
     }
@@ -330,6 +349,98 @@ public static class AgentEndpointMapper
                 return Results.File(path, contentType, fileDownloadName: Path.GetFileName(path));
             })
             .RequireAuthorization();
+
+        app.MapGet(
+                "/downloads/agent/enroll/{tokenId:guid}/{artifact}",
+                async (
+                    HttpContext http,
+                    Guid tokenId,
+                    string artifact,
+                    AgentEnrollPackageService packages,
+                    IOptions<MkFwOptions> opts,
+                    CancellationToken ct) =>
+                {
+                    var role = PanelClaims.GetRole(http.User) ?? UserRole.ReadOnly;
+                    var login = http.User.Identity?.Name ?? "";
+                    var sha = artifact.EndsWith(".sha256", StringComparison.OrdinalIgnoreCase);
+                    var core = sha ? artifact[..^7] : artifact;
+                    if (!TryParseEnrollArtifact(core, out var format))
+                    {
+                        return Results.NotFound();
+                    }
+
+                    http.Response.Headers.CacheControl = "no-store";
+                    try
+                    {
+                        var (bytes, fileName) = await packages
+                            .GetAsync(
+                                tokenId,
+                                format,
+                                opts.Value.AgentPort,
+                                login,
+                                role,
+                                auditDownload: !sha,
+                                ct)
+                            .ConfigureAwait(false);
+                        if (sha)
+                        {
+                            var line = AgentEnrollPackageService.Sha256Hex(bytes) + "  " + fileName + "\n";
+                            return Results.Text(line, "text/plain");
+                        }
+
+                        return Results.File(bytes, "application/octet-stream", fileDownloadName: fileName);
+                    }
+                    catch (PanelAccessException ex)
+                    {
+                        return Results.Json(new { error = ex.Message }, JsonOptions, statusCode: StatusCodes.Status403Forbidden);
+                    }
+                    catch (InvalidOperationException ex)
+                    {
+                        var log = http.RequestServices.GetRequiredService<ILoggerFactory>()
+                            .CreateLogger("MkFw.Server.Agents.EnrollPackage");
+                        log.LogError(ex, "Сборка пакета enroll {TokenId} {Artifact}", tokenId, artifact);
+                        return Results.Json(new { error = ex.Message }, JsonOptions, statusCode: StatusCodes.Status400BadRequest);
+                    }
+                    catch (Exception ex)
+                    {
+                        var log = http.RequestServices.GetRequiredService<ILoggerFactory>()
+                            .CreateLogger("MkFw.Server.Agents.EnrollPackage");
+                        log.LogError(ex, "Сборка пакета enroll {TokenId} {Artifact}", tokenId, artifact);
+                        return Results.Json(
+                            new { error = "Не удалось собрать пакет: " + ex.Message },
+                            JsonOptions,
+                            statusCode: StatusCodes.Status400BadRequest);
+                    }
+                })
+            .RequireAuthorization();
+    }
+
+    private static bool TryParseEnrollArtifact(string artifact, out EnrollPackageFormat format)
+    {
+        format = EnrollPackageFormat.Msi;
+        return artifact.ToLowerInvariant() switch
+        {
+            "msi" => Set(EnrollPackageFormat.Msi, out format),
+            "rpm" => Set(EnrollPackageFormat.Rpm, out format),
+            "deb" => Set(EnrollPackageFormat.Deb, out format),
+            _ => false,
+        };
+
+        static bool Set(EnrollPackageFormat f, out EnrollPackageFormat fmt)
+        {
+            fmt = f;
+            return true;
+        }
+    }
+
+    private static IResult AgentError(AgentProtocolException ex)
+    {
+        if (string.IsNullOrEmpty(ex.ErrorCode))
+        {
+            return Results.Json(new { error = ex.Message }, JsonOptions, statusCode: ex.StatusCode);
+        }
+
+        return Results.Json(new { error = ex.Message, code = ex.ErrorCode }, JsonOptions, statusCode: ex.StatusCode);
     }
 
     private static bool TryGetMtls(HttpContext http, out Guid hostId, out string thumb)

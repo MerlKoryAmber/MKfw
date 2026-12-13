@@ -23,6 +23,7 @@ public sealed class Worker(
     private int _pollIntervalSeconds = 300;
     private int _jitterPercent = 10;
     private bool _revokedLogged;
+    private DateTimeOffset _lastApprovalLogUtc;
     private TimeSpan _errorBackoff = TimeSpan.FromSeconds(5);
     private MonitoringRuntime? _monitoring;
 
@@ -136,6 +137,7 @@ public sealed class Worker(
         var certPath = AgentPaths.CertPath(dataDir);
         var keyPath = AgentPaths.KeyPath(dataDir);
         var tokenPath = AgentPaths.TokenPath(dataDir);
+        await TryAdoptEnrollJsonAsync(opts, dataDir, certPath, tokenPath, ct).ConfigureAwait(false);
         // Есть свежий токен (повторный запуск установщика) — перерегистрация, даже если сертификат уже есть (аудит 1b, M2).
         if (File.Exists(certPath) && File.Exists(keyPath) && !File.Exists(tokenPath))
         {
@@ -170,48 +172,56 @@ public sealed class Worker(
             CsrPem = csrPem,
         };
 
-        using var handler = AgentHttp.CreateHandler(opts);
-        using var http = CreateClient(opts, handler);
-        using var response = await http.PostAsJsonAsync("api/agent/enroll", enrollBody, JsonOptions, ct)
-            .ConfigureAwait(false);
-        var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-        if (!response.IsSuccessStatusCode)
+        X509Certificate2? proofCert = null;
+        if (File.Exists(certPath) && File.Exists(keyPath))
         {
-            // Перерегистрация отклонена (токен исчерпан/отозван/истёк — 4xx), а прежняя регистрация есть:
-            // не выпадать из управления — убрать непригодный токен и работать дальше со старым сертификатом.
-            var code = (int)response.StatusCode;
-            if (code is >= 400 and < 500 && code != 429 && File.Exists(certPath) && File.Exists(keyPath))
-            {
-                logger.LogError(
-                    "Перерегистрация отклонена сервером (HTTP {Code}: {Body}). Токен удалён, агент работает с прежней регистрацией.",
-                    code,
-                    Truncate(body));
-                File.Delete(tokenPath);
-                return;
-            }
-
-            throw new HttpRequestException(
-                $"enroll HTTP {code}: {Truncate(body)}",
-                null,
-                response.StatusCode);
+            proofCert = AgentIdentity.LoadClientCert(dataDir);
         }
 
-        var enroll = JsonSerializer.Deserialize<EnrollResponse>(body, JsonOptions)
-            ?? throw new InvalidOperationException("Пустой ответ enroll.");
+        using (proofCert)
+        {
+            using var handler = AgentHttp.CreateHandler(opts, proofCert);
+            using var http = CreateClient(opts, handler);
+            using var response = await http.PostAsJsonAsync("api/agent/enroll", enrollBody, JsonOptions, ct)
+                .ConfigureAwait(false);
+            var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                var code = (int)response.StatusCode;
+                if (code is >= 400 and < 500 && code != 429 && File.Exists(certPath) && File.Exists(keyPath))
+                {
+                    logger.LogError(
+                        "Перерегистрация отклонена сервером (HTTP {Code}: {Body}). Токен удалён, агент работает с прежней регистрацией.",
+                        code,
+                        Truncate(body));
+                    File.Delete(tokenPath);
+                    return;
+                }
 
-        await AgentIdentity.WriteSecretAsync(keyPath, ecdsa.ExportPkcs8PrivateKeyPem(), ct).ConfigureAwait(false);
-        await AgentIdentity.WriteSecretAsync(certPath, enroll.CertificatePem, ct).ConfigureAwait(false);
-        AgentIdentity.RestrictFile(keyPath);
-        AgentIdentity.RestrictFile(certPath);
-        await File.WriteAllTextAsync(AgentPaths.HostIdPath(dataDir), enroll.HostId.ToString("D"), ct)
-            .ConfigureAwait(false);
-        File.Delete(tokenPath);
-        await File.WriteAllTextAsync(AgentPaths.EnrolledOkPath(dataDir), DateTimeOffset.UtcNow.ToString("O"), ct)
-            .ConfigureAwait(false);
+                throw new HttpRequestException(
+                    $"enroll HTTP {code}: {Truncate(body)}",
+                    null,
+                    response.StatusCode);
+            }
 
-        _pollIntervalSeconds = Math.Max(30, enroll.PollIntervalSeconds);
-        _jitterPercent = Math.Clamp(enroll.JitterPercent, 0, 50);
-        logger.LogInformation("Регистрация успешна, hostId={HostId}", enroll.HostId);
+            var enroll = JsonSerializer.Deserialize<EnrollResponse>(body, JsonOptions)
+                ?? throw new InvalidOperationException("Пустой ответ enroll.");
+
+            await AgentIdentity.WriteSecretAsync(keyPath, ecdsa.ExportPkcs8PrivateKeyPem(), ct).ConfigureAwait(false);
+            await AgentIdentity.WriteSecretAsync(certPath, enroll.CertificatePem, ct).ConfigureAwait(false);
+            AgentIdentity.RestrictFile(keyPath);
+            AgentIdentity.RestrictFile(certPath);
+            await File.WriteAllTextAsync(AgentPaths.HostIdPath(dataDir), enroll.HostId.ToString("D"), ct)
+                .ConfigureAwait(false);
+            File.Delete(tokenPath);
+            TryDeleteEnrollJson();
+            await File.WriteAllTextAsync(AgentPaths.EnrolledOkPath(dataDir), DateTimeOffset.UtcNow.ToString("O"), ct)
+                .ConfigureAwait(false);
+
+            _pollIntervalSeconds = Math.Max(30, enroll.PollIntervalSeconds);
+            _jitterPercent = Math.Clamp(enroll.JitterPercent, 0, 50);
+            logger.LogInformation("Регистрация успешна, hostId={HostId}", enroll.HostId);
+        }
     }
 
     private async Task PollOnceAsync(AgentOptions opts, string dataDir, CancellationToken ct)
@@ -254,6 +264,26 @@ public sealed class Worker(
         _jitterPercent = Math.Clamp(poll.JitterPercent, 0, 50);
         logger.LogDebug("poll OK: interval={Interval}s renew={Renew} sendState={Send}",
             poll.PollIntervalSeconds, poll.RenewCertificate, poll.SendState);
+
+        if (poll.AwaitingApproval)
+        {
+            var now = DateTimeOffset.UtcNow;
+            var logEvery = poll.ApprovalLogIntervalMinutes > 0 ? poll.ApprovalLogIntervalMinutes : 15;
+            if (_lastApprovalLogUtc == default || now - _lastApprovalLogUtc >= TimeSpan.FromMinutes(logEvery))
+            {
+                logger.LogInformation(
+                    "Ожидает подтверждения администратора в панели; опрос продолжается каждые {Interval} с.",
+                    poll.PollIntervalSeconds);
+                _lastApprovalLogUtc = now;
+            }
+
+            if (poll.RenewCertificate)
+            {
+                await RenewAsync(opts, dataDir, ct).ConfigureAwait(false);
+            }
+
+            return;
+        }
 
         _monitoring?.ApplyPoll(poll, opts.ServerUrl, dataDir);
         if (_monitoring is not null)
@@ -424,6 +454,79 @@ public sealed class Worker(
         File.Move(keyTmp, keyPath, overwrite: true);
         File.Move(certTmp, certPath, overwrite: true);
         logger.LogInformation("Сертификат обновлён");
+    }
+
+    private async Task TryAdoptEnrollJsonAsync(
+        AgentOptions opts,
+        string dataDir,
+        string certPath,
+        string tokenPath,
+        CancellationToken ct)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        const string enrollPath = "/etc/mkfw-agent/enroll.json";
+        if (!File.Exists(enrollPath) || File.Exists(tokenPath))
+        {
+            return;
+        }
+
+        if (File.Exists(certPath) && File.Exists(AgentPaths.KeyPath(dataDir)))
+        {
+            return;
+        }
+
+        try
+        {
+            var (server, fp, token) = await ConfigureCommand.ReadEnrollJsonAsync(enrollPath).ConfigureAwait(false);
+            if (MsiEnrollPlaceholders.IsUnset(token) || string.IsNullOrWhiteSpace(token))
+            {
+                return;
+            }
+
+            Directory.CreateDirectory(dataDir);
+            AgentIdentity.RestrictDataDir(dataDir);
+            await ConfigureCommand.WriteTokenFileAsync(tokenPath, token, ct).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(opts.ServerUrl) && !MsiEnrollPlaceholders.IsUnset(server))
+            {
+                opts.ServerUrl = "https://" + AgentServerAddress.Validate(server);
+            }
+
+            if (string.IsNullOrWhiteSpace(opts.CaFingerprintSha256) && !MsiEnrollPlaceholders.IsUnset(fp))
+            {
+                opts.CaFingerprintSha256 = fp;
+            }
+
+            logger.LogWarning("Регистрация из /etc/mkfw-agent/enroll.json (postinstall не удалил файл — прошлый configure не удался).");
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Не удалось прочитать enroll.json при старте");
+        }
+    }
+
+    private static void TryDeleteEnrollJson()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        const string enrollPath = "/etc/mkfw-agent/enroll.json";
+        try
+        {
+            if (File.Exists(enrollPath))
+            {
+                File.Delete(enrollPath);
+            }
+        }
+        catch
+        {
+            // не критично
+        }
     }
 
     private async Task DelayPollAsync(CancellationToken ct)

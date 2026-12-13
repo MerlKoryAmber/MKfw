@@ -101,7 +101,7 @@ public sealed partial class NetStatsService
         var globalOn = await settings.GetBoolAsync(SettingRegistry.NetStatsEnabledKey, cancellationToken)
             .ConfigureAwait(false);
         var hosts = await db.Hosts.AsNoTracking()
-            .Where(h => !h.IsRevoked)
+            .WhereOpsParticipating()
             .OrderBy(h => h.Hostname)
             .Select(h => new { h.Id, h.Hostname, h.NetStatsOverride, h.NetStatsStatus, h.NetStatsStatusReason })
             .ToListAsync(cancellationToken)

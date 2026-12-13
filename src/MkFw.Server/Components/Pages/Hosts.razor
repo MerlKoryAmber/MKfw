@@ -6,6 +6,7 @@
 @using MkFw.Server.Data.Entities
 @using MkFw.Server.Users
 @inject HostAdminService HostAdmin
+@inject HostApprovalService Approval
 @inject MkFw.Server.Agents.Apply.HostTagService Tags
 @inject AuthenticationStateProvider AuthState
 @inject NavigationManager Nav
@@ -36,6 +37,13 @@
 
     <div class="form-actions" style="gap:8px;margin-bottom:8px;flex-wrap:wrap;">
         <div class="field" style="margin:0;">
+            <label>Вкладка</label>
+            <select class="input" @bind="_listMode">
+                <option value="all">Все хосты</option>
+                <option value="pending">Ожидают подтверждения (@_pendingCount)</option>
+            </select>
+        </div>
+        <div class="field" style="margin:0;">
             <label for="f-group">Группа</label>
             <select id="f-group" class="input" @bind="_filterGroup">
                 <option value="">Все</option>
@@ -55,6 +63,11 @@
                 }
             </select>
         </div>
+        @if (_isAdmin && _listMode == "pending")
+        {
+            <button type="button" class="btn btn-sm btn-primary" @onclick="ApproveSelectedAsync">Принять выбранных</button>
+            <button type="button" class="btn btn-sm btn-secondary" @onclick="RejectSelectedAsync">Отклонить выбранных</button>
+        }
         @if (_isAdmin)
         {
             <div class="field" style="margin:0;">
@@ -72,13 +85,21 @@
                 <tr>
                     @if (_isAdmin) { <th></th> }
                     <th>Имя</th>
+                    @if (_listMode == "pending")
+                    {
+                        <th>Было / в заявке</th>
+                        <th>Токен</th>
+                        <th>Адреса (было / в заявке)</th>
+                        <th>Время заявки</th>
+                        <th></th>
+                    }
                     <th>ОС</th>
                     <th>Группы</th>
                     <th>Теги</th>
                     <th>IP</th>
                     <th>Режим</th>
                     <th>Состояние</th>
-                    <th>Последний контакт</th>
+                    <th>@( _listMode == "pending" ? "Последний опрос заявки" : "Последний контакт")</th>
                 </tr>
             </thead>
             <tbody>
@@ -86,23 +107,58 @@
             {
                 <tr><td colspan="9" class="muted">Хостов пока нет. Добавьте через токен регистрации.</td></tr>
             }
-            @foreach (var h in Filtered)
+            @foreach (var row in TableRows)
             {
+                var h = row.Host;
+                var app = row.App;
                 <tr class="@(HostId == h.Id ? "row-selected" : null)" @onclick="() => Open(h.Id)" style="cursor:pointer;">
                     @if (_isAdmin)
                     {
                         <td @onclick:stopPropagation="true">
-                            <input type="checkbox" checked="@_checked.Contains(h.Id)" @onchange="e => ToggleSel(h.Id, (bool)(e.Value ?? false))" />
+                            @if (_listMode == "pending" && app is not null)
+                            {
+                                <input type="checkbox" checked="@_checkedThumbs.Contains(app.Thumbprint)" @onchange="e => ToggleThumb(app.Thumbprint, (bool)(e.Value ?? false))" />
+                            }
+                            else if (_listMode != "pending")
+                            {
+                                <input type="checkbox" checked="@_checked.Contains(h.Id)" @onchange="e => ToggleSel(h.Id, (bool)(e.Value ?? false))" />
+                            }
                         </td>
                     }
-                    <td>@h.Hostname</td>
+                    <td>
+                        @if (string.IsNullOrEmpty(h.Hostname)) { <span class="muted">—</span> } else { @h.Hostname }
+                        @if (h.HasPendingReenroll)
+                        {
+                            <div class="muted">повторная регистрация существующего хоста @(string.IsNullOrEmpty(h.Hostname) ? "—" : h.Hostname)</div>
+                        }
+                    </td>
+                    @if (_listMode == "pending" && app is not null)
+                    {
+                        <td>
+                            <div>было: @(string.IsNullOrEmpty(h.Hostname) ? "—" : h.Hostname)</div>
+                            <div>в заявке: @(string.IsNullOrEmpty(app.RequestedHostname) ? "—" : app.RequestedHostname)</div>
+                        </td>
+                        <td>@(app.TokenName ?? h.EnrollTokenName ?? "—")</td>
+                        <td>
+                            <div>было: @(h.IpAddresses.Length == 0 ? "—" : string.Join(", ", h.IpAddresses))</div>
+                            <div>в заявке: @(app.RequestedIpAddresses.Length == 0 ? "—" : string.Join(", ", app.RequestedIpAddresses))</div>
+                        </td>
+                        <td>@FormatMsk(app.RequestedAtUtc)</td>
+                        <td @onclick:stopPropagation="true">
+                            @if (_isAdmin)
+                            {
+                                <button type="button" class="btn btn-sm btn-primary" @onclick="() => ApproveThumbAsync(app.Thumbprint)">Принять</button>
+                                <button type="button" class="btn btn-sm btn-secondary" @onclick="() => RejectOneAsync(h.Id)">Отклонить</button>
+                            }
+                        </td>
+                    }
                     <td>@OsLabel(h)</td>
                     <td>@(h.Groups is { Count: > 0 } ? string.Join(", ", h.Groups) : "—")</td>
                     <td>@(h.Tags is { Count: > 0 } ? string.Join(", ", h.Tags) : "—")</td>
                     <td>@string.Join(", ", h.IpAddresses)</td>
                     <td>@ModeLabel(h.Mode)</td>
-                    <td>@StatusLabel(h)</td>
-                    <td>@FormatMsk(h.LastSeenAtUtc)</td>
+                    <td>@(app is null ? StatusLabel(h) : StatusLabel(app.PollStatus, h.DuplicateSuspected))</td>
+                    <td>@FormatMsk(app is null ? h.LastSeenAtUtc : app.LastPolledAtUtc)</td>
                 </tr>
             }
             </tbody>
@@ -117,7 +173,11 @@
                 Actor="@_actor"
                 OnRevoke="ConfirmRevoke"
                 OnDelete="ConfirmDelete"
-                OnChanged="ReloadAsync" />
+                OnChanged="ReloadAsync"
+                ShowMachineId="@_showMachineId"
+                OnApprove="() => ApproveOneAsync(_selected.Id)"
+                OnApproveThumb="ApproveThumbAsync"
+                OnReject="() => RejectOneAsync(_selected.Id)" />
 }
 
 <ConfirmDialog @ref="_confirm" Completed="() => { }" />
@@ -137,13 +197,47 @@
     private string _filterTag = "";
     private string _bulkTag = "";
     private HashSet<Guid> _checked = [];
+    private HashSet<string> _checkedThumbs = [];
+    private bool _showMachineId;
     private List<string> _groupNames = [];
     private List<string> _tagNames = [];
+    private string _listMode = "all";
+    private int _pendingCount;
 
     private List<HostListItem> Filtered => _items
+        .Where(h => _listMode != "pending" || h.ApprovalState == ApprovalState.Pending || h.HasPendingReenroll)
         .Where(h => string.IsNullOrEmpty(_filterGroup) || (h.Groups?.Contains(_filterGroup) ?? false))
         .Where(h => string.IsNullOrEmpty(_filterTag) || (h.Tags?.Any(t => string.Equals(t, _filterTag, StringComparison.OrdinalIgnoreCase)) ?? false))
         .ToList();
+
+    private List<(HostListItem Host, HostPendingApplication? App)> TableRows
+    {
+        get
+        {
+            if (_listMode != "pending")
+            {
+                return Filtered.Select(h => (h, (HostPendingApplication?)null)).ToList();
+            }
+
+            var rows = new List<(HostListItem Host, HostPendingApplication? App)>();
+            foreach (var h in Filtered)
+            {
+                var apps = h.PendingApplications ?? [];
+                if (apps.Count == 0)
+                {
+                    rows.Add((h, null));
+                    continue;
+                }
+
+                foreach (var a in apps)
+                {
+                    rows.Add((h, a));
+                }
+            }
+
+            return rows;
+        }
+    }
 
     protected override async Task OnInitializedAsync()
     {
@@ -151,6 +245,13 @@
         _actor = state.User.Identity?.Name ?? "";
         _actorRole = PanelClaims.GetRole(state.User) ?? UserRole.ReadOnly;
         _isAdmin = PanelPermissions.Has(_actorRole, PanelPermissions.HostsEdit);
+        _showMachineId = _actorRole == UserRole.Admin;
+        var uri = Nav.ToAbsoluteUri(Nav.Uri);
+        if (Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(uri.Query).ContainsKey("pending"))
+        {
+            _listMode = "pending";
+        }
+
         await ReloadAsync();
     }
 
@@ -165,6 +266,11 @@
     private async Task ReloadAsync()
     {
         _items = (await HostAdmin.ListAsync()).ToList();
+        _pendingCount = _items.Sum(h => (h.PendingApplications ?? []).Count);
+        if (_pendingCount == 0)
+        {
+            _pendingCount = _items.Count(h => h.ApprovalState == ApprovalState.Pending || h.HasPendingReenroll);
+        }
         _groupNames = _items.SelectMany(h => h.Groups ?? []).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => x).ToList();
         _tagNames = _items.SelectMany(h => h.Tags ?? []).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => x).ToList();
         if (HostId is Guid id)
@@ -176,6 +282,11 @@
     private void ToggleSel(Guid id, bool on)
     {
         if (on) _checked.Add(id); else _checked.Remove(id);
+    }
+
+    private void ToggleThumb(string thumb, bool on)
+    {
+        if (on) _checkedThumbs.Add(thumb); else _checkedThumbs.Remove(thumb);
     }
 
     private async Task AddBulkTagAsync()
@@ -201,6 +312,121 @@
     }
 
     private void Open(Guid id) => Nav.NavigateTo($"/hosts/{id}");
+
+    private async Task ApproveSelectedAsync()
+    {
+        if (_checkedThumbs.Count == 0 && _checked.Count == 0)
+        {
+            _error = "Выделите заявки.";
+            return;
+        }
+
+        try
+        {
+            if (_checkedThumbs.Count > 0)
+            {
+                await Approval.ApproveByThumbprintsAsync(_checkedThumbs.ToList(), _actor, _actorRole);
+            }
+            else
+            {
+                await Approval.ApproveAsync(_checked.ToList(), _actor, _actorRole);
+            }
+
+            _ok = "Выбранные заявки приняты.";
+            _error = null;
+            _checked.Clear();
+            _checkedThumbs.Clear();
+            await ReloadAsync();
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+    }
+
+    private Task RejectSelectedAsync()
+    {
+        if (_checked.Count == 0)
+        {
+            _error = "Выделите хосты.";
+            return Task.CompletedTask;
+        }
+
+        if (_confirm is null) return Task.CompletedTask;
+        var ids = _checked.ToList();
+        return _confirm.ShowAsync(
+            $"Отклонить выбранные хосты ({ids.Count})? Заявки без доказательства владения не отзовут действующий сертификат.",
+            async () =>
+            {
+                try
+                {
+                    await Approval.RejectAsync(ids, _actor, _actorRole);
+                    _ok = "Выбранные отклонены.";
+                    _error = null;
+                    _checked.Clear();
+                    await ReloadAsync();
+                }
+                catch (Exception ex)
+                {
+                    _error = ex.Message;
+                }
+            },
+            title: "Отклонение хостов",
+            confirmText: "Отклонить");
+    }
+
+    private async Task ApproveOneAsync(Guid id)
+    {
+        try
+        {
+            await Approval.ApproveAsync([id], _actor, _actorRole);
+            _ok = "Хост принят.";
+            _error = null;
+            await ReloadAsync();
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+    }
+
+    private async Task ApproveThumbAsync(string thumb)
+    {
+        try
+        {
+            await Approval.ApproveByThumbprintsAsync([thumb], _actor, _actorRole);
+            _ok = "Заявка принята.";
+            _error = null;
+            await ReloadAsync();
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+    }
+
+    private Task RejectOneAsync(Guid id)
+    {
+        if (_confirm is null) return Task.CompletedTask;
+        return _confirm.ShowAsync(
+            "Отклонить хост? Сертификат будет отозван.",
+            async () =>
+            {
+                try
+                {
+                    await Approval.RejectAsync([id], _actor, _actorRole);
+                    _ok = "Хост отклонён.";
+                    _error = null;
+                    await ReloadAsync();
+                }
+                catch (Exception ex)
+                {
+                    _error = ex.Message;
+                }
+            },
+            title: "Отклонение хоста",
+            confirmText: "Отклонить");
+    }
 
     private Task ConfirmRevoke()
     {
@@ -265,10 +491,12 @@
         _ => mode.ToString(),
     };
 
-    private static string StatusLabel(HostListItem h) => h.Status switch
+    private static string StatusLabel(HostListItem h) => StatusLabel(h.Status, h.DuplicateSuspected, h.OfflineMinutes);
+
+    private static string StatusLabel(HostConnectionStatus status, bool duplicate, int? offlineMinutes = null) => status switch
     {
-        HostConnectionStatus.Online => h.DuplicateSuspected ? "На связи · возможен клон ВМ" : "На связи",
-        HostConnectionStatus.Offline => h.OfflineMinutes is int m
+        HostConnectionStatus.Online => duplicate ? "На связи · возможен клон ВМ" : "На связи",
+        HostConnectionStatus.Offline => offlineMinutes is int m
             ? $"Нет связи {m} мин"
             : "Нет связи",
         HostConnectionStatus.Revoked => "Отозван",

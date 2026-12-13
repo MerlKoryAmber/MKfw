@@ -123,4 +123,6 @@ public sealed class AgentProtocolException : Exception
     public AgentProtocolException(string message, Exception inner) : base(message, inner) { }
 
     public int StatusCode { get; init; } = StatusCodes.Status400BadRequest;
+
+    public string? ErrorCode { get; init; }
 }

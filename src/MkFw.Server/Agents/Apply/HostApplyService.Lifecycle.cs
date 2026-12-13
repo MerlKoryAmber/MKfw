@@ -102,7 +102,16 @@ public sealed partial class HostApplyService
     {
         var host = await db.Hosts.AsNoTracking().FirstOrDefaultAsync(h => h.Id == hostId, ct)
             .ConfigureAwait(false);
-        if (host is null || host.IsRevoked || host.DesiredVersion <= 0)
+        if (host is null || host.IsRevoked)
+        {
+            throw new AgentProtocolException("Хост отозван или не найден.")
+            {
+                StatusCode = StatusCodes.Status403Forbidden,
+            };
+        }
+
+        HostApprovalGate.EnsureApprovedForAgentOps(host);
+        if (host.DesiredVersion <= 0)
         {
             return null;
         }
@@ -165,6 +174,8 @@ public sealed partial class HostApplyService
                 StatusCode = StatusCodes.Status403Forbidden,
             };
         }
+
+        HostApprovalGate.EnsureApprovedForAgentOps(host);
 
         var status = request.Status?.Trim() ?? string.Empty;
 
@@ -257,6 +268,8 @@ public sealed partial class HostApplyService
                 StatusCode = StatusCodes.Status403Forbidden,
             };
         }
+
+        HostApprovalGate.EnsureApprovedForAgentOps(host);
 
         if (request.Version != host.DesiredVersion
             || !string.Equals(request.Hash, host.DesiredHash, StringComparison.OrdinalIgnoreCase))

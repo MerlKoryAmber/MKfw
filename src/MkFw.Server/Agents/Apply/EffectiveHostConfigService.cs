@@ -150,7 +150,7 @@ public sealed class EffectiveHostConfigService(
 
         var hosts = await db.Hosts.AsNoTracking()
             .Include(h => h.Tags)
-            .Where(h => !h.IsRevoked)
+            .WhereOpsParticipating()
             .ToListAsync(ct)
             .ConfigureAwait(false);
 

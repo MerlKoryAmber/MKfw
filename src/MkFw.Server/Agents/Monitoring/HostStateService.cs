@@ -34,6 +34,8 @@ public sealed class HostStateService(MkFwDbContext db, IAuditService audit)
             };
         }
 
+        HostApprovalGate.EnsureApprovedForAgentOps(host);
+
         var backend = Truncate((request.Backend ?? string.Empty).Trim(), 64);
         if (string.IsNullOrWhiteSpace(backend))
         {

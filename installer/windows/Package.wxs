@@ -4,6 +4,7 @@
      xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
 
   <Package Name="MK FW Agent"
+           ProductCode="a1b2c3d4-e5f6-4789-8bcd-111111111111"
            Manufacturer="MKIdea"
            Version="$(var.ProductVersion)"
            UpgradeCode="A3B7C1D2-E4F5-6789-ABCD-0123456789EF"
@@ -11,15 +12,16 @@
            Compressed="yes"
            Codepage="65001">
 
-    <MajorUpgrade DowngradeErrorMessage="A newer version of MK FW Agent is already installed."
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of MK FW Agent is already installed."
                   Schedule="afterInstallInitialize" />
 
     <MediaTemplate EmbedCab="yes" />
 
-    <!-- TOKEN не попадает в журнал msiexec -->
-    <Property Id="TOKEN" Hidden="yes" Secure="yes" />
-    <Property Id="SERVER" Secure="yes" />
-    <Property Id="CA_FINGERPRINT" Secure="yes" />
+    <!-- Заглушки фиксированного вида: сервер подменяет в _StringData. Пустые Value в пул не попадают. -->
+    <Property Id="TOKEN" Value="__MKFW_TOKEN__" Hidden="yes" Secure="yes" />
+    <Property Id="SERVER" Value="__MKFW_SERVER__" Secure="yes" />
+    <Property Id="CA_FINGERPRINT" Value="__MKFW_CA_FINGERPRINT__" Secure="yes" />
 
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="ManufacturerFolder" Name="MKFW">
@@ -84,7 +86,7 @@
 
     <InstallExecuteSequence>
       <!-- Без свойств (обновление поверх) — CA не вызывается, конфиг и сертификат сохраняются. -->
-      <Custom Action="ConfigureAgent" Before="StartServices" Condition="SERVER AND CA_FINGERPRINT AND TOKEN AND NOT REMOVE" />
+      <Custom Action="ConfigureAgent" Before="StartServices" Condition="SERVER AND CA_FINGERPRINT AND TOKEN AND SERVER &lt;&gt; &quot;__MKFW_SERVER__&quot; AND NOT REMOVE" />
     </InstallExecuteSequence>
 
     <Feature Id="Main" Title="MK FW Agent" Level="1">

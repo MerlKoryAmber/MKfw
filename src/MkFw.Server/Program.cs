@@ -149,6 +149,9 @@ builder.Services.AddSingleton<AgentCertificateIssuer>();
 builder.Services.AddScoped<EnrollService>();
 builder.Services.AddScoped<PollService>();
 builder.Services.AddScoped<EnrollTokenService>();
+builder.Services.AddSingleton<IEnrollTokenProtector, EnrollTokenProtector>();
+builder.Services.AddScoped<HostApprovalService>();
+builder.Services.AddScoped<AgentEnrollPackageService>();
 builder.Services.AddScoped<HostAdminService>();
 builder.Services.AddScoped<HostStateService>();
 builder.Services.AddScoped<NetStatsService>();
@@ -168,9 +171,10 @@ builder.Services.AddSingleton<MkFw.Server.Agents.Apply.ConnectionMapHostContextC
 builder.Services.AddScoped<MkFw.Server.Agents.Apply.ConnectionMapService>();
 builder.Services.AddHostedService<LastSeenFlushWorker>();
 builder.Services.AddHostedService<NetStatsRetentionWorker>();
-// В тестах фон выкатки отключён — иначе делит БД с юнит-тестами.
+// В тестах фон выкатки и enroll-обслуживания отключён — иначе делит БД с юнит-тестами.
 if (!builder.Environment.IsEnvironment("Testing"))
 {
+    builder.Services.AddHostedService<EnrollMaintenanceWorker>();
     builder.Services.AddHostedService<MkFw.Server.Agents.Apply.RolloutWorker>();
 }
 

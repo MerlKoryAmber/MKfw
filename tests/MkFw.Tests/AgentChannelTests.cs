@@ -41,7 +41,7 @@ public sealed class AgentChannelTests : IClassFixture<MkFwWebApplicationFactory>
     [Fact]
     public async Task Enroll_single_token_success_then_reuse_fails()
     {
-        var (tokenEntity, raw) = await CreateTokenAsync(EnrollTokenKind.Single, "t-single-" + Guid.NewGuid().ToString("N")[..6]);
+        var (tokenEntity, raw) = await CreateTokenAsync("t-single-" + Guid.NewGuid().ToString("N")[..6], maxUses: 1);
         var machineId = "mid-" + Guid.NewGuid().ToString("N");
         var (enroll, certPem, key) = await EnrollAsync(raw, machineId);
         Assert.NotEqual(Guid.Empty, enroll.HostId);
@@ -79,7 +79,7 @@ public sealed class AgentChannelTests : IClassFixture<MkFwWebApplicationFactory>
     [Fact]
     public async Task Enroll_group_token_up_to_limit_then_fail()
     {
-        var (_, raw) = await CreateTokenAsync(EnrollTokenKind.Group, "t-group-" + Guid.NewGuid().ToString("N")[..6], maxUses: 2, days: 3);
+        var (_, raw) = await CreateTokenAsync( "t-group-" + Guid.NewGuid().ToString("N")[..6], maxUses: 2, days: 3);
         for (var i = 0; i < 2; i++)
         {
             var (enroll, _, key) = await EnrollAsync(raw, "gmid-" + i + "-" + Guid.NewGuid().ToString("N"));
@@ -110,7 +110,7 @@ public sealed class AgentChannelTests : IClassFixture<MkFwWebApplicationFactory>
     {
         await using var scope = _factory.Services.CreateAsyncScope();
         var tokens = scope.ServiceProvider.GetRequiredService<EnrollTokenService>();
-        var (entity, raw) = await tokens.CreateAsync("admin", UserRole.Admin, EnrollTokenKind.Single, "expired-" + Guid.NewGuid().ToString("N")[..6], null, null);
+        var (entity, raw) = await tokens.CreateAsync("admin", UserRole.Admin, "expired-" + Guid.NewGuid().ToString("N")[..6], null, null);
         entity.ExpiresAtUtc = DateTimeOffset.UtcNow.AddMinutes(-5);
         await scope.ServiceProvider.GetRequiredService<MkFwDbContext>().SaveChangesAsync();
 
@@ -135,13 +135,13 @@ public sealed class AgentChannelTests : IClassFixture<MkFwWebApplicationFactory>
     [Fact]
     public async Task Same_machine_id_reenroll_same_host_revokes_old_cert()
     {
-        var (_, raw1) = await CreateTokenAsync(EnrollTokenKind.Single, "re1-" + Guid.NewGuid().ToString("N")[..6]);
+        var (_, raw1) = await CreateTokenAsync( "re1-" + Guid.NewGuid().ToString("N")[..6]);
         var machineId = "same-" + Guid.NewGuid().ToString("N");
         var (first, cert1Pem, key1) = await EnrollAsync(raw1, machineId);
         var thumb1 = ThumbFromPem(cert1Pem);
         key1.Dispose();
 
-        var (_, raw2) = await CreateTokenAsync(EnrollTokenKind.Single, "re2-" + Guid.NewGuid().ToString("N")[..6]);
+        var (_, raw2) = await CreateTokenAsync( "re2-" + Guid.NewGuid().ToString("N")[..6]);
         var (second, cert2Pem, key2) = await EnrollAsync(raw2, machineId);
         Assert.Equal(first.HostId, second.HostId);
         var thumb2 = ThumbFromPem(cert2Pem);
@@ -183,7 +183,7 @@ public sealed class AgentChannelTests : IClassFixture<MkFwWebApplicationFactory>
         var foreignResp = await client.SendAsync(foreignReq);
         Assert.Equal(HttpStatusCode.Unauthorized, foreignResp.StatusCode);
 
-        var (_, raw) = await CreateTokenAsync(EnrollTokenKind.Single, "poll-" + Guid.NewGuid().ToString("N")[..6]);
+        var (_, raw) = await CreateTokenAsync( "poll-" + Guid.NewGuid().ToString("N")[..6]);
         var (enroll, certPem, key) = await EnrollAsync(raw, "poll-mid-" + Guid.NewGuid().ToString("N"));
         using var agentCert = LoadFromPem(certPem, key);
 
@@ -248,7 +248,7 @@ public sealed class AgentChannelTests : IClassFixture<MkFwWebApplicationFactory>
             Assert.Equal(HttpStatusCode.OK, anon.StatusCode);
 
             // запрос с действующим сертификатом агента — 503 + Retry-After
-            var (_, raw) = await CreateTokenAsync(EnrollTokenKind.Single, "c503-" + Guid.NewGuid().ToString("N")[..6]);
+            var (_, raw) = await CreateTokenAsync( "c503-" + Guid.NewGuid().ToString("N")[..6]);
             var (_, certPem, key) = await EnrollAsync(raw, "c503-mid-" + Guid.NewGuid().ToString("N"));
             using var agentCert = LoadFromPem(certPem, key);
             using var req = new HttpRequestMessage(HttpMethod.Post, "/api/agent/poll");
@@ -280,9 +280,9 @@ public sealed class AgentChannelTests : IClassFixture<MkFwWebApplicationFactory>
         await using var scope = _factory.Services.CreateAsyncScope();
         var tokens = scope.ServiceProvider.GetRequiredService<EnrollTokenService>();
         await Assert.ThrowsAsync<PanelAccessException>(() =>
-            tokens.CreateAsync("reader", UserRole.ReadOnly, EnrollTokenKind.Single, "nope", null, null));
+            tokens.CreateAsync("reader", UserRole.ReadOnly, "nope", null, null));
 
-        var (adminToken, raw) = await CreateTokenAsync(EnrollTokenKind.Single, "ro-host-" + Guid.NewGuid().ToString("N")[..6]);
+        var (adminToken, raw) = await CreateTokenAsync( "ro-host-" + Guid.NewGuid().ToString("N")[..6]);
         _ = adminToken;
         var (enroll, _, key) = await EnrollAsync(raw, "ro-mid-" + Guid.NewGuid().ToString("N"));
         key.Dispose();
@@ -295,7 +295,7 @@ public sealed class AgentChannelTests : IClassFixture<MkFwWebApplicationFactory>
     [Fact]
     public async Task Single_token_parallel_enrolls_only_one_succeeds()
     {
-        var (_, raw) = await CreateTokenAsync(EnrollTokenKind.Single, "race-" + Guid.NewGuid().ToString("N")[..6]);
+        var (_, raw) = await CreateTokenAsync("race-" + Guid.NewGuid().ToString("N")[..6], maxUses: 1);
         var tasks = Enumerable.Range(0, 8).Select(async i =>
         {
             using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
@@ -325,14 +325,13 @@ public sealed class AgentChannelTests : IClassFixture<MkFwWebApplicationFactory>
     }
 
     private async Task<(EnrollToken Entity, string Raw)> CreateTokenAsync(
-        EnrollTokenKind kind,
         string name,
         int? maxUses = null,
         int? days = null)
     {
         await using var scope = _factory.Services.CreateAsyncScope();
         var tokens = scope.ServiceProvider.GetRequiredService<EnrollTokenService>();
-        return await tokens.CreateAsync("admin", UserRole.Admin, kind, name, maxUses, days);
+        return await tokens.CreateAsync("admin", UserRole.Admin, name, maxUses, days);
     }
 
     private async Task<(EnrollResponse Enroll, string CertPem, ECDsa Key)> EnrollAsync(string rawToken, string machineId)
@@ -356,6 +355,12 @@ public sealed class AgentChannelTests : IClassFixture<MkFwWebApplicationFactory>
         Assert.True(resp.IsSuccessStatusCode, body);
         var enroll = JsonSerializer.Deserialize<EnrollResponse>(body, JsonOptions)
             ?? throw new InvalidOperationException("null enroll");
+        await using (var scope = _factory.Services.CreateAsyncScope())
+        {
+            var approval = scope.ServiceProvider.GetRequiredService<HostApprovalService>();
+            await approval.ApproveAsync([enroll.HostId], "admin", UserRole.Admin);
+        }
+
         return (enroll, enroll.CertificatePem, key);
     }
 

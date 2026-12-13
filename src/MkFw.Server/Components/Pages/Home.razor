@@ -44,6 +44,19 @@
             <span class="value">@_stats.Revoked</span>
         </div>
         <div class="stat-item">
+            <span class="label">Ожидают подтверждения</span>
+            <span class="value">
+                @if (_stats.PendingApproval > 0)
+                {
+                    <a href="/hosts?pending=1">@_stats.PendingApproval</a>
+                }
+                else
+                {
+                    @:0
+                }
+            </span>
+        </div>
+        <div class="stat-item">
             <span class="label">Память сервера</span>
             <span class="value">@_workingSetMb МБ</span>
         </div>
@@ -53,7 +66,7 @@
 @code {
     private MkFwOptions _options = new();
     private string _version = "0.0.0";
-    private HostDashboardStats _stats = new(0, 0, 0);
+    private HostDashboardStats _stats = new(0, 0, 0, 0);
     private long _workingSetMb;
 
     protected override async Task OnInitializedAsync()

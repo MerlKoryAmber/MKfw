@@ -2,17 +2,15 @@
 @using MkFw.Server.Agents
 @using MkFw.Server.Auth
 @using MkFw.Server.Configuration
-@using MkFw.Server.Data.Entities
-@using MkFw.Server.Settings
 @using MkFw.Server.Users
 @using Microsoft.Extensions.Options
 @inject EnrollTokenService TokenService
 @inject HostAdminService HostAdmin
-@inject ISettingsService Settings
 @inject AuthenticationStateProvider AuthState
 @inject IOptions<MkFwOptions> MkFwOpts
 @inject IHttpContextAccessor Http
 @inject IJSRuntime Js
+@inject MkFw.Server.Settings.ISettingsService Settings
 @rendermode InteractiveServer
 
 <PageTitle>Добавить хост — MK FW</PageTitle>
@@ -22,42 +20,37 @@
     <p class="form-error">@_error</p>
 }
 
-@if (_createdRaw is null)
+@if (_createdTokenId is null)
 {
     <div class="panel-card">
         <h2>Новый токен регистрации</h2>
-
-        <div class="field">
-            <span class="label">Тип</span>
-            <div class="field-check">
-                <input type="radio" id="kind-single" name="kind" checked="@(_kind == EnrollTokenKind.Single)" @onchange="() => _kind = EnrollTokenKind.Single" />
-                <label for="kind-single">Разовый (один хост)</label>
-            </div>
-            <div class="field-check">
-                <input type="radio" id="kind-group" name="kind" checked="@(_kind == EnrollTokenKind.Group)" @onchange="() => _kind = EnrollTokenKind.Group" />
-                <label for="kind-group">Групповой (несколько хостов)</label>
-            </div>
-            <p class="field-hint">Разовый действует ограниченное время и один раз. Групповой — до указанного числа хостов и срока.</p>
-        </div>
+        <p class="field-hint">Токен можно вшить в пакет установки. Новые хосты всё равно ждут подтверждения в панели.</p>
+        @if (_addressMissing)
+        {
+            <p class="form-error">
+                Задайте адрес для агентов в
+                <a href="/settings?tab=agents">Настройки → Агенты</a>
+                до создания токена. Иначе пакеты собрать нельзя.
+            </p>
+        }
 
         <div class="field">
             <label for="token-name">Название</label>
             <input id="token-name" class="input" @bind="_name" autocomplete="off" />
-            <p class="field-hint">Видно в списке токенов и в журнале (само значение токена не сохраняется).</p>
+            <p class="field-hint">Видно в списке токенов и в журнале. Значение токена показывается один раз при создании.</p>
         </div>
 
-        @if (_kind == EnrollTokenKind.Group)
-        {
-            <div class="field">
-                <label for="max-uses">Сколько хостов</label>
-                <input id="max-uses" class="input" type="number" min="1" @bind="_maxUses" />
-            </div>
-            <div class="field">
-                <label for="days">Срок, дней</label>
-                <input id="days" class="input" type="number" min="1" max="@_maxGroupDays" @bind="_days" />
-                <p class="field-hint">Не больше настройки «Наибольший срок группового токена» (@_maxGroupDays дн).</p>
-            </div>
-        }
+        <div class="field">
+            <label for="max-uses">Лимит хостов</label>
+            <input id="max-uses" class="input" type="number" min="0" @bind="_maxUses" />
+            <p class="field-hint">0 — без лимита.</p>
+        </div>
+
+        <div class="field">
+            <label for="days">Срок, дней</label>
+            <input id="days" class="input" type="number" min="0" @bind="_days" />
+            <p class="field-hint">0 — бессрочно (пока не отозван).</p>
+        </div>
 
         <div class="form-actions">
             <button type="button" class="btn btn-primary" @onclick="CreateAsync" disabled="@(!_isAdmin)">Создать</button>
@@ -72,55 +65,61 @@
 else
 {
     <div class="panel-card">
-        <h2>Токен создан — сохраните сейчас</h2>
-        <p class="form-ok">Значение показывается один раз. В базе хранится только хэш.</p>
-        <div class="field">
-            <label>Токен</label>
-            <input class="input" readonly value="@_createdRaw" />
-            <div class="form-actions">
-                <button type="button" class="btn btn-secondary btn-sm" @onclick="() => CopyAsync(_createdRaw!)">Копировать</button>
-            </div>
-        </div>
+        <h2>Токен создан — сохраните значение</h2>
+        <p class="form-ok">Значение показывается один раз. В базе — хэш и зашифрованная копия для пакетов.</p>
+        <p class="field-hint">Файл пакета содержит токен регистрации. Новые хосты всё равно ждут подтверждения в панели.</p>
 
-        <h3>Пакеты установщика</h3>
-        <p class="field-hint">Скачайте пакет для своей ОС, затем выполните команду ниже. Подпись кода пока не применяется — сверяйте SHA-256 рядом с кнопкой.</p>
-
-        <div class="field">
-            <label>Windows (MSI)</label>
-            <div class="form-actions">
-                <a class="btn btn-secondary btn-sm" href="@($"/downloads/agent/{_msiName}")">Скачать MSI</a>
-                <a class="btn btn-secondary btn-sm" href="@($"/downloads/agent/{_msiName}.sha256")">SHA-256</a>
-                <button type="button" class="btn btn-secondary btn-sm" @onclick="() => CopyAsync(_winCmd)">Копировать команду</button>
+        @if (_createdRaw is not null)
+        {
+            <div class="field">
+                <label>Токен</label>
+                <input class="input" readonly value="@_createdRaw" />
+                <div class="form-actions">
+                    <button type="button" class="btn btn-secondary btn-sm" @onclick="() => CopyAsync(_createdRaw!)">Копировать</button>
+                </div>
             </div>
-            <textarea class="input" rows="2" readonly>@_winCmd</textarea>
-            <p class="field-hint">Командная строка от имени администратора. Свойство TOKEN не пишется в журнал msiexec. После обновления MSI без свойств конфиг и сертификат сохраняются.</p>
-        </div>
+        }
 
-        <div class="field">
-            <label>RHEL / AlmaLinux / Rocky (RPM)</label>
-            <div class="form-actions">
-                <a class="btn btn-secondary btn-sm" href="@($"/downloads/agent/{_rpmName}")">Скачать RPM</a>
-                <a class="btn btn-secondary btn-sm" href="@($"/downloads/agent/{_rpmName}.sha256")">SHA-256</a>
-                <button type="button" class="btn btn-secondary btn-sm" @onclick="() => CopyAsync(_rpmInstall)">Копировать установку</button>
-                <button type="button" class="btn btn-secondary btn-sm" @onclick="() => CopyAsync(_linuxConfigure)">Копировать configure</button>
-            </div>
-            <textarea class="input" rows="2" readonly>@_rpmInstall</textarea>
-            <textarea class="input" rows="2" readonly>@_linuxConfigure</textarea>
-            <p class="field-hint">Сначала установите пакет, затем выполните configure: токен передаётся через stdin, не в аргументах процесса.</p>
-        </div>
+        <h3>Пакеты с вшитыми параметрами</h3>
 
-        <div class="field">
-            <label>Debian / Ubuntu (DEB)</label>
-            <div class="form-actions">
-                <a class="btn btn-secondary btn-sm" href="@($"/downloads/agent/{_debName}")">Скачать DEB</a>
-                <a class="btn btn-secondary btn-sm" href="@($"/downloads/agent/{_debName}.sha256")">SHA-256</a>
-                <button type="button" class="btn btn-secondary btn-sm" @onclick="() => CopyAsync(_debInstall)">Копировать установку</button>
-                <button type="button" class="btn btn-secondary btn-sm" @onclick="() => CopyAsync(_linuxConfigure)">Копировать configure</button>
+        @foreach (var row in _packRows)
+        {
+            <div class="field">
+                <label>@row.Label</label>
+                <div class="form-actions">
+                    @if (_canDownload)
+                    {
+                        <a class="btn btn-secondary btn-sm" href="@EnrollUrl(row.Artifact, false)">Скачать</a>
+                        <a class="btn btn-secondary btn-sm" href="@EnrollUrl(row.Artifact, true)">SHA-256</a>
+                    }
+                    else
+                    {
+                        <p class="field-hint">Скачать пакет с токеном может только администратор.</p>
+                    }
+                </div>
+                @if (!string.IsNullOrEmpty(row.ShaHint))
+                {
+                    <p class="field-hint">После скачивания SHA: @row.ShaHint (откройте ссылку SHA-256)</p>
+                }
             </div>
-            <textarea class="input" rows="2" readonly>@_debInstall</textarea>
-            <textarea class="input" rows="2" readonly>@_linuxConfigure</textarea>
-            <p class="field-hint">Сначала установите пакет, затем ту же команду configure, что и для RPM.</p>
-        </div>
+        }
+
+        <details class="field" style="margin-top:16px;">
+            <summary>Ручная установка (шаблон без токена)</summary>
+            <div class="field">
+                <label>Windows</label>
+                <div class="form-actions">
+                    <a class="btn btn-secondary btn-sm" href="@($"/downloads/agent/{_msiTemplate}")">MSI шаблон</a>
+                    <button type="button" class="btn btn-secondary btn-sm" @onclick="() => CopyAsync(_winCmd)">Команда msiexec</button>
+                </div>
+                <textarea class="input" rows="2" readonly>@_winCmd</textarea>
+            </div>
+            <div class="field">
+                <label>Linux</label>
+                <textarea class="input" rows="2" readonly>@_rpmInstall</textarea>
+                <textarea class="input" rows="2" readonly>@_linuxConfigure</textarea>
+            </div>
+        </details>
 
         <div class="form-actions">
             <a class="btn btn-primary" href="/hosts">К хостам</a>
@@ -134,37 +133,43 @@ else
 }
 
 @code {
-    private EnrollTokenKind _kind = EnrollTokenKind.Single;
     private string _name = "";
-    private int _maxUses = 10;
-    private int _days = 7;
-    private int _maxGroupDays = 7;
+    private int _maxUses;
+    private int _days;
     private bool _isAdmin;
-    private UserRole _actorRole = UserRole.ReadOnly;
-    private string _actor = "";
+    private bool _canDownload;
     private string? _error;
     private string? _createdRaw;
+    private Guid? _createdTokenId;
     private string _winCmd = "";
     private string _rpmInstall = "";
-    private string _debInstall = "";
     private string _linuxConfigure = "";
-    private string _msiName = "";
-    private string _rpmName = "";
-    private string _debName = "";
+    private string _msiTemplate = "";
     private string? _copied;
+    private bool _addressMissing;
+
+    private readonly List<PackRow> _packRows =
+    [
+        new("Windows (MSI)", "msi", null),
+        new("RHEL / AlmaLinux / Rocky (RPM)", "rpm", null),
+        new("Debian / Ubuntu (DEB)", "deb", null),
+    ];
+
+    private sealed record PackRow(string Label, string Artifact, string? ShaHint);
 
     protected override async Task OnInitializedAsync()
     {
         var state = await AuthState.GetAuthenticationStateAsync();
-        _actor = state.User.Identity?.Name ?? "";
-        _actorRole = PanelClaims.GetRole(state.User) ?? UserRole.ReadOnly;
-        _isAdmin = PanelPermissions.Has(_actorRole, PanelPermissions.TokensManage);
-        _maxGroupDays = await Settings.GetIntAsync(SettingRegistry.AgentEnrollGroupTokenMaxDaysKey);
-        _days = Math.Min(_days, _maxGroupDays);
-        _msiName = AgentInstallScripts.MsiFileName();
-        _rpmName = AgentInstallScripts.RpmFileName();
-        _debName = AgentInstallScripts.DebFileName();
+        var role = PanelClaims.GetRole(state.User) ?? UserRole.ReadOnly;
+        _isAdmin = PanelPermissions.Has(role, PanelPermissions.TokensManage);
+        _canDownload = role == UserRole.Admin;
+        _msiTemplate = AgentInstallScripts.MsiFileName();
+        var addr = (await Settings.GetStringAsync(MkFw.Server.Settings.SettingRegistry.AgentPublicAddressKey)).Trim();
+        _addressMissing = string.IsNullOrWhiteSpace(addr);
     }
+
+    private string EnrollUrl(string artifact, bool sha) =>
+        $"/downloads/agent/enroll/{_createdTokenId:D}/{artifact}{(sha ? ".sha256" : "")}";
 
     private async Task CreateAsync()
     {
@@ -172,26 +177,28 @@ else
         _copied = null;
         try
         {
-            var (entity, raw) = await TokenService.CreateAsync(
-                _actor,
-                UserRole.Admin,
-                _kind,
-                _name,
-                _kind == EnrollTokenKind.Group ? _maxUses : null,
-                _kind == EnrollTokenKind.Group ? _days : null);
+            var state = await AuthState.GetAuthenticationStateAsync();
+            var actor = state.User.Identity?.Name ?? "";
+            var role = PanelClaims.GetRole(state.User) ?? UserRole.ReadOnly;
+            int? uses = _maxUses < 1 ? null : _maxUses;
+            int? days = _days < 1 ? null : _days;
+            var addr = (await Settings.GetStringAsync(MkFw.Server.Settings.SettingRegistry.AgentPublicAddressKey)).Trim();
+            if (string.IsNullOrWhiteSpace(addr))
+            {
+                _addressMissing = true;
+                _error = "Задайте адрес для агентов в «Настройки → Агенты» до создания токена.";
+                return;
+            }
+
+            var (entity, raw) = await TokenService.CreateAsync(actor, role, _name, uses, days);
 
             var fp = HostAdmin.GetCaFingerprint();
-            var host = Http.HttpContext?.Request.Host.Value;
-            var address = await HostAdmin.ResolvePublicAgentAddressAsync(host, MkFwOpts.Value.AgentPort);
+            var address = await HostAdmin.ResolvePublicAgentAddressAsync(null, MkFwOpts.Value.AgentPort);
+            _createdTokenId = entity.Id;
             _createdRaw = raw;
-            _msiName = AgentInstallScripts.MsiFileName();
-            _rpmName = AgentInstallScripts.RpmFileName();
-            _debName = AgentInstallScripts.DebFileName();
             _winCmd = InstallCommandBuilder.BuildWindowsMsiexec(address, fp, raw);
             _rpmInstall = InstallCommandBuilder.BuildLinuxRpmInstall();
-            _debInstall = InstallCommandBuilder.BuildLinuxDebInstall();
             _linuxConfigure = InstallCommandBuilder.BuildLinuxConfigure(address, fp, raw);
-            _ = entity;
         }
         catch (Exception ex)
         {
@@ -209,7 +216,7 @@ else
         catch
         {
             _copied = null;
-            _error = "Не удалось скопировать в буфер (разрешите доступ или скопируйте вручную).";
+            _error = "Не удалось скопировать (скопируйте вручную).";
         }
     }
 }

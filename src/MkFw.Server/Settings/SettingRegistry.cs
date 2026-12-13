@@ -4,8 +4,7 @@ public static class SettingRegistry
 {
     public const string AgentPollIntervalSecondsKey = "agent.poll_interval_seconds";
     public const string AgentPublicAddressKey = "agent.public_address";
-    public const string AgentEnrollTokenTtlMinutesKey = "agent.enroll_token_ttl_minutes";
-    public const string AgentEnrollGroupTokenMaxDaysKey = "agent.enroll_group_token_max_days";
+    public const string AgentApprovalLogIntervalMinutesKey = "agent.approval_log_interval_minutes";
     public const string AgentEnrollRatePerMinuteKey = "agent.enroll_rate_per_minute";
     public const string AgentCertLifetimeDaysKey = "agent.cert_lifetime_days";
     public const string AgentCertRenewBeforeDaysKey = "agent.cert_renew_before_days";
@@ -13,6 +12,9 @@ public static class SettingRegistry
     public const string AgentOfflineAfterMissedPollsKey = "agent.offline_after_missed_polls";
     public const string AgentLastSeenFlushSecondsKey = "agent.lastseen_flush_seconds";
     public const string AgentMaxConcurrentRequestsKey = "agent.max_concurrent_requests";
+    public const string AgentPackageCacheMinutesKey = "agent.package_cache_minutes";
+    public const string AgentPackageCacheCleanupMinutesKey = "agent.package_cache_cleanup_minutes";
+    public const string AgentApprovalAutoRejectDaysKey = "agent.approval_auto_reject_days";
 
     public const string PanelSessionIdleMinutesKey = "panel.session_idle_minutes";
     public const string PanelLoginMaxFailedKey = "panel.login_max_failed";
@@ -58,8 +60,7 @@ public static class SettingRegistry
 
     public const int AgentPollIntervalSecondsDefault = 300;
     public const string AgentPublicAddressDefault = "";
-    public const int AgentEnrollTokenTtlMinutesDefault = 60;
-    public const int AgentEnrollGroupTokenMaxDaysDefault = 7;
+    public const int AgentApprovalLogIntervalMinutesDefault = 15;
     public const int AgentEnrollRatePerMinuteDefault = 30;
     public const int AgentCertLifetimeDaysDefault = 30;
     public const int AgentCertRenewBeforeDaysDefault = 7;
@@ -67,6 +68,9 @@ public static class SettingRegistry
     public const int AgentOfflineAfterMissedPollsDefault = 3;
     public const int AgentLastSeenFlushSecondsDefault = 60;
     public const int AgentMaxConcurrentRequestsDefault = 2000;
+    public const int AgentPackageCacheMinutesDefault = 15;
+    public const int AgentPackageCacheCleanupMinutesDefault = 60;
+    public const int AgentApprovalAutoRejectDaysDefault = 0;
 
     public const int PanelSessionIdleMinutesDefault = 30;
     public const int PanelLoginMaxFailedDefault = 5;
@@ -129,41 +133,25 @@ public static class SettingRegistry
         GroupOrder = 20,
         Order = 20,
         DisplayNameRu = "Адрес сервера для агентов (хост:порт)",
-        DescriptionRu = "Адрес, который попадает в команды установки. Пусто — берётся адрес из текущего запроса к панели и порт канала агентов.",
+        DescriptionRu = "Адрес, который попадает в команды установки и пакеты (хост:порт канала агентов). Пусто — пакеты не собрать; из заголовка браузера адрес не берётся.",
         ValueType = SettingValueType.String,
         DefaultValue = AgentPublicAddressDefault,
     };
 
-    public static readonly SettingDefinition AgentEnrollTokenTtlMinutes = new()
+    public static readonly SettingDefinition AgentApprovalLogIntervalMinutes = new()
     {
-        Key = AgentEnrollTokenTtlMinutesKey,
+        Key = AgentApprovalLogIntervalMinutesKey,
         GroupKey = "agents",
         GroupNameRu = "Агенты",
         GroupOrder = 20,
         Order = 30,
-        DisplayNameRu = "Срок разового токена",
-        DescriptionRu = "Через сколько минут разовый токен регистрации перестаёт действовать, если не использован.",
+        DisplayNameRu = "Журнал «ожидает подтверждения»",
+        DescriptionRu = "Как часто агент пишет в журнал, пока хост не подтверждён в панели.",
         ValueType = SettingValueType.Integer,
         UnitRu = "мин",
         Min = 5,
-        Max = 10080,
-        DefaultValue = AgentEnrollTokenTtlMinutesDefault.ToString(),
-    };
-
-    public static readonly SettingDefinition AgentEnrollGroupTokenMaxDays = new()
-    {
-        Key = AgentEnrollGroupTokenMaxDaysKey,
-        GroupKey = "agents",
-        GroupNameRu = "Агенты",
-        GroupOrder = 20,
-        Order = 40,
-        DisplayNameRu = "Наибольший срок группового токена",
-        DescriptionRu = "Верхняя граница срока действия группового токена при создании в панели.",
-        ValueType = SettingValueType.Integer,
-        UnitRu = "дн",
-        Min = 1,
-        Max = 90,
-        DefaultValue = AgentEnrollGroupTokenMaxDaysDefault.ToString(),
+        Max = 1440,
+        DefaultValue = AgentApprovalLogIntervalMinutesDefault.ToString(),
     };
 
     public static readonly SettingDefinition AgentEnrollRatePerMinute = new()
@@ -172,7 +160,7 @@ public static class SettingRegistry
         GroupKey = "agents",
         GroupNameRu = "Агенты",
         GroupOrder = 20,
-        Order = 50,
+        Order = 40,
         DisplayNameRu = "Регистраций в минуту с одного адреса",
         DescriptionRu = "Ограничение частоты POST /api/agent/enroll с одного IP. Сверх лимита — отказ.",
         ValueType = SettingValueType.Integer,
@@ -276,6 +264,54 @@ public static class SettingRegistry
         Min = 50,
         Max = 20000,
         DefaultValue = AgentMaxConcurrentRequestsDefault.ToString(),
+    };
+
+    public static readonly SettingDefinition AgentPackageCacheMinutes = new()
+    {
+        Key = AgentPackageCacheMinutesKey,
+        GroupKey = "agents",
+        GroupNameRu = "Агенты",
+        GroupOrder = 20,
+        Order = 115,
+        DisplayNameRu = "Кэш пакета с токеном",
+        DescriptionRu = "Собранный MSI/RPM/DEB с вшитым токеном хранится столько минут; .sha256 — хэш того же файла.",
+        ValueType = SettingValueType.Integer,
+        UnitRu = "мин",
+        Min = 1,
+        Max = 1440,
+        DefaultValue = AgentPackageCacheMinutesDefault.ToString(),
+    };
+
+    public static readonly SettingDefinition AgentPackageCacheCleanupMinutes = new()
+    {
+        Key = AgentPackageCacheCleanupMinutesKey,
+        GroupKey = "agents",
+        GroupNameRu = "Агенты",
+        GroupOrder = 20,
+        Order = 116,
+        DisplayNameRu = "Зачистка кэша пакетов",
+        DescriptionRu = "Как часто удалять из кэша пакеты отозванных, истёкших и исчерпанных токенов. Не трогает чужие временные файлы сборки.",
+        ValueType = SettingValueType.Integer,
+        UnitRu = "мин",
+        Min = 5,
+        Max = 1440,
+        DefaultValue = AgentPackageCacheCleanupMinutesDefault.ToString(),
+    };
+
+    public static readonly SettingDefinition AgentApprovalAutoRejectDays = new()
+    {
+        Key = AgentApprovalAutoRejectDaysKey,
+        GroupKey = "agents",
+        GroupNameRu = "Агенты",
+        GroupOrder = 20,
+        Order = 50,
+        DisplayNameRu = "Автоотклонение заявок старше",
+        DescriptionRu = "Заявки на подтверждение хоста старше указанного числа дней отклоняются автоматически. 0 — выключено.",
+        ValueType = SettingValueType.Integer,
+        UnitRu = "дн",
+        Min = 0,
+        Max = 365,
+        DefaultValue = AgentApprovalAutoRejectDaysDefault.ToString(),
     };
 
     public static readonly SettingDefinition PanelSessionIdleMinutes = new()
@@ -789,8 +825,7 @@ public static class SettingRegistry
         {
             [AgentPollIntervalSeconds.Key] = AgentPollIntervalSeconds,
             [AgentPublicAddress.Key] = AgentPublicAddress,
-            [AgentEnrollTokenTtlMinutes.Key] = AgentEnrollTokenTtlMinutes,
-            [AgentEnrollGroupTokenMaxDays.Key] = AgentEnrollGroupTokenMaxDays,
+            [AgentApprovalLogIntervalMinutes.Key] = AgentApprovalLogIntervalMinutes,
             [AgentEnrollRatePerMinute.Key] = AgentEnrollRatePerMinute,
             [AgentCertLifetimeDays.Key] = AgentCertLifetimeDays,
             [AgentCertRenewBeforeDays.Key] = AgentCertRenewBeforeDays,
@@ -798,6 +833,9 @@ public static class SettingRegistry
             [AgentOfflineAfterMissedPolls.Key] = AgentOfflineAfterMissedPolls,
             [AgentLastSeenFlushSeconds.Key] = AgentLastSeenFlushSeconds,
             [AgentMaxConcurrentRequests.Key] = AgentMaxConcurrentRequests,
+            [AgentPackageCacheMinutes.Key] = AgentPackageCacheMinutes,
+            [AgentPackageCacheCleanupMinutes.Key] = AgentPackageCacheCleanupMinutes,
+            [AgentApprovalAutoRejectDays.Key] = AgentApprovalAutoRejectDays,
             [PanelSessionIdleMinutes.Key] = PanelSessionIdleMinutes,
             [PanelLoginMaxFailed.Key] = PanelLoginMaxFailed,
             [PanelLoginLockoutMinutes.Key] = PanelLoginLockoutMinutes,

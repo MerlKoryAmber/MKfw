@@ -115,6 +115,12 @@ public sealed class MkFwDbContext(DbContextOptions<MkFwDbContext> options) : DbC
         host.Property(x => x.NetStatsOverride).HasConversion<string>().HasMaxLength(32);
         host.Property(x => x.NetStatsStatus).HasConversion<string>().HasMaxLength(32);
         host.Property(x => x.NetStatsStatusReason).HasMaxLength(512);
+        host.Property(x => x.ApprovalState).HasConversion<string>().HasMaxLength(32);
+        host.Property(x => x.ApprovalRevision).IsConcurrencyToken();
+        host.HasOne(x => x.EnrollToken)
+            .WithMany()
+            .HasForeignKey(x => x.EnrollTokenId)
+            .OnDelete(DeleteBehavior.SetNull);
 
         var hostState = modelBuilder.Entity<HostState>();
         hostState.ToTable("host_states");
@@ -214,6 +220,7 @@ public sealed class MkFwDbContext(DbContextOptions<MkFwDbContext> options) : DbC
         cert.Property(x => x.Thumbprint).HasMaxLength(64);
         cert.Property(x => x.SerialNumber).HasMaxLength(64).IsRequired();
         cert.HasIndex(x => x.HostId);
+        cert.HasIndex(x => x.ApplicationId);
         cert.HasOne(x => x.Host)
             .WithMany(x => x.Certificates)
             .HasForeignKey(x => x.HostId)
@@ -228,12 +235,30 @@ public sealed class MkFwDbContext(DbContextOptions<MkFwDbContext> options) : DbC
             .HasConversion(
                 v => v.HasValue ? v.Value.UtcTicks : (long?)null,
                 v => v.HasValue ? new DateTimeOffset(v.Value, TimeSpan.Zero) : null);
+        cert.Property(x => x.RequestedHostname).HasMaxLength(256);
+        cert.Property(x => x.RequestedOsFamily).HasMaxLength(32);
+        cert.Property(x => x.RequestedOsName).HasMaxLength(128);
+        cert.Property(x => x.RequestedOsVersion).HasMaxLength(128);
+        cert.Property(x => x.RequestedAgentVersion).HasMaxLength(64);
+        cert.Property(x => x.RequestedAtUtc)
+            .HasConversion(
+                v => v.HasValue ? v.Value.UtcTicks : (long?)null,
+                v => v.HasValue ? new DateTimeOffset(v.Value, TimeSpan.Zero) : null);
+        cert.Property(x => x.LastPolledAtUtc)
+            .HasConversion(
+                v => v.HasValue ? v.Value.UtcTicks : (long?)null,
+                v => v.HasValue ? new DateTimeOffset(v.Value, TimeSpan.Zero) : null);
+        cert.HasOne(x => x.EnrollToken)
+            .WithMany()
+            .HasForeignKey(x => x.EnrollTokenId)
+            .OnDelete(DeleteBehavior.SetNull);
 
         var token = modelBuilder.Entity<EnrollToken>();
         token.ToTable("enroll_tokens");
         token.HasKey(x => x.Id);
         token.Property(x => x.Kind).HasConversion<string>().HasMaxLength(32);
         token.Property(x => x.TokenHash).HasMaxLength(64).IsRequired();
+        token.Property(x => x.TokenProtected).HasMaxLength(4096);
         token.HasIndex(x => x.TokenHash).IsUnique();
         token.Property(x => x.Name).HasMaxLength(128).IsRequired();
         token.Property(x => x.CreatedBy).HasMaxLength(128).IsRequired();

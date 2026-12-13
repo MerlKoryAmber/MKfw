@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <RootNamespace>MkFw.MsiPatch</RootNamespace>
+    <Description>Правка таблицы Property MSI без Windows Installer API (Linux-сервер).</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\MkFw.Contracts\MkFw.Contracts.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="OpenMcdf" Version="3.4.0" />
+  </ItemGroup>
+
+</Project>

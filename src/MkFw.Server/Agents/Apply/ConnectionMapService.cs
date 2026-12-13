@@ -32,7 +32,7 @@ public sealed class ConnectionMapService(
         var from = DateTimeOffset.UtcNow - query.Period.ToTimeSpan();
         var hosts = await db.Hosts.AsNoTracking()
             .Include(h => h.Tags)
-            .Where(h => !h.IsRevoked)
+            .WhereOpsParticipating()
             .ToListAsync(ct)
             .ConfigureAwait(false);
         var hostById = hosts.ToDictionary(h => h.Id);

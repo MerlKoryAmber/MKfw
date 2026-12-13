@@ -16,12 +16,16 @@ public static class ConfigureCommand
         string? fingerprint = null;
         string? tokenFile = null;
         string? tokenInline = null;
+        string? enrollFile = null;
         var waitEnrolled = true;
 
         for (var i = 0; i < args.Length; i++)
         {
             switch (args[i])
             {
+                case "--enroll-file" when i + 1 < args.Length:
+                    enrollFile = args[++i];
+                    break;
                 case "--server" when i + 1 < args.Length:
                     server = args[++i];
                     break;
@@ -49,6 +53,15 @@ public static class ConfigureCommand
 
         try
         {
+            if (!string.IsNullOrWhiteSpace(enrollFile))
+            {
+                (server, fingerprint, tokenInline) = await ReadEnrollJsonAsync(enrollFile).ConfigureAwait(false);
+            }
+
+            server = MsiEnrollPlaceholders.IsUnset(server) ? null : server;
+            fingerprint = MsiEnrollPlaceholders.IsUnset(fingerprint) ? null : fingerprint;
+            tokenInline = MsiEnrollPlaceholders.IsUnset(tokenInline) ? null : tokenInline;
+
             var address = AgentServerAddress.Validate(server);
             if (!CaBootstrap.IsValidFingerprint(fingerprint))
             {
@@ -228,9 +241,26 @@ public static class ConfigureCommand
         return false;
     }
 
+    public static async Task<(string Server, string Fingerprint, string Token)> ReadEnrollJsonAsync(string path)
+    {
+        var json = await File.ReadAllTextAsync(path).ConfigureAwait(false);
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+        var server = root.TryGetProperty("server", out var s) ? s.GetString() : null;
+        var fp = root.TryGetProperty("caFingerprint", out var f) ? f.GetString() : null;
+        var token = root.TryGetProperty("token", out var t) ? t.GetString() : null;
+        if (string.IsNullOrWhiteSpace(server) || string.IsNullOrWhiteSpace(fp) || string.IsNullOrWhiteSpace(token))
+        {
+            throw new ArgumentException("enroll.json: нужны поля server, caFingerprint, token.");
+        }
+
+        return (server, fp, token);
+    }
+
     private static void PrintUsage()
     {
         Console.WriteLine(
             "Использование: mkfw-agent configure --server <хост:порт> --ca-fingerprint <hex64> --token-file <путь|->");
+        Console.WriteLine("  или: mkfw-agent configure --enroll-file /etc/mkfw-agent/enroll.json");
     }
 }
