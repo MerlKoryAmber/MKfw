@@ -137,6 +137,7 @@ builder.Services.AddScoped<MkFw.Server.Agents.Apply.RolloutProgressor>();
 builder.Services.AddScoped<MkFw.Server.Agents.Apply.RolloutService>();
 builder.Services.AddScoped<MkFw.Server.Agents.Apply.HostTagService>();
 builder.Services.AddScoped<MkFw.Server.Agents.Apply.ConnectionSummaryService>();
+builder.Services.AddScoped<MkFw.Server.Agents.Apply.ConnectionMapService>();
 builder.Services.AddHostedService<LastSeenFlushWorker>();
 builder.Services.AddHostedService<NetStatsRetentionWorker>();
 // В тестах фон выкатки отключён — иначе делит БД с юнит-тестами.

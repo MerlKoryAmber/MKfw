@@ -1,5 +1,17 @@
 # Handoff — MK FW
 
+## 13.12.2026 ~14:50 МСК — этап 5d (карта связей): РЕАЛИЗОВАНО НО НЕ ПРИНЯТО — ветка, без push
+
+**Срез:** Cursor-строитель, ветка `feature/stage5d-map`, версия **0.10.0**, `dist/0.10.0/`. ТЗ `docs/cursor/TASK-cursor-stage5d-map.md`, отчёт `docs/agent_reports/stage5d/REPORT.md`. Main / лаба / push — не трогали.
+
+**Сделано:** `/map` + Cytoscape (локально в `wwwroot/lib`), агрегация рёбер на сервере, «Сейчас/Станет», «закроется», свёртка групп, черновики правил, настройки `map.*`, ссылки из политики/хоста/группы. build 0/0, test 282 passed / 1 skipped, publish ok.
+
+**graphify:** у Cursor падает `error: uv trampoline failed to canonicalize script path` (query/update).
+
+**Хвосты:** верификация браузера и стенда — Claude; размеры §23 (GraphBuilder/MapPage у края).
+
+**Не делать:** push/merge/деплой без команды владельца.
+
 ## 13.12.2026 ~14:00 МСК — этап 5c (поэтапная выкатка политики): РЕАЛИЗОВАНО НО НЕ ПРИНЯТО — влит в main
 
 **Срез:** 0.9.4 на стенде (сервер; агенты 0.9.0 — код агента не менялся). ТЗ `docs/cursor/TASK-cursor-stage5c-*.md` (5 раундов), отчёт `docs/agent_reports/stage5c/REPORT.md`. Решения владельца — `PLAN_MK_FW_RU.md` (13.12, 5c).

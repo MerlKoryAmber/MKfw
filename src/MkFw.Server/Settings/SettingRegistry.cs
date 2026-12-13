@@ -36,6 +36,9 @@ public static class SettingRegistry
 
     public const string PolicyHostRulesEnabledKey = "policy.host_rules_enabled";
 
+    public const string MapCollapseThresholdKey = "map.collapse_threshold";
+    public const string MapMaxEdgesKey = "map.max_edges";
+
     public const string AdEnabledKey = "ad.enabled";
     public const string AdDomainKey = "ad.domain";
     public const string AdServersKey = "ad.servers";
@@ -82,6 +85,8 @@ public static class SettingRegistry
     public const int RolloutBatchSizeDefault = 20;
     public const int RolloutHostTimeoutSecondsDefault = 900;
     public const bool PolicyHostRulesEnabledDefault = true;
+    public const int MapCollapseThresholdDefault = 150;
+    public const int MapMaxEdgesDefault = 3000;
 
     public const bool AdEnabledDefault = false;
     public const string AdDomainDefault = "";
@@ -540,6 +545,38 @@ public static class SettingRegistry
         DefaultValue = "true",
     };
 
+    public static readonly SettingDefinition MapCollapseThreshold = new()
+    {
+        Key = MapCollapseThresholdKey,
+        GroupKey = "map",
+        GroupNameRu = "Карта связей",
+        GroupOrder = 45,
+        Order = 10,
+        DisplayNameRu = "Порог свёртки по группам",
+        DescriptionRu = "Если хостов на карте больше порога — по умолчанию сворачивать в группы. Свёртку можно включить вручную на странице карты.",
+        ValueType = SettingValueType.Integer,
+        UnitRu = "хост.",
+        Min = 10,
+        Max = 1000,
+        DefaultValue = MapCollapseThresholdDefault.ToString(),
+    };
+
+    public static readonly SettingDefinition MapMaxEdges = new()
+    {
+        Key = MapMaxEdgesKey,
+        GroupKey = "map",
+        GroupNameRu = "Карта связей",
+        GroupOrder = 45,
+        Order = 20,
+        DisplayNameRu = "Максимум рёбер на карте",
+        DescriptionRu = "В ответ отдаются самые активные рёбра; при обрезке панель покажет «показаны N из M».",
+        ValueType = SettingValueType.Integer,
+        UnitRu = "реб.",
+        Min = 1,
+        Max = 20000,
+        DefaultValue = MapMaxEdgesDefault.ToString(),
+    };
+
     public static readonly SettingDefinition AdEnabled = new()
     {
         Key = AdEnabledKey,
@@ -748,6 +785,8 @@ public static class SettingRegistry
             [RolloutBatchSize.Key] = RolloutBatchSize,
             [RolloutHostTimeoutSeconds.Key] = RolloutHostTimeoutSeconds,
             [PolicyHostRulesEnabled.Key] = PolicyHostRulesEnabled,
+            [MapCollapseThreshold.Key] = MapCollapseThreshold,
+            [MapMaxEdges.Key] = MapMaxEdges,
             [AdEnabled.Key] = AdEnabled,
             [AdDomain.Key] = AdDomain,
             [AdServers.Key] = AdServers,

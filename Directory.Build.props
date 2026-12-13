@@ -6,6 +6,6 @@
     <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
     <AnalysisLevel>latest</AnalysisLevel>
     <EnableNETAnalyzers>true</EnableNETAnalyzers>
-    <Version>0.9.4</Version>
+    <Version>0.10.0</Version>
   </PropertyGroup>
 </Project>

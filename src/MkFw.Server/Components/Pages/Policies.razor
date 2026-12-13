@@ -77,6 +77,9 @@
             <button type="button" class="btn btn-secondary btn-sm" @onclick="() => _detail = null">Закрыть</button>
         </div>
         <p class="muted">Версия @_detail.Version · входящие: @InboundLabel(_detail.InboundDefault)</p>
+        <p style="margin-top:8px;">
+            <a class="btn btn-secondary btn-sm" href="@MapClosingHref()">Что отвалится — на карте</a>
+        </p>
 
         @if (_isAdmin)
         {
@@ -474,4 +477,15 @@
         InboundDefault.DenyEverywhere => "запрет отовсюду",
         _ => "не задаёт",
     };
+
+    private string MapClosingHref()
+    {
+        if (_detail is null || _detail.Groups.Count == 0)
+        {
+            return "/map?view=will&diff=1";
+        }
+
+        var g = _detail.Groups.FirstOrDefault(x => x.Enabled) ?? _detail.Groups[0];
+        return $"/map?group={g.GroupId:D}&view=will&diff=1";
+    }
 }
