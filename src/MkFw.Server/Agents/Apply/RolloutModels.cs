@@ -40,7 +40,7 @@ public sealed record RolloutDetail(
     IReadOnlyList<RolloutHostRow> Hosts);
 
 public sealed record RolloutHostRow(
-    Guid HostId,
+    Guid? HostId,
     string Hostname,
     OsFamily OsFamily,
     int Stage,
@@ -81,7 +81,7 @@ public static class RolloutDisplay
         RolloutStatus.Paused => "На паузе",
         RolloutStatus.Completed => "Завершена",
         RolloutStatus.Cancelled => "Отменена",
-        _ => s.ToString(),
+        _ => "Неизвестный статус",
     };
 
     public static string HostStatusRu(RolloutHostStatus s) => s switch
@@ -93,7 +93,19 @@ public static class RolloutDisplay
         RolloutHostStatus.TimedOut => "Таймаут",
         RolloutHostStatus.Skipped => "Пропущен",
         RolloutHostStatus.Superseded => "Перекрыто",
-        _ => s.ToString(),
+        _ => "Неизвестный статус",
+    };
+
+    public static string ApplyStatusRu(ApplyStatus s) => s switch
+    {
+        ApplyStatus.None => "нет",
+        ApplyStatus.Pending => "ожидает агента",
+        ApplyStatus.Applied => "применено",
+        ApplyStatus.Rejected => "отклонено агентом",
+        ApplyStatus.RolledBack => "откат",
+        ApplyStatus.PendingClear => "снятие правил",
+        ApplyStatus.Cleared => "правила сняты",
+        _ => "неизвестный итог применения",
     };
 
     public static string StageRu(int stage) =>
@@ -108,21 +120,25 @@ public static class RolloutDisplay
 
 public static class RolloutPlanner
 {
-    public static string ComputePolicyHash(Policy policy)
+    /// <summary>
+    /// Хеш содержимого: Enabled, входящие по умолчанию, развёрнутые правила (значения NetObject), назначения.
+    /// Name / Description / Version не входят.
+    /// </summary>
+    public static string ComputePolicyHash(Policy policy, IReadOnlyDictionary<Guid, NetObject>? objects = null)
     {
         var sb = new StringBuilder();
-        sb.Append(policy.Name).Append('|')
-            .Append(policy.Enabled).Append('|')
-            .Append(policy.InboundDefault?.ToString() ?? "").Append('|')
-            .Append(policy.Version).Append('\n');
+        sb.Append(policy.Enabled).Append('|')
+            .Append(policy.InboundDefault?.ToString() ?? "").Append('\n');
         foreach (var r in policy.Rules.OrderBy(x => x.Order).ThenBy(x => x.Id))
         {
+            var ports = ExpandPorts(r, objects);
+            var addrs = ExpandAddresses(r, objects);
             sb.Append(r.Order).Append('|')
                 .Append(r.Direction).Append('|')
                 .Append(r.Action).Append('|')
                 .Append(r.Protocol).Append('|')
-                .Append(r.Ports).Append('|')
-                .Append(r.RemoteAddresses).Append('|')
+                .Append(ports).Append('|')
+                .Append(addrs).Append('|')
                 .Append(r.ServiceObjectId).Append('|')
                 .Append(r.AddressObjectId).Append('|')
                 .Append(r.Enabled).Append('|')
@@ -136,6 +152,26 @@ public static class RolloutPlanner
 
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes(sb.ToString()));
         return Convert.ToHexString(hash).ToLowerInvariant();
+    }
+
+    private static string ExpandPorts(PolicyRule r, IReadOnlyDictionary<Guid, NetObject>? objects)
+    {
+        if (r.ServiceObjectId is Guid sid && objects is not null && objects.TryGetValue(sid, out var so))
+        {
+            return so.Value;
+        }
+
+        return r.Ports ?? "";
+    }
+
+    private static string ExpandAddresses(PolicyRule r, IReadOnlyDictionary<Guid, NetObject>? objects)
+    {
+        if (r.AddressObjectId is Guid aid && objects is not null && objects.TryGetValue(aid, out var ao))
+        {
+            return ao.Value;
+        }
+
+        return r.RemoteAddresses ?? "";
     }
 
     /// <summary>Пробные по умолчанию: до 2 хостов в сети (по имени), иначе сколько есть онлайн.</summary>
@@ -208,10 +244,10 @@ public static class RolloutPlanner
     {
         var rows = r.Hosts
             .OrderBy(h => h.Stage)
-            .ThenBy(h => h.Host?.Hostname ?? "", StringComparer.OrdinalIgnoreCase)
+            .ThenBy(h => h.HostName, StringComparer.OrdinalIgnoreCase)
             .Select(h => new RolloutHostRow(
                 h.HostId,
-                h.Host?.Hostname ?? h.HostId.ToString("D"),
+                string.IsNullOrEmpty(h.HostName) ? (h.Host?.Hostname ?? h.HostId?.ToString("D") ?? "—") : h.HostName,
                 h.Host?.OsFamily ?? OsFamily.Linux,
                 h.Stage,
                 RolloutDisplay.StageRu(h.Stage),

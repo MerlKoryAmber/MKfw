@@ -378,6 +378,8 @@ public sealed class MkFwDbContext(DbContextOptions<MkFwDbContext> options) : DbC
         rollout.Property(x => x.Status).HasConversion<string>().HasMaxLength(32);
         rollout.Property(x => x.PauseReason).HasMaxLength(512);
         rollout.Property(x => x.CreatedBy).HasMaxLength(128).IsRequired();
+        rollout.Property(x => x.LastActor).HasMaxLength(128);
+        rollout.Property(x => x.Revision).IsConcurrencyToken();
         rollout.Property(x => x.CreatedAtUtc)
             .HasConversion(v => v.UtcTicks, v => new DateTimeOffset(v, TimeSpan.Zero));
         rollout.Property(x => x.FinishedAtUtc)
@@ -391,6 +393,7 @@ public sealed class MkFwDbContext(DbContextOptions<MkFwDbContext> options) : DbC
         var rh = modelBuilder.Entity<RolloutHost>();
         rh.ToTable("rollout_hosts");
         rh.HasKey(x => x.Id);
+        rh.Property(x => x.HostName).HasMaxLength(256).IsRequired();
         rh.Property(x => x.Status).HasConversion<string>().HasMaxLength(32);
         rh.Property(x => x.Error).HasMaxLength(1024);
         rh.Property(x => x.SentAtUtc)
@@ -407,9 +410,10 @@ public sealed class MkFwDbContext(DbContextOptions<MkFwDbContext> options) : DbC
             .WithMany(x => x.Hosts)
             .HasForeignKey(x => x.RolloutId)
             .OnDelete(DeleteBehavior.Cascade);
+        // SetNull + HostName: история выкатки читается после удаления отозванного хоста.
         rh.HasOne(x => x.Host)
             .WithMany()
             .HasForeignKey(x => x.HostId)
-            .OnDelete(DeleteBehavior.Restrict);
+            .OnDelete(DeleteBehavior.SetNull);
     }
 }

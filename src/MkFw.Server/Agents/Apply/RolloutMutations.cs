@@ -1,0 +1,306 @@
+using Microsoft.EntityFrameworkCore;
+using MkFw.Server.Agents;
+using MkFw.Server.Audit;
+using MkFw.Server.Auth;
+using MkFw.Server.Data;
+using MkFw.Server.Data.Entities;
+using MkFw.Server.Users;
+
+namespace MkFw.Server.Agents.Apply;
+
+/// <summary>Мутации выкатки (старт/продолжить/повтор/отмена) в уже открытой DI-области под семафором.</summary>
+internal static class RolloutMutations
+{
+    public static async Task<Guid> StartAsync(
+        IServiceProvider sp,
+        Guid policyId,
+        IReadOnlyList<Guid> pilotHostIds,
+        int batchSize,
+        string actorLogin,
+        UserRole actorRole,
+        CancellationToken ct)
+    {
+        var db = sp.GetRequiredService<MkFwDbContext>();
+        var audit = sp.GetRequiredService<IAuditService>();
+        var effective = sp.GetRequiredService<EffectiveHostConfigService>();
+        var progressor = sp.GetRequiredService<RolloutProgressor>();
+
+        await ActorGuard.RequirePermissionAsync(db, actorLogin, actorRole, PanelPermissions.ApplyRequest, ct)
+            .ConfigureAwait(false);
+        if (pilotHostIds is null || pilotHostIds.Count == 0)
+        {
+            throw new InvalidOperationException("Выберите хотя бы один пробный хост.");
+        }
+
+        if (batchSize is < 1 or > 500)
+        {
+            throw new InvalidOperationException("Размер порции — от 1 до 500.");
+        }
+
+        var policy = await db.Policies
+            .Include(p => p.Rules)
+            .Include(p => p.Assignments)
+            .FirstOrDefaultAsync(p => p.Id == policyId, ct)
+            .ConfigureAwait(false)
+            ?? throw new InvalidOperationException("Политика не найдена.");
+
+        var objects = await LoadRuleObjectsAsync(db, policy, ct).ConfigureAwait(false);
+        var diffs = await effective.DiffPolicyImpactAsync(policyId, ct).ConfigureAwait(false);
+        var targets = diffs.Where(d => d.WillApply)
+            .Select(d => (d.HostId, d.Hostname))
+            .ToList();
+        if (targets.Count == 0)
+        {
+            throw new InvalidOperationException("Нет хостов для выкатки (режим «Применять»).");
+        }
+
+        var targetIds = targets.Select(t => t.HostId).ToHashSet();
+        var pilots = pilotHostIds.Distinct().ToList();
+        if (pilots.Any(id => !targetIds.Contains(id)))
+        {
+            throw new InvalidOperationException("Пробный хост не входит в затронутые для применения.");
+        }
+
+        await EnsureNoActiveConflictAsync(db, targetIds, ct).ConfigureAwait(false);
+
+        var nameById = targets.ToDictionary(t => t.HostId, t => t.Hostname);
+        var stages = RolloutPlanner.BuildStages(targets, pilots.ToHashSet(), batchSize);
+        var rollout = new Rollout
+        {
+            Id = Guid.NewGuid(),
+            PolicyId = policy.Id,
+            PolicyName = policy.Name,
+            PolicyHash = RolloutPlanner.ComputePolicyHash(policy, objects),
+            BatchSize = batchSize,
+            Status = RolloutStatus.Running,
+            CreatedBy = actorLogin.Trim(),
+            LastActor = actorLogin.Trim(),
+            Revision = 1,
+            CreatedAtUtc = DateTimeOffset.UtcNow,
+        };
+        foreach (var (hostId, stage) in stages)
+        {
+            rollout.Hosts.Add(new RolloutHost
+            {
+                Id = Guid.NewGuid(),
+                RolloutId = rollout.Id,
+                HostId = hostId,
+                HostName = nameById.GetValueOrDefault(hostId, hostId.ToString("D")),
+                Stage = stage,
+                Status = RolloutHostStatus.Queued,
+            });
+        }
+
+        db.Rollouts.Add(rollout);
+        await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        await audit.WriteAsync(
+                actorLogin,
+                AuditActions.RolloutStart,
+                rollout.Id.ToString("D"),
+                after: $"Выкатка «{policy.Name}»: пробных {pilots.Count}, всего {stages.Count}, порция {batchSize}",
+                cancellationToken: ct)
+            .ConfigureAwait(false);
+
+        await progressor.TickOneCoreAsync(rollout.Id, ct).ConfigureAwait(false);
+        return rollout.Id;
+    }
+
+    public static async Task ContinueAsync(
+        IServiceProvider sp, Guid rolloutId, string actorLogin, UserRole actorRole, CancellationToken ct)
+    {
+        var db = sp.GetRequiredService<MkFwDbContext>();
+        var audit = sp.GetRequiredService<IAuditService>();
+        var progressor = sp.GetRequiredService<RolloutProgressor>();
+
+        await ActorGuard.RequirePermissionAsync(db, actorLogin, actorRole, PanelPermissions.ApplyRequest, ct)
+            .ConfigureAwait(false);
+        var r = await LoadTrackedAsync(db, rolloutId, ct).ConfigureAwait(false);
+        r.LastActor = actorLogin.Trim();
+
+        if (r.Status == RolloutStatus.WaitingApproval)
+        {
+            r.Status = RolloutStatus.Running;
+            r.AfterPilotsApproved = true;
+            r.PauseReason = null;
+            r.Revision++;
+            await db.SaveChangesAsync(ct).ConfigureAwait(false);
+            await audit.WriteAsync(actorLogin, AuditActions.RolloutContinue, r.Id.ToString("D"),
+                after: $"Продолжение после пробных («{r.PolicyName}»)", cancellationToken: ct).ConfigureAwait(false);
+            await progressor.TickOneCoreAsync(r.Id, ct).ConfigureAwait(false);
+            return;
+        }
+
+        if (r.Status == RolloutStatus.Paused)
+        {
+            foreach (var h in r.Hosts.Where(h => RolloutDisplay.IsFailure(h.Status)))
+            {
+                h.Status = RolloutHostStatus.Skipped;
+                h.FinishedAtUtc = DateTimeOffset.UtcNow;
+                h.Error = RolloutSentProbe.Truncate((h.Error ?? "сбой") + " — пропущен при продолжении", 1024);
+            }
+
+            var pilots = r.Hosts.Where(h => h.Stage == 0).ToList();
+            var allPilotsApplied = pilots.Count > 0 && pilots.All(h => h.Status == RolloutHostStatus.Applied);
+            var anyPilotApplied = pilots.Any(h => h.Status == RolloutHostStatus.Applied);
+            var hasBatchQueued = r.Hosts.Any(h => h.Stage > 0 && h.Status == RolloutHostStatus.Queued);
+
+            if (hasBatchQueued && !allPilotsApplied)
+            {
+                r.Status = RolloutStatus.WaitingApproval;
+                r.AfterPilotsApproved = false;
+                r.PauseReason = anyPilotApplied
+                    ? null
+                    : "Ни один пробный хост не применил правила";
+                r.Revision++;
+                await db.SaveChangesAsync(ct).ConfigureAwait(false);
+                await audit.WriteAsync(actorLogin, AuditActions.RolloutContinue, r.Id.ToString("D"),
+                    after: anyPilotApplied
+                        ? $"Продолжение после паузы («{r.PolicyName}»): ожидание одобрения порций"
+                        : $"Продолжение после паузы («{r.PolicyName}»): ни один пробный не применил правила",
+                    cancellationToken: ct).ConfigureAwait(false);
+                return;
+            }
+
+            r.Status = RolloutStatus.Running;
+            r.AfterPilotsApproved = true;
+            r.PauseReason = null;
+            r.Revision++;
+            await db.SaveChangesAsync(ct).ConfigureAwait(false);
+            await audit.WriteAsync(actorLogin, AuditActions.RolloutContinue, r.Id.ToString("D"),
+                after: $"Продолжение после паузы («{r.PolicyName}»): сбойные пропущены", cancellationToken: ct)
+                .ConfigureAwait(false);
+            await progressor.TickOneCoreAsync(r.Id, ct).ConfigureAwait(false);
+            return;
+        }
+
+        throw new InvalidOperationException("Продолжить можно только из ожидания или паузы.");
+    }
+
+    public static async Task RetryAsync(
+        IServiceProvider sp, Guid rolloutId, string actorLogin, UserRole actorRole, CancellationToken ct)
+    {
+        var db = sp.GetRequiredService<MkFwDbContext>();
+        var audit = sp.GetRequiredService<IAuditService>();
+        var progressor = sp.GetRequiredService<RolloutProgressor>();
+
+        await ActorGuard.RequirePermissionAsync(db, actorLogin, actorRole, PanelPermissions.ApplyRequest, ct)
+            .ConfigureAwait(false);
+        var r = await LoadTrackedAsync(db, rolloutId, ct).ConfigureAwait(false);
+        if (r.Status != RolloutStatus.Paused)
+        {
+            throw new InvalidOperationException("Повтор на сбойных — только на паузе.");
+        }
+
+        var n = 0;
+        foreach (var h in r.Hosts.Where(h => RolloutDisplay.IsFailure(h.Status)))
+        {
+            h.Status = RolloutHostStatus.Queued;
+            h.RequestedVersion = 0;
+            h.SentAtUtc = null;
+            h.FinishedAtUtc = null;
+            h.Error = null;
+            n++;
+        }
+
+        if (n == 0)
+        {
+            throw new InvalidOperationException("Нет сбойных хостов для повтора.");
+        }
+
+        r.Status = RolloutStatus.Running;
+        r.PauseReason = null;
+        r.LastActor = actorLogin.Trim();
+        r.Revision++;
+        await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        await audit.WriteAsync(actorLogin, AuditActions.RolloutRetry, r.Id.ToString("D"),
+            after: $"Повтор на {n} сбойных («{r.PolicyName}»)", cancellationToken: ct).ConfigureAwait(false);
+        await progressor.TickOneCoreAsync(r.Id, ct).ConfigureAwait(false);
+    }
+
+    public static async Task CancelAsync(
+        IServiceProvider sp, Guid rolloutId, string actorLogin, UserRole actorRole, CancellationToken ct)
+    {
+        var db = sp.GetRequiredService<MkFwDbContext>();
+        var audit = sp.GetRequiredService<IAuditService>();
+
+        await ActorGuard.RequirePermissionAsync(db, actorLogin, actorRole, PanelPermissions.ApplyRequest, ct)
+            .ConfigureAwait(false);
+        var r = await LoadTrackedAsync(db, rolloutId, ct).ConfigureAwait(false);
+        if (!RolloutDisplay.ActiveStatuses.Contains(r.Status))
+        {
+            throw new InvalidOperationException("Выкатка уже завершена.");
+        }
+
+        foreach (var h in r.Hosts.Where(h => h.Status == RolloutHostStatus.Queued))
+        {
+            h.Status = RolloutHostStatus.Skipped;
+            h.FinishedAtUtc = DateTimeOffset.UtcNow;
+            h.Error = "Отменено";
+        }
+
+        foreach (var h in r.Hosts.Where(h => h.Status == RolloutHostStatus.Sent))
+        {
+            h.Error = "Отправлено (отмена после отправки)";
+        }
+
+        r.Status = RolloutStatus.Cancelled;
+        r.PauseReason = null;
+        r.LastActor = actorLogin.Trim();
+        r.FinishedAtUtc = DateTimeOffset.UtcNow;
+        r.Revision++;
+        await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        await audit.WriteAsync(actorLogin, AuditActions.RolloutCancel, r.Id.ToString("D"),
+            after: $"Отмена выкатки «{r.PolicyName}»", cancellationToken: ct).ConfigureAwait(false);
+    }
+
+    public static async Task<Dictionary<Guid, NetObject>> LoadRuleObjectsAsync(
+        MkFwDbContext db, Policy policy, CancellationToken ct)
+    {
+        var objectIds = policy.Rules
+            .SelectMany(x => new Guid?[] { x.ServiceObjectId, x.AddressObjectId })
+            .Where(id => id is not null)
+            .Select(id => id!.Value)
+            .Distinct()
+            .ToList();
+        if (objectIds.Count == 0)
+        {
+            return new Dictionary<Guid, NetObject>();
+        }
+
+        return await db.NetObjects.AsNoTracking()
+            .Where(o => objectIds.Contains(o.Id))
+            .ToDictionaryAsync(o => o.Id, ct)
+            .ConfigureAwait(false);
+    }
+
+    private static async Task EnsureNoActiveConflictAsync(
+        MkFwDbContext db,
+        IReadOnlySet<Guid> hostIds,
+        CancellationToken ct)
+    {
+        var active = RolloutDisplay.ActiveStatuses;
+        var conflicts = await db.RolloutHosts.AsNoTracking()
+            .Include(h => h.Rollout)
+            .Where(h => h.HostId != null
+                        && hostIds.Contains(h.HostId.Value)
+                        && h.Rollout != null
+                        && active.Contains(h.Rollout.Status)
+                        && h.Status != RolloutHostStatus.Skipped
+                        && h.Status != RolloutHostStatus.Applied
+                        && h.Status != RolloutHostStatus.Superseded)
+            .Select(h => h.HostName)
+            .Distinct()
+            .OrderBy(n => n)
+            .ToListAsync(ct)
+            .ConfigureAwait(false);
+        if (conflicts.Count > 0)
+        {
+            throw new InvalidOperationException(
+                "Хосты уже в активной выкатке: " + string.Join(", ", conflicts));
+        }
+    }
+
+    private static async Task<Rollout> LoadTrackedAsync(MkFwDbContext db, Guid id, CancellationToken ct) =>
+        await db.Rollouts.Include(r => r.Hosts).FirstOrDefaultAsync(r => r.Id == id, ct).ConfigureAwait(false)
+        ?? throw new InvalidOperationException("Выкатка не найдена.");
+}

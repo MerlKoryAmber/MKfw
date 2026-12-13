@@ -28,7 +28,7 @@ public sealed class Rollout
 
     public string PolicyName { get; set; } = string.Empty;
 
-    /// <summary>Снимок содержимого политики (правила + назначения) на запуске.</summary>
+    /// <summary>Снимок содержимого политики (правила + объекты + назначения) на запуске.</summary>
     public string PolicyHash { get; set; } = string.Empty;
 
     public int BatchSize { get; set; }
@@ -41,6 +41,12 @@ public sealed class Rollout
     public string? PauseReason { get; set; }
 
     public string CreatedBy { get; set; } = string.Empty;
+
+    /// <summary>Кто последний нажал «Продолжить»/«Повторить» (отправка, если автор лишился права).</summary>
+    public string? LastActor { get; set; }
+
+    /// <summary>Маркер конкурентности: инкремент при каждом сохранении выкатки.</summary>
+    public long Revision { get; set; }
 
     public DateTimeOffset CreatedAtUtc { get; set; }
 
@@ -57,9 +63,13 @@ public sealed class RolloutHost
 
     public Rollout? Rollout { get; set; }
 
-    public Guid HostId { get; set; }
+    /// <summary>null после удаления хоста (FK SetNull); имя — в HostName.</summary>
+    public Guid? HostId { get; set; }
 
     public Host? Host { get; set; }
+
+    /// <summary>Снимок имени на момент запуска выкатки (история после удаления хоста).</summary>
+    public string HostName { get; set; } = string.Empty;
 
     /// <summary>0 = пробные, 1..k = порции.</summary>
     public int Stage { get; set; }

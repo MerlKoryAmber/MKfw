@@ -224,58 +224,7 @@
     </div>
 }
 
-@if (_showRollout && _detail is not null)
-{
-    <div class="modal-backdrop" @onclick="CloseRolloutDialog">
-        <div class="modal-card panel-card" style="max-width:720px;max-height:90vh;overflow:auto;" @onclick:stopPropagation="true">
-            <h2 class="modal-title">Выкатка «@_detail.Name»</h2>
-            <p class="field-hint">Отметьте пробные хосты (минимум 1). По умолчанию — до 2 в сети. Остальные уйдут порциями после «Продолжить».</p>
-            <div class="table-wrap">
-                <table class="data-table">
-                    <thead>
-                        <tr>
-                            <th>Пробный</th>
-                            <th>Хост</th>
-                            <th>ОС</th>
-                            <th>Связь</th>
-                            <th>Изменение</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                    @foreach (var c in _rolloutCandidates)
-                    {
-                        <tr>
-                            <td>
-                                <label class="field-check">
-                                    <input type="checkbox" checked="@_pilotIds.Contains(c.HostId)" @onchange="e => TogglePilot(c.HostId, e.Value)" />
-                                </label>
-                            </td>
-                            <td>@c.Hostname</td>
-                            <td>@(c.OsFamily == OsFamily.Windows ? "Windows" : "Linux")</td>
-                            <td>@(c.Online ? "В сети" : "Не в сети")</td>
-                            <td>@c.ChangeRu</td>
-                        </tr>
-                    }
-                    </tbody>
-                </table>
-            </div>
-            <div class="field" style="margin-top:12px;">
-                <label for="rollout-batch">Размер порции</label>
-                <input id="rollout-batch" class="input" type="number" min="1" max="500" @bind="_rolloutBatch" />
-                <p class="field-hint">Сколько хостов в одной порции после пробных (1–500).</p>
-            </div>
-            <p>Пробных: @_pilotIds.Count, порций: @RolloutPlanner.CountBatchStages(_rolloutCandidates.Count, _pilotIds.Count, Math.Max(1, _rolloutBatch))@( _rolloutBatch > 0 ? $" по {_rolloutBatch}" : "")</p>
-            @if (!string.IsNullOrEmpty(_rolloutError))
-            {
-                <p class="form-error">@_rolloutError</p>
-            }
-            <div class="form-actions">
-                <button type="button" class="btn btn-primary" @onclick="StartRolloutAsync" disabled="@(_pilotIds.Count < 1)">Запустить</button>
-                <button type="button" class="btn btn-secondary" @onclick="CloseRolloutDialog">Отмена</button>
-            </div>
-        </div>
-    </div>
-}
+<RolloutStartDialog @ref="_rolloutDialog" />
 
 @if (_showCreate)
 {
@@ -324,11 +273,7 @@
     private ConfirmDialog? _confirm;
     private Guid? _editRuleId;
     private Guid? _activeRolloutId;
-    private bool _showRollout;
-    private List<RolloutHostCandidate> _rolloutCandidates = [];
-    private HashSet<Guid> _pilotIds = [];
-    private int _rolloutBatch = SettingRegistry.RolloutBatchSizeDefault;
-    private string? _rolloutError;
+    private RolloutStartDialog? _rolloutDialog;
 
     protected override async Task OnInitializedAsync()
     {
@@ -518,51 +463,8 @@
 
     private async Task OpenRolloutDialogAsync()
     {
-        if (_detail is null) return;
-        _rolloutError = null;
-        _rolloutCandidates = (await RolloutSvc.GetCandidatesAsync(_detail.Id)).ToList();
-        _pilotIds = _rolloutCandidates.Where(c => c.DefaultPilot).Select(c => c.HostId).ToHashSet();
-        if (_pilotIds.Count == 0 && _rolloutCandidates.Count > 0)
-        {
-            _pilotIds.Add(_rolloutCandidates[0].HostId);
-        }
-
-        _rolloutBatch = await RolloutSvc.GetDefaultBatchSizeAsync();
-        _showRollout = true;
-    }
-
-    private void CloseRolloutDialog()
-    {
-        _showRollout = false;
-        _rolloutError = null;
-    }
-
-    private void TogglePilot(Guid hostId, object? value)
-    {
-        var on = value is bool b && b || value is string s && bool.TryParse(s, out var p) && p;
-        if (on) _pilotIds.Add(hostId);
-        else _pilotIds.Remove(hostId);
-    }
-
-    private async Task StartRolloutAsync()
-    {
-        if (_detail is null) return;
-        _rolloutError = null;
-        try
-        {
-            var id = await RolloutSvc.StartAsync(
-                _detail.Id,
-                _pilotIds.ToList(),
-                _rolloutBatch,
-                _actor,
-                _actorRole);
-            _showRollout = false;
-            Nav.NavigateTo($"/rollouts/{id}");
-        }
-        catch (Exception ex)
-        {
-            _rolloutError = ex.Message;
-        }
+        if (_detail is null || _rolloutDialog is null) return;
+        await _rolloutDialog.ShowAsync(_detail.Id, _detail.Name, _actor, _actorRole);
     }
 
     private static string InboundLabel(InboundDefault? v) => v switch

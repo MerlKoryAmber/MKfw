@@ -1,0 +1,94 @@
+using MkFw.Server.Data.Entities;
+using HostEntity = MkFw.Server.Data.Entities.Host;
+
+namespace MkFw.Server.Agents.Apply;
+
+/// <summary>Опрос итогов Sent-хостов и русские тексты ошибок применения.</summary>
+internal static class RolloutSentProbe
+{
+    public static bool UpdateSentHosts(
+        Rollout r,
+        Dictionary<Guid, HostEntity> hostMap,
+        DateTimeOffset now,
+        int timeoutSeconds)
+    {
+        var changed = false;
+        foreach (var rh in r.Hosts.Where(h => h.Status == RolloutHostStatus.Sent).ToList())
+        {
+            if (rh.HostId is null || !hostMap.TryGetValue(rh.HostId.Value, out var host) || rh.RequestedVersion <= 0)
+            {
+                continue;
+            }
+
+            if (host.ApplyStatus is ApplyStatus.PendingClear or ApplyStatus.Cleared
+                || (host.Mode == HostMode.MonitorOnly
+                    && host.ApplyStatus is ApplyStatus.PendingClear or ApplyStatus.Cleared or ApplyStatus.None
+                    && host.DesiredHash is null))
+            {
+                rh.Status = RolloutHostStatus.Failed;
+                rh.FinishedAtUtc = now;
+                rh.Error = "Хост переведён в режим наблюдения";
+                changed = true;
+                continue;
+            }
+
+            if (host.AppliedVersion == rh.RequestedVersion
+                && host.ApplyStatus == ApplyStatus.Applied
+                && !string.IsNullOrEmpty(host.DesiredHash))
+            {
+                rh.Status = RolloutHostStatus.Applied;
+                rh.FinishedAtUtc = now;
+                rh.Error = null;
+                changed = true;
+                continue;
+            }
+
+            if (host.DesiredVersion > rh.RequestedVersion)
+            {
+                rh.Status = RolloutHostStatus.Superseded;
+                rh.FinishedAtUtc = now;
+                rh.Error = $"Желаемая версия ушла на {host.DesiredVersion}";
+                changed = true;
+                continue;
+            }
+
+            if (host.ApplyStatus is ApplyStatus.Rejected or ApplyStatus.RolledBack
+                && host.DesiredVersion == rh.RequestedVersion)
+            {
+                rh.Status = RolloutHostStatus.Failed;
+                rh.FinishedAtUtc = now;
+                rh.Error = Truncate(host.ApplyError ?? RolloutDisplay.ApplyStatusRu(host.ApplyStatus), 1024);
+                changed = true;
+                continue;
+            }
+
+            if (rh.SentAtUtc is { } sent && (now - sent).TotalSeconds >= timeoutSeconds)
+            {
+                rh.Status = RolloutHostStatus.TimedOut;
+                rh.FinishedAtUtc = now;
+                rh.Error = $"Нет ответа за {timeoutSeconds} с";
+                changed = true;
+            }
+        }
+
+        return changed;
+    }
+
+    public static string DisplayName(RolloutHost rh, Dictionary<Guid, HostEntity> hostMap)
+    {
+        if (!string.IsNullOrEmpty(rh.HostName))
+        {
+            return rh.HostName;
+        }
+
+        if (rh.HostId is Guid id && hostMap.TryGetValue(id, out var h))
+        {
+            return h.Hostname;
+        }
+
+        return rh.HostId?.ToString("D") ?? "—";
+    }
+
+    public static string Truncate(string? v, int max) =>
+        string.IsNullOrEmpty(v) ? "" : v.Length <= max ? v : v[..max];
+}

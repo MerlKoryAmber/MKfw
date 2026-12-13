@@ -784,6 +784,10 @@ namespace MkFw.Server.Data.Migrations
                     b.Property<long?>("FinishedAtUtc")
                         .HasColumnType("INTEGER");
 
+                    b.Property<string>("LastActor")
+                        .HasMaxLength(128)
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("PauseReason")
                         .HasMaxLength(512)
                         .HasColumnType("TEXT");
@@ -800,6 +804,10 @@ namespace MkFw.Server.Data.Migrations
                         .IsRequired()
                         .HasMaxLength(128)
                         .HasColumnType("TEXT");
+
+                    b.Property<long>("Revision")
+                        .IsConcurrencyToken()
+                        .HasColumnType("INTEGER");
 
                     b.Property<string>("Status")
                         .IsRequired()
@@ -830,7 +838,12 @@ namespace MkFw.Server.Data.Migrations
                     b.Property<long?>("FinishedAtUtc")
                         .HasColumnType("INTEGER");
 
-                    b.Property<Guid>("HostId")
+                    b.Property<Guid?>("HostId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("HostName")
+                        .IsRequired()
+                        .HasMaxLength(256)
                         .HasColumnType("TEXT");
 
                     b.Property<long>("RequestedVersion")
@@ -1114,8 +1127,7 @@ namespace MkFw.Server.Data.Migrations
                     b.HasOne("MkFw.Server.Data.Entities.Host", "Host")
                         .WithMany()
                         .HasForeignKey("HostId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
+                        .OnDelete(DeleteBehavior.SetNull);
 
                     b.HasOne("MkFw.Server.Data.Entities.Rollout", "Rollout")
                         .WithMany("Hosts")

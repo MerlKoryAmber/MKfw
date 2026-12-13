@@ -55,15 +55,15 @@ else
             <div class="form-actions" style="margin-top:12px;flex-wrap:wrap;">
                 @if (_d.Status is RolloutStatus.WaitingApproval or RolloutStatus.Paused)
                 {
-                    <button type="button" class="btn btn-primary" @onclick="ContinueAsync">Продолжить</button>
+                    <button type="button" class="btn btn-primary" @onclick="ContinueAsync" disabled="@_busy">Продолжить</button>
                 }
                 @if (_d.Status == RolloutStatus.Paused)
                 {
-                    <button type="button" class="btn btn-secondary" @onclick="RetryAsync">Повторить на сбойных</button>
+                    <button type="button" class="btn btn-secondary" @onclick="RetryAsync" disabled="@_busy">Повторить на сбойных</button>
                 }
                 @if (_d.Status is RolloutStatus.Running or RolloutStatus.WaitingApproval or RolloutStatus.Paused)
                 {
-                    <button type="button" class="btn btn-danger" @onclick="AskCancelAsync">Отменить</button>
+                    <button type="button" class="btn btn-danger" @onclick="AskCancelAsync" disabled="@_busy">Отменить</button>
                 }
             </div>
         }
@@ -90,7 +90,16 @@ else
                     @foreach (var h in stage)
                     {
                         <tr>
-                            <td><a href="@($"/hosts/{h.HostId}")">@h.Hostname</a></td>
+                            <td>
+                                @if (h.HostId is Guid hid)
+                                {
+                                    <a href="@($"/hosts/{hid}")">@h.Hostname</a>
+                                }
+                                else
+                                {
+                                    @h.Hostname
+                                }
+                            </td>
                             <td>@h.StatusRu</td>
                             <td>@(h.RequestedVersion > 0 ? h.RequestedVersion.ToString() : "—")</td>
                             <td>@FormatMsk(h.SentAtUtc)</td>
@@ -120,6 +129,7 @@ else
     private UserRole _actorRole = UserRole.ReadOnly;
     private string? _error;
     private string? _ok;
+    private bool _busy;
     private ConfirmDialog? _confirm;
     private CancellationTokenSource? _pollCts;
 
@@ -149,7 +159,23 @@ else
             while (!ct.IsCancellationRequested)
             {
                 await Task.Delay(TimeSpan.FromSeconds(3), ct);
-                await InvokeAsync(ReloadAsync);
+                try
+                {
+                    await InvokeAsync(ReloadAsync);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    // Опрос не умирает: показать по-русски, продолжить цикл.
+                    await InvokeAsync(() =>
+                    {
+                        _error = FriendlyPollError(ex);
+                        StateHasChanged();
+                    });
+                }
             }
         }
         catch (OperationCanceledException)
@@ -168,6 +194,20 @@ else
         }
     }
 
+    private static string FriendlyPollError(Exception ex)
+    {
+        var msg = ex.GetBaseException().Message;
+        if (msg.Contains("second operation", StringComparison.OrdinalIgnoreCase)
+            || msg.Contains("concurrent", StringComparison.OrdinalIgnoreCase))
+        {
+            return "Не удалось обновить статус выкатки (конфликт запроса). Повтор через несколько секунд.";
+        }
+
+        return string.IsNullOrWhiteSpace(msg)
+            ? "Не удалось обновить статус выкатки."
+            : "Не удалось обновить статус выкатки: " + msg;
+    }
+
     private string FailLabel()
     {
         if (_d is null) return "";
@@ -180,6 +220,7 @@ else
     private async Task ContinueAsync()
     {
         _error = null;
+        _busy = true;
         try
         {
             await RolloutSvc.ContinueAsync(Id, _actor, _actorRole);
@@ -190,11 +231,16 @@ else
         {
             _error = ex.Message;
         }
+        finally
+        {
+            _busy = false;
+        }
     }
 
     private async Task RetryAsync()
     {
         _error = null;
+        _busy = true;
         try
         {
             await RolloutSvc.RetryFailedAsync(Id, _actor, _actorRole);
@@ -205,6 +251,10 @@ else
         {
             _error = ex.Message;
         }
+        finally
+        {
+            _busy = false;
+        }
     }
 
     private async Task AskCancelAsync()
@@ -214,9 +264,21 @@ else
             "Отменить выкатку? Уже применившие хосты не откатываются; остальные будут пропущены.",
             async () =>
             {
-                await RolloutSvc.CancelAsync(Id, _actor, _actorRole);
-                _ok = "Выкатка отменена.";
-                await ReloadAsync();
+                _busy = true;
+                try
+                {
+                    await RolloutSvc.CancelAsync(Id, _actor, _actorRole);
+                    _ok = "Выкатка отменена.";
+                    await ReloadAsync();
+                }
+                catch (Exception ex)
+                {
+                    _error = ex.Message;
+                }
+                finally
+                {
+                    _busy = false;
+                }
             },
             title: "Отмена выкатки",
             confirmText: "Отменить");
