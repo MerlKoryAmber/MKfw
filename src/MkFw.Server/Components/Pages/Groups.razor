@@ -155,6 +155,8 @@
                 <li>@p.Name @(p.Enabled ? "" : "(выкл)")</li>
             }
         </ul>
+        <h3 style="margin-top:16px;">Сводка для правил</h3>
+        <ConnectionSummaryPanel GroupId="@_detail.Id" IsAdmin="@_isAdmin" Actor="@_actor" />
     </div>
 }
 

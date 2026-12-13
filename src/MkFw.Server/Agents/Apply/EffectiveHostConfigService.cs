@@ -7,7 +7,10 @@ using HostEntity = MkFw.Server.Data.Entities.Host;
 
 namespace MkFw.Server.Agents.Apply;
 
-public sealed class EffectiveHostConfigService(MkFwDbContext db, ISettingsService settings)
+public sealed class EffectiveHostConfigService(
+    MkFwDbContext db,
+    ISettingsService settings,
+    HostGroupMembershipService memberships)
 {
     public async Task<EffectiveHostConfig> ResolveAsync(Guid hostId, CancellationToken ct = default)
     {
@@ -22,8 +25,8 @@ public sealed class EffectiveHostConfigService(MkFwDbContext db, ISettingsServic
 
     public async Task<EffectiveHostConfig> ResolveAsync(HostEntity host, CancellationToken ct = default)
     {
-        var memberships = await ResolveMembershipsAsync(host, ct).ConfigureAwait(false);
-        var groups = memberships
+        var membershipList = await memberships.ResolveAsync(host, ct).ConfigureAwait(false);
+        var groups = membershipList
             .OrderBy(m => m.Group.Order)
             .ThenBy(m => m.Group.Name, StringComparer.OrdinalIgnoreCase)
             .ToList();
@@ -82,8 +85,8 @@ public sealed class EffectiveHostConfigService(MkFwDbContext db, ISettingsServic
         var result = new List<AffectedHostDiff>();
         foreach (var host in hosts)
         {
-            var memberships = await ResolveMembershipsAsync(host, ct).ConfigureAwait(false);
-            var hit = memberships.FirstOrDefault(m => groupIds.Contains(m.Group.Id));
+            var hostMemberships = await memberships.ResolveAsync(host, ct).ConfigureAwait(false);
+            var hit = hostMemberships.FirstOrDefault(m => groupIds.Contains(m.Group.Id));
             if (hit is null)
             {
                 continue;
@@ -107,7 +110,7 @@ public sealed class EffectiveHostConfigService(MkFwDbContext db, ISettingsServic
             else
             {
                 var parts = new List<string>();
-                if (added > 0) parts.Add($"+{added} правил");
+                if (added > 0) parts.Add(MkFw.Server.Ui.RuPlural.PlusRules(added));
                 if (removed > 0) parts.Add($"−{removed}");
                 changeRu = string.Join(" / ", parts);
             }
@@ -133,8 +136,8 @@ public sealed class EffectiveHostConfigService(MkFwDbContext db, ISettingsServic
         Guid excludePolicyId,
         CancellationToken ct)
     {
-        var memberships = await ResolveMembershipsAsync(host, ct).ConfigureAwait(false);
-        var groups = memberships
+        var hostMemberships = await memberships.ResolveAsync(host, ct).ConfigureAwait(false);
+        var groups = hostMemberships
             .OrderBy(m => m.Group.Order)
             .ThenBy(m => m.Group.Name, StringComparer.OrdinalIgnoreCase)
             .ToList();
@@ -143,64 +146,7 @@ public sealed class EffectiveHostConfigService(MkFwDbContext db, ISettingsServic
         return rules.Select(r => r.Fingerprint).ToHashSet(StringComparer.Ordinal);
     }
 
-    private async Task<List<Membership>> ResolveMembershipsAsync(HostEntity host, CancellationToken ct)
-    {
-        var tags = host.Tags?.Select(t => t.TagNormalized).ToHashSet(StringComparer.Ordinal)
-                   ?? (await db.HostTags.AsNoTracking()
-                       .Where(t => t.HostId == host.Id)
-                       .Select(t => t.TagNormalized)
-                       .ToListAsync(ct)
-                       .ConfigureAwait(false)).ToHashSet(StringComparer.Ordinal);
-
-        var allGroups = await db.HostGroups.AsNoTracking()
-            .Include(g => g.Members)
-            .Include(g => g.Tags)
-            .Include(g => g.PolicyAssignments)
-            .ThenInclude(a => a.Policy!)
-            .ThenInclude(p => p!.Rules)
-            .OrderBy(g => g.Order)
-            .ToListAsync(ct)
-            .ConfigureAwait(false);
-
-        var list = new List<Membership>();
-        foreach (var g in allGroups)
-        {
-            // OsFilter — дополнительное условие: при несовпадении группа не подходит.
-            if (g.OsFilter is not null && g.OsFilter != host.OsFamily)
-            {
-                continue;
-            }
-
-            var reasons = new List<string>();
-            if (g.Members.Any(m => m.HostId == host.Id))
-            {
-                reasons.Add("вручную");
-            }
-
-            foreach (var gt in g.Tags)
-            {
-                if (tags.Contains(gt.TagNormalized))
-                {
-                    reasons.Add($"тег {gt.TagDisplay}");
-                }
-            }
-
-            // Только ОС: пустые members/tags + заданный OsFilter → все хосты этой ОС.
-            if (g.Members.Count == 0 && g.Tags.Count == 0 && g.OsFilter is not null)
-            {
-                reasons.Add(g.OsFilter == OsFamily.Windows ? "ОС Windows" : "ОС Linux");
-            }
-
-            if (reasons.Count > 0)
-            {
-                list.Add(new Membership(g, reasons));
-            }
-        }
-
-        return list;
-    }
-
-    private static (HostMode Mode, string SourceRu) ResolveMode(HostEntity host, List<Membership> groups)
+    private static (HostMode Mode, string SourceRu) ResolveMode(HostEntity host, List<HostGroupMembership> groups)
     {
         if (!host.ModeInherited)
         {
@@ -220,7 +166,7 @@ public sealed class EffectiveHostConfigService(MkFwDbContext db, ISettingsServic
 
     private async Task<(InboundDefault Value, string SourceRu)> ResolveInboundAsync(
         HostEntity host,
-        List<Membership> groups,
+        List<HostGroupMembership> groups,
         CancellationToken ct)
     {
         _ = ct;
@@ -263,7 +209,7 @@ public sealed class EffectiveHostConfigService(MkFwDbContext db, ISettingsServic
 
     private async Task<(bool Enabled, string SourceRu)> ResolveNetStatsAsync(
         HostEntity host,
-        List<Membership> groups,
+        List<HostGroupMembership> groups,
         CancellationToken ct)
     {
         if (host.NetStatsOverride == NetStatsOverride.Enabled)
@@ -294,7 +240,7 @@ public sealed class EffectiveHostConfigService(MkFwDbContext db, ISettingsServic
     }
 
     private async Task<(bool Enabled, string SourceRu)> ResolveHostRulesEnabledAsync(
-        List<Membership> groups,
+        List<HostGroupMembership> groups,
         CancellationToken ct)
     {
         foreach (var m in groups)
@@ -312,7 +258,7 @@ public sealed class EffectiveHostConfigService(MkFwDbContext db, ISettingsServic
 
     private async Task<List<EffectiveRule>> BuildRulesAsync(
         HostEntity host,
-        List<Membership> groups,
+        List<HostGroupMembership> groups,
         bool includeHostRules,
         CancellationToken ct,
         Guid? excludePolicyId = null)
@@ -521,5 +467,4 @@ public sealed class EffectiveHostConfigService(MkFwDbContext db, ISettingsServic
         _ => RuleProtocol.Tcp,
     };
 
-    private sealed record Membership(HostGroup Group, List<string> ReasonsRu);
 }

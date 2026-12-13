@@ -1,0 +1,55 @@
+@using MkFw.Server.Agents
+@using MkFw.Server.Data.Entities
+
+<div class="field" style="margin-top:16px;">
+    <span class="label">Статус применения</span>
+    <p>@StatusRu(Host.ApplyStatus)
+        @if (Host.DesiredVersion > 0)
+        {
+            <span class="muted"> · желаемая v@(Host.DesiredVersion) · применена v@(Host.AppliedVersion)</span>
+        }
+    </p>
+    @if (!string.IsNullOrWhiteSpace(Host.ApplyError))
+    {
+        <p class="form-error">@Host.ApplyError</p>
+    }
+    @if (Host.ApplyStatus is ApplyStatus.RolledBack or ApplyStatus.Rejected)
+    {
+        <p class="field-hint">После отката или отказа нажмите «Применить» снова — иначе агент не получит набор.</p>
+    }
+</div>
+
+@if (!string.IsNullOrEmpty(Ok))
+{
+    <p class="form-ok">@Ok</p>
+}
+@if (!string.IsNullOrEmpty(Error))
+{
+    <p class="form-error">@Error</p>
+}
+
+<div class="form-actions" style="margin-top:12px;">
+    <button type="button" class="btn btn-primary" disabled="@GpoBlocked" @onclick="OnApply">Применить</button>
+    <button type="button" class="btn btn-secondary" @onclick="OnRefreshPreview">Обновить предпросмотр</button>
+</div>
+
+@code {
+    [Parameter] public HostListItem Host { get; set; } = null!;
+    [Parameter] public bool GpoBlocked { get; set; }
+    [Parameter] public string? Ok { get; set; }
+    [Parameter] public string? Error { get; set; }
+    [Parameter] public EventCallback OnApply { get; set; }
+    [Parameter] public EventCallback OnRefreshPreview { get; set; }
+
+    private static string StatusRu(ApplyStatus s) => s switch
+    {
+        ApplyStatus.Pending => "Ожидает",
+        ApplyStatus.Applied => "Применено",
+        ApplyStatus.RolledBack => "Откат",
+        ApplyStatus.Rejected => "Отклонено агентом",
+        ApplyStatus.PendingClear => "Ожидает снятия",
+        ApplyStatus.Cleared => "Снято",
+        _ => "Нет",
+    };
+}
+

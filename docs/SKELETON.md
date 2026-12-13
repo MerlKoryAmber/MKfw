@@ -1,6 +1,6 @@
 # SKELETON — структурная карта MK FW
 
-Актуально: 13.12.2026 МСК · стадия: **этап 4 — применение на Windows** (влит в main, 0.6.0); этап 3 (Linux, nft) — в main.
+Актуально: 13.12.2026 МСК · стадия: **этап 5a — группы, политики, объекты, сводка соединений** (влит в main, 0.7.1); этапы 3–4 (применение Linux/Windows) — в main.
 Читать перед задачей, обновлять перед push (§6, `push-docs.mdc`). Код прав — скелет чинить.
 
 ## Файлы и роли
@@ -24,7 +24,7 @@
 | `src/MkFw.Server/Audit` | Журнал аудита + очистка по сроку |
 | `src/MkFw.Server/Settings` | Реестр + сервис (Панель / Агенты / Статистика сети / **Применение**) |
 | `src/MkFw.Server/Agents` | Enroll/poll/renew/state/netstats/**desired/apply-result/confirm**, mTLS, токены, хосты |
-| `src/MkFw.Server/Agents/Apply` | `HostApplyService` — правила хоста, предпросмотр, запрос применения |
+| `src/MkFw.Server/Agents/Apply` | `HostApplyService` (+ `.Preview`, `.Lifecycle`) — правила хоста, предпросмотр, заморозка, выкатка; **5a:** `EffectiveHostConfigService` (итоговые правила и переопределения с источником), `HostGroupMembershipService` / `HostGroupService` / `HostTagService` (группы: статически, теги, ОС; порядок), `PolicyService` (политики, назначения, затронутые хосты, «Применить на N»), `NetObjectService` (объекты адресов/сервисов), `ConnectionSummaryService` + `SubnetCollapse` + `ConnectionCoverage` (сводка соединений по IP/портам → черновики правил) |
 | `src/MkFw.Server/Agents/Monitoring` | `HostStateService`, `NetStatsService`, `RuleDiff`, retention |
 | `src/MkFw.Server/Pages/Account` | Razor Pages: `/login`, `/account/logout` |
 | `src/MkFw.Agent` | Worker + `configure` + чтение + netstats + **применение nft `inet mkfw`** |
@@ -116,3 +116,5 @@ SQLite `DataDir/mkfw.db`, WAL. Миграции: … `AddHostRules`, `AddHostDes
 - [x] новый эндпоинт или изменение протокола агента → раздел протокола + ADR
 - [x] новая сущность/миграция EF → «Модель данных»
 - [x] новый порт/юнит/путь установки → README + handoff (перед push)
+
+**Политики и группы (этап 5a):** сущности `HostGroup` (Order — приоритет; членство: статически ∪ теги ∪ ОС; переопределения Mode / InboundDefault / NetStats / HostRulesEnabled, null = не задано), `HostTag`, `NetObject` (Addresses / Service), `Policy` + `PolicyRule` (объекты или значения) + `PolicyAssignment` (политика ↔ группа). Итоговый набор хоста = правила политик его групп (по порядку групп) + правила карточки (если включены: хост → верхняя группа → `policy.host_rules_enabled`). Переопределения: хост → верхняя группа с заданным значением → общие настройки; «входящие по умолчанию» — хост → группа → самое строгое из политик → «как есть». Выкатка — «Применить на N хостов» в карточке политики (только Enforce). Страницы `/policies`, `/groups`, `/objects`; вкладка карточки хоста «Сводка для правил».

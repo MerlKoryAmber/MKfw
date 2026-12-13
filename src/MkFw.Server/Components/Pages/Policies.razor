@@ -4,6 +4,7 @@
 @using MkFw.Server.Agents.Apply
 @using MkFw.Server.Auth
 @using MkFw.Server.Data.Entities
+@using MkFw.Server.Ui
 @using MkFw.Server.Users
 @inject PolicyService PoliciesSvc
 @inject HostGroupService GroupSvc
@@ -128,9 +129,9 @@
                     <tr>
                         <td>@r.Order</td>
                         <td>@(r.Action == HostRuleAction.Allow ? "Разрешить" : "Запретить")</td>
-                        <td>@r.Protocol</td>
-                        <td>@(r.ServiceObjectId is not null ? "объект" : (string.IsNullOrWhiteSpace(r.Ports) ? "—" : r.Ports))</td>
-                        <td>@(r.AddressObjectId is not null ? "объект" : (string.IsNullOrWhiteSpace(r.RemoteAddresses) ? "любой" : r.RemoteAddresses))</td>
+                        <td>@RuleProtoRu(r)</td>
+                        <td>@RulePortsRu(r)</td>
+                        <td>@RuleAddrsRu(r)</td>
                         <td>@(r.Enabled ? "да" : "нет")</td>
                         <td>
                             @if (_isAdmin)
@@ -204,7 +205,7 @@
         @if (_isAdmin && n > 0)
         {
             <div class="form-actions" style="margin-top:12px;">
-                <button type="button" class="btn btn-primary" @onclick="AskApplyBatchAsync">Применить на @n хостов</button>
+                <button type="button" class="btn btn-primary" @onclick="AskApplyBatchAsync">@RuPlural.ApplyOnHosts(n)</button>
             </div>
         }
     </div>
@@ -238,6 +239,7 @@
     private List<PolicyListItem> _list = [];
     private PolicyDetail? _detail;
     private List<HostGroupListItem> _allGroups = [];
+    private Dictionary<Guid, NetObject> _objects = [];
     private HashSet<Guid> _assignIds = [];
     private bool _isAdmin;
     private string _actor = "";
@@ -297,8 +299,40 @@
         _editInbound = _detail.InboundDefault?.ToString() ?? "";
         _editEnabled = _detail.Enabled;
         _allGroups = (await GroupSvc.ListAsync()).ToList();
+        _objects = (await ObjectSvc.ListAsync()).ToDictionary(o => o.Id);
         _assignIds = _detail.Groups.Where(g => g.Enabled).Select(g => g.GroupId).ToHashSet();
         await ReloadListAsync();
+    }
+
+    private string RuleProtoRu(PolicyRule r)
+    {
+        if (r.ServiceObjectId is Guid sid && _objects.TryGetValue(sid, out var so)
+            && NetObjectValue.TryParseService(so.Value, out var proto, out _, out _))
+        {
+            return NetObjectDisplay.ProtoRu(proto);
+        }
+
+        return NetObjectDisplay.ProtoRu(r.Protocol);
+    }
+
+    private string RulePortsRu(PolicyRule r)
+    {
+        if (r.ServiceObjectId is Guid sid && _objects.TryGetValue(sid, out var so))
+        {
+            return NetObjectDisplay.ServiceLabel(so, r.Ports);
+        }
+
+        return string.IsNullOrWhiteSpace(r.Ports) ? "—" : r.Ports;
+    }
+
+    private string RuleAddrsRu(PolicyRule r)
+    {
+        if (r.AddressObjectId is Guid aid && _objects.TryGetValue(aid, out var ao))
+        {
+            return NetObjectDisplay.AddressLabel(ao, r.RemoteAddresses);
+        }
+
+        return string.IsNullOrWhiteSpace(r.RemoteAddresses) ? "любой" : r.RemoteAddresses;
     }
 
     private async Task SaveMetaAsync()
@@ -410,11 +444,11 @@
         if (_confirm is null || _detail is null) return;
         var n = _detail.AffectedHosts.Count(h => h.WillApply);
         await _confirm.ShowAsync(
-            $"Применить политику «{_detail.Name}» на {n} хостов в режиме «Применять»?",
+            $"Применить политику «{_detail.Name}» на {RuPlural.Hosts(n)} в режиме «Применять»?",
             async () =>
             {
                 var applied = await PoliciesSvc.ApplyToAffectedAsync(_detail.Id, _actor, UserRole.Admin);
-                _ok = $"Запрошено применение на {applied} хостов.";
+                _ok = $"Запрошено применение на {RuPlural.Hosts(applied)}.";
                 await OpenAsync(_detail.Id);
             },
             title: "Выкатка политики",
