@@ -139,6 +139,20 @@ internal static class RolloutSentProbe
                 continue;
             }
 
+            // запрос хоста выдан позже этой строки (другая выкатка, например после отмены этой) —
+            // итог хоста к этой строке не относится (в RolloutHost нет RequestId; запрос = момент отправки)
+            // (только для отменённой: активную выкатку обновления на тот же хост второй запустить нельзя — конфликт)
+            if (r.Status == RolloutStatus.Cancelled
+                && host.UpdateRequestedAtUtc is { } reqAt && rh.SentAtUtc is { } rowSent
+                && reqAt > rowSent.AddMilliseconds(1))
+            {
+                rh.Status = RolloutHostStatus.Superseded;
+                rh.FinishedAtUtc = now;
+                rh.Error = "Заменено более поздним обновлением";
+                changed = true;
+                continue;
+            }
+
             // закрытие запроса самой отменой («Cancelled») — не итог агента: строка остаётся «Отправлено»
             // до позднего Installed/RolledBack/Failed от агента или до таймаута ниже
             var closedByCancel = host.UpdateStatus == HostUpdateStatus.Failed

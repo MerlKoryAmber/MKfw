@@ -418,8 +418,9 @@ public sealed partial class AgentUpdater
                 "sha_mismatch" => "Откат не выполнен: пакет для отката повреждён (не совпала контрольная сумма).",
                 "uninstall_failed" => "Откат не выполнен: не удалось удалить новую версию.",
                 "outcome_unknown" => "Итог неизвестен: сторож не дождался результата.",
-                _ when guardInfo.Outcome?.StartsWith("rollback_failed", StringComparison.Ordinal) == true
-                    => "Откат не удался — переустановлена новая версия.",
+                "rollback_failed_reinstall_ok" => "Откат не удался — переустановлена новая версия.",
+                "rollback_failed_reinstall_failed" => "Откат не удался, переустановка новой версии тоже не удалась.",
+                "rollback_failed" => "Откат не удался.",
                 _ => "Установка не удалась (подробности — в журнале установки).",
             };
         }
@@ -477,7 +478,14 @@ public sealed partial class AgentUpdater
         }
 
         var at = TryGetFileUtc(started);
-        return at is null || _now() - at.Value < GuardMaxRun;
+        if (at is null)
+        {
+            return true; // не прочитали время — осторожно считаем, что работает
+        }
+
+        var age = _now() - at.Value;
+        // mtime из будущего (часы откатили) — не держим блок сверх разумного
+        return age < GuardMaxRun && age > -TimeSpan.FromMinutes(5);
     }
 
     private static DateTimeOffset? TryGetFileUtc(string path)

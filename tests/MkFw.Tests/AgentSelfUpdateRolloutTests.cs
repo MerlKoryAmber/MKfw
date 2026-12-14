@@ -740,6 +740,30 @@ public sealed class AgentSelfUpdateRolloutTests : IClassFixture<MkFwWebApplicati
     }
 
     [Fact]
+    public async Task Отмена_и_новая_выкатка_на_тот_же_хост_итог_не_попадает_в_строку_отменённой()
+    {
+        // аудит доделки MEDIUM-1: в RolloutHost нет RequestId — итог выкатки B не должен лечь в строку A
+        await ResetAsync();
+        var hosts = await SeedAsync(1);
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var rollout = scope.ServiceProvider.GetRequiredService<RolloutService>();
+        var a = await rollout.StartAgentUpdateAsync([hosts[0].Id], 20, "admin", UserRole.Admin);
+        await rollout.TickAsync();
+        await rollout.CancelAsync(a, "admin", UserRole.Admin);
+
+        var b = await rollout.StartAgentUpdateAsync([hosts[0].Id], 20, "admin", UserRole.Admin);
+        await rollout.TickAsync();
+        await SetUpdateResultAsync(hosts[0].Id, HostUpdateStatus.Installed);
+        await rollout.TickAsync();
+
+        var rowA = (await rollout.GetAsync(a))!.Hosts.Single();
+        var rowB = (await rollout.GetAsync(b))!.Hosts.Single();
+        Assert.Equal(RolloutHostStatus.Applied, rowB.Status);
+        Assert.NotEqual(RolloutHostStatus.Applied, rowA.Status);
+        Assert.Equal(RolloutHostStatus.Superseded, rowA.Status);
+    }
+
+    [Fact]
     public async Task Отмена_Sent_оставляет_RequestId_поздний_Installed_принимается()
     {
         await ResetAsync();
