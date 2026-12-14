@@ -103,7 +103,82 @@ if [[ -f "${RELEASE_DIR}/tools/nfpm" ]]; then
   fi
 fi
 
+# Чистка релизов: проверить lib до переключения current (при отсутствии — пропустить, установку не прерывать).
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SELECT_RELEASES_LIB="${SCRIPT_DIR}/lib/select-releases-to-delete.sh"
+PRUNE_READY=0
+if [[ -f "${SELECT_RELEASES_LIB}" ]]; then
+  # shellcheck source=lib/select-releases-to-delete.sh
+  # shellcheck disable=SC1091
+  source "${SELECT_RELEASES_LIB}"
+  PRUNE_READY=1
+else
+  echo "Предупреждение: нет ${SELECT_RELEASES_LIB} — чистку старых релизов пропускаю" >&2
+fi
+
 ln -sfn "${RELEASE_DIR}" /opt/mkfw/current
+
+# Хранение релизов: N из settings + текущий + предыдущий + версии с хостов.
+prune_old_releases() {
+  if [[ "${PRUNE_READY}" -ne 1 ]]; then
+    return 0
+  fi
+
+  local keep_n=5
+  local db=/var/lib/mkfw/mkfw.db
+  # БД есть, а sqlite3 нет — не чистить вслепую (без версий с хостов можно снести нужный откат)
+  if [[ -f "${db}" ]] && ! command -v sqlite3 >/dev/null 2>&1; then
+    echo "Предупреждение: есть ${db}, но нет sqlite3 — чистку старых релизов пропускаю" >&2
+    return 0
+  fi
+
+  if command -v sqlite3 >/dev/null 2>&1 && [[ -f "${db}" ]]; then
+    local from_db
+    from_db="$(sqlite3 -readonly "${db}" "SELECT Value FROM settings WHERE Key='server.keep_releases' LIMIT 1;" 2>/dev/null || true)"
+    if [[ "${from_db}" =~ ^[0-9]+$ ]] && (( from_db >= 2 && from_db <= 50 )); then
+      keep_n="${from_db}"
+    fi
+  fi
+
+  local previous=""
+  previous="$(find /opt/mkfw/releases -mindepth 1 -maxdepth 1 -type d -printf '%T@ %f\n' 2>/dev/null \
+    | sort -nr | awk -v cur="${VERSION}" '$2 ~ /^[0-9]+\.[0-9]+\.[0-9]+$/ && $2 != cur { print $2; exit }' || true)"
+
+  local must=("${VERSION}")
+  [[ -n "${previous}" ]] && must+=("${previous}")
+  if command -v sqlite3 >/dev/null 2>&1 && [[ -f "${db}" ]]; then
+    local host_ver
+    while IFS= read -r host_ver; do
+      [[ "${host_ver}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
+      must+=("${host_ver}")
+    done < <(sqlite3 -readonly "${db}" "SELECT DISTINCT AgentVersion FROM hosts WHERE AgentVersion IS NOT NULL;" 2>/dev/null || true)
+  fi
+
+  local all_newest_first=()
+  while IFS= read -r v; do
+    all_newest_first+=("${v}")
+  done < <(find /opt/mkfw/releases -mindepth 1 -maxdepth 1 -type d -printf '%T@ %f\n' 2>/dev/null \
+    | sort -nr | awk '$2 ~ /^[0-9]+\.[0-9]+\.[0-9]+$/ { print $2 }')
+
+  local must_str="${must[*]}"
+  local all_str="${all_newest_first[*]}"
+  local to_delete=()
+  mapfile -t to_delete < <(mkfw_select_releases_to_delete_lists "${keep_n}" "${must_str}" "${all_str}")
+  if [[ ${#to_delete[@]} -eq 1 && -z "${to_delete[0]}" ]]; then
+    to_delete=()
+  fi
+
+  if [[ ${#to_delete[@]} -eq 0 ]]; then
+    echo "Старые релизы не удалялись (лимит ${keep_n})"
+    return 0
+  fi
+  local v
+  for v in "${to_delete[@]}"; do
+    echo "Удаляю старый релиз /opt/mkfw/releases/${v}"
+    rm -rf "/opt/mkfw/releases/${v}"
+  done
+}
+prune_old_releases
 
 install -d -o mkfw -g mkfw -m 700 /var/lib/mkfw
 install -d -o mkfw -g mkfw -m 700 /var/lib/mkfw/pki

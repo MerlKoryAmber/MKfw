@@ -15,6 +15,10 @@ public static class SettingRegistry
     public const string AgentPackageCacheMinutesKey = "agent.package_cache_minutes";
     public const string AgentPackageCacheCleanupMinutesKey = "agent.package_cache_cleanup_minutes";
     public const string AgentApprovalAutoRejectDaysKey = "agent.approval_auto_reject_days";
+    public const string AgentAutoUpdateKey = "agent.auto_update";
+    public const string AgentUpdateGuardMinutesKey = "agent.update_guard_minutes";
+    public const string AgentUpdateTimeoutMinutesKey = "agent.update_timeout_minutes";
+    public const string ServerKeepReleasesKey = "server.keep_releases";
 
     public const string PanelSessionIdleMinutesKey = "panel.session_idle_minutes";
     public const string PanelLoginMaxFailedKey = "panel.login_max_failed";
@@ -71,6 +75,10 @@ public static class SettingRegistry
     public const int AgentPackageCacheMinutesDefault = 15;
     public const int AgentPackageCacheCleanupMinutesDefault = 60;
     public const int AgentApprovalAutoRejectDaysDefault = 0;
+    public const bool AgentAutoUpdateDefault = false;
+    public const int AgentUpdateGuardMinutesDefault = 10;
+    public const int AgentUpdateTimeoutMinutesDefault = 20;
+    public const int ServerKeepReleasesDefault = 5;
 
     public const int PanelSessionIdleMinutesDefault = 30;
     public const int PanelLoginMaxFailedDefault = 5;
@@ -312,6 +320,67 @@ public static class SettingRegistry
         Min = 0,
         Max = 365,
         DefaultValue = AgentApprovalAutoRejectDaysDefault.ToString(),
+    };
+
+    public static readonly SettingDefinition AgentAutoUpdate = new()
+    {
+        Key = AgentAutoUpdateKey,
+        GroupKey = "agents",
+        GroupNameRu = "Агенты",
+        GroupOrder = 20,
+        Order = 117,
+        DisplayNameRu = "Автообновление агентов",
+        DescriptionRu = "Сервер сам заводит выкатку обновления агентов при появлении отставших хостов. После пробных всегда ждёт «Продолжить» администратора. По умолчанию выкл.",
+        ValueType = SettingValueType.Boolean,
+        DefaultValue = "false",
+    };
+
+    public static readonly SettingDefinition AgentUpdateGuardMinutes = new()
+    {
+        Key = AgentUpdateGuardMinutesKey,
+        GroupKey = "agents",
+        GroupNameRu = "Агенты",
+        GroupOrder = 20,
+        Order = 118,
+        DisplayNameRu = "Ожидание сторожа обновления",
+        DescriptionRu = "Через сколько минут после старта установки сторож откатит агента, если новая версия не отметилась успехом.",
+        ValueType = SettingValueType.Integer,
+        UnitRu = "мин",
+        Min = 3,
+        Max = 120,
+        DefaultValue = AgentUpdateGuardMinutesDefault.ToString(),
+    };
+
+    public static readonly SettingDefinition AgentUpdateTimeoutMinutes = new()
+    {
+        Key = AgentUpdateTimeoutMinutesKey,
+        GroupKey = "agents",
+        GroupNameRu = "Агенты",
+        GroupOrder = 20,
+        Order = 119,
+        DisplayNameRu = "Таймаут обновления хоста",
+        DescriptionRu = "Сколько ждать итог обновления агента на хосте (сторож + запас). Нет ответа — хост «таймаут», выкатка на паузе.",
+        ValueType = SettingValueType.Integer,
+        UnitRu = "мин",
+        Min = 5,
+        Max = 240,
+        DefaultValue = AgentUpdateTimeoutMinutesDefault.ToString(),
+    };
+
+    public static readonly SettingDefinition ServerKeepReleases = new()
+    {
+        Key = ServerKeepReleasesKey,
+        GroupKey = "agents",
+        GroupNameRu = "Агенты",
+        GroupOrder = 20,
+        Order = 120,
+        DisplayNameRu = "Хранить релизов сервера",
+        DescriptionRu = "Сколько каталогов /opt/mkfw/releases/x.y.z оставлять при установке. Текущий, предыдущий и версии, на которых ещё сидят хосты, не удаляются.",
+        ValueType = SettingValueType.Integer,
+        UnitRu = "шт",
+        Min = 2,
+        Max = 50,
+        DefaultValue = ServerKeepReleasesDefault.ToString(),
     };
 
     public static readonly SettingDefinition PanelSessionIdleMinutes = new()
@@ -836,6 +905,10 @@ public static class SettingRegistry
             [AgentPackageCacheMinutes.Key] = AgentPackageCacheMinutes,
             [AgentPackageCacheCleanupMinutes.Key] = AgentPackageCacheCleanupMinutes,
             [AgentApprovalAutoRejectDays.Key] = AgentApprovalAutoRejectDays,
+            [AgentAutoUpdate.Key] = AgentAutoUpdate,
+            [AgentUpdateGuardMinutes.Key] = AgentUpdateGuardMinutes,
+            [AgentUpdateTimeoutMinutes.Key] = AgentUpdateTimeoutMinutes,
+            [ServerKeepReleases.Key] = ServerKeepReleases,
             [PanelSessionIdleMinutes.Key] = PanelSessionIdleMinutes,
             [PanelLoginMaxFailed.Key] = PanelLoginMaxFailed,
             [PanelLoginLockoutMinutes.Key] = PanelLoginLockoutMinutes,

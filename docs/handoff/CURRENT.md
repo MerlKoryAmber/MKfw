@@ -1,5 +1,57 @@
 # Handoff — MK FW
 
+## 14.12.2026 ~03:30 МСК — самообновление агента раунд 4: РЕАЛИЗОВАНО НО НЕ ПРИНЯТО — ветка `feature/agent-selfupdate`, без push
+
+**Срез:** версия **0.13.0**, Cursor-строитель. ТЗ `docs/cursor/TASK-cursor-agent-selfupdate-round4.md`, отчёт `docs/agent_reports/agent-selfupdate/REPORT.md` (раздел «Раунд 4»).
+
+**Сделано (п.1–13):** `NoContact` + `RolledBack` в выкатке; краткая причина / «Подробности»; probe Sent на Paused/Cancelled; кнопки отмены; OutcomeDeadline от `guard.started`; Windows Disarm Running→false; авто не на Cancelled-версию; SkippableFact; `_opLock`; без retry=manual/Persistent; TimeoutStartSec >; Delete install-задачи; тесты start/wait + releases.
+
+**Проверки:** build 0/0; test Failed **0**, Passed **573**, Skipped **1**, Total **574**; guard exec Passed **13** / Skipped **0**; publish 0.13.0 (MSI 29936.0 / RPM 35101.1 / DEB 34247.6 КБ).
+
+**Не делалось:** push, merge в main, лаба, MSI/агент на рабочей машине, `C:\Code\fw`.
+
+**Хвосты:** выкладка + UI отката/probe на стенде; graphify uv trampoline.
+
+**Следующее:** верификация Claude (§26); приёмка владельцем; выкладка на стенд.
+
+## 14.12.2026 ~02:45 МСК — самообновление агента раунд 3: РЕАЛИЗОВАНО НО НЕ ПРИНЯТО — ветка `feature/agent-selfupdate`, без push
+
+**Срез:** версия **0.13.0**, Cursor-строитель. ТЗ `docs/cursor/TASK-cursor-agent-selfupdate-round3.md`, отчёт `docs/agent_reports/agent-selfupdate/REPORT.md` (раздел «Раунд 3»).
+
+**Сделано (п.0a, 0b, 1–14):** releases через symlink `current`; относительный URL на Linux; сторож wait→claim, без OnBootSec, certutil без skip=1, 1618 без goto в (); `_updateBusy`+Reconcile; OutcomeDeadline; отмена Sent сохраняет RequestId; авто только exclude Failed; права Continue/Retry/Cancel = Agents.Update; ConfirmInstall строгий; MSI path∧registry; Disarm active→false; retry=manual; UI таблица; **исполняемые тесты скриптов** (`AgentSelfUpdateGuardExecTests`).
+
+**Проверки:** build 0/0; test Failed **0**, Passed **564**, Skipped **1**, Total **565**; guard exec Passed **12** / Skipped **0**; publish 0.13.0 (MSI 29936.0 / RPM 35114.8 / DEB 34246.3 КБ).
+
+**Не делалось:** push, merge в main, лаба, MSI/агент на рабочей машине, `C:\Code\fw`.
+
+**Хвосты:** живая проверка win102/vm-188 после выкладки (чинит 0a/0b); graphify uv trampoline.
+
+**Следующее:** верификация Claude (§26); приёмка владельцем; выкладка на стенд и повтор обновления агентов.
+
+## 14.12.2026 ~03:10 МСК — самообновление агента раунд 2: РЕАЛИЗОВАНО НО НЕ ПРИНЯТО — ветка `feature/agent-selfupdate`, без push
+
+**Срез:** версия **0.13.0**, Cursor-строитель. ТЗ `docs/cursor/TASK-cursor-agent-selfupdate-round2.md`, отчёт `docs/agent_reports/agent-selfupdate/REPORT.md` (раздел «Раунд 2»).
+
+**Сделано (п.1–23):** откат Windows без потери агента (`guard.done`+коды, 1618, reinstall); гонка `guard.started`; Linux unit+timer постоянные; Decide по кодам; RollbackVersion=current; фон скачивания; убран `MKFW_KEEP_DATA`; отмена/таймаут закрывают Host.Update*; конфликт Kind; авто без дублей; права `Agents.Update`; update-result 16КБ; install.sh prune без sqlite3/без lib; HostDetail hint.
+
+**Проверки:** build 0/0; test Failed **0**, Passed **547**, Skipped **1**, Total **548**; publish 0.13.0 (MSI 29924.0 / RPM 35119.7 / DEB 34245.8 КБ).
+
+**Не делалось:** push, merge в main, лаба, MSI/агент на рабочей машине, `C:\Code\fw`.
+
+**Хвосты:** живая проверка обновления на win102/vm-188 — после выкладки; graphify в песочнице Cursor — uv trampoline.
+
+**Следующее:** верификация Claude (§26); приёмка владельцем; потом облегчение агента (trimming).
+
+## 14.12.2026 ~02:00 МСК — самообновление агента: РЕАЛИЗОВАНО НО НЕ ПРИНЯТО — ветка `feature/agent-selfupdate`, без push
+
+**Срез:** версия **0.13.0**, Cursor-строитель. ТЗ `docs/cursor/TASK-cursor-agent-selfupdate.md`, отчёт `docs/agent_reports/agent-selfupdate/REPORT.md`.
+
+**Сделано:** протокол; выкатка AgentUpdate + авто; агент Update/ + сторож; prune; панель; миграция AgentSelfUpdate.
+
+**Проверки:** build 0/0; test 532/0/4; publish 0.13.0.
+
+**Следующее:** раунд 2 (выполнено выше).
+
 ## 14.12.2026 00:20 МСК — 1c и колёсико карты влиты в main (0.12.7)
 
 **Сделано:** слияние `feature/stage1c-enroll` и `fix/map-wheel` в main по команде владельца. Конфликт версий решён в пользу 1c. Версия поднята до **0.12.7**, чтобы сборка main не совпала по номеру с 0.12.6 из ветки 1c. Build 0/0; test: 374 прошли, 1 пропущен, 0 упало.

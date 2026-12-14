@@ -117,6 +117,19 @@ public sealed class MkFwDbContext(DbContextOptions<MkFwDbContext> options) : DbC
         host.Property(x => x.NetStatsStatusReason).HasMaxLength(512);
         host.Property(x => x.ApprovalState).HasConversion<string>().HasMaxLength(32);
         host.Property(x => x.ApprovalRevision).IsConcurrencyToken();
+        host.Property(x => x.PackageFormat).HasMaxLength(8);
+        host.Property(x => x.UpdateTargetVersion).HasMaxLength(64);
+        host.Property(x => x.UpdateStatus).HasConversion<string>().HasMaxLength(32);
+        host.Property(x => x.UpdateReason).HasMaxLength(64);
+        host.Property(x => x.UpdateDetail).HasMaxLength(2048);
+        host.Property(x => x.UpdateRequestedAtUtc)
+            .HasConversion(
+                v => v.HasValue ? v.Value.UtcTicks : (long?)null,
+                v => v.HasValue ? new DateTimeOffset(v.Value, TimeSpan.Zero) : null);
+        host.Property(x => x.UpdateFinishedAtUtc)
+            .HasConversion(
+                v => v.HasValue ? v.Value.UtcTicks : (long?)null,
+                v => v.HasValue ? new DateTimeOffset(v.Value, TimeSpan.Zero) : null);
         host.HasOne(x => x.EnrollToken)
             .WithMany()
             .HasForeignKey(x => x.EnrollTokenId)
@@ -398,8 +411,10 @@ public sealed class MkFwDbContext(DbContextOptions<MkFwDbContext> options) : DbC
         var rollout = modelBuilder.Entity<Rollout>();
         rollout.ToTable("rollouts");
         rollout.HasKey(x => x.Id);
+        rollout.Property(x => x.Kind).HasConversion<string>().HasMaxLength(32);
         rollout.Property(x => x.PolicyName).HasMaxLength(128).IsRequired();
         rollout.Property(x => x.PolicyHash).HasMaxLength(128).IsRequired();
+        rollout.Property(x => x.TargetAgentVersion).HasMaxLength(64);
         rollout.Property(x => x.Status).HasConversion<string>().HasMaxLength(32);
         rollout.Property(x => x.PauseReason).HasMaxLength(512);
         rollout.Property(x => x.CreatedBy).HasMaxLength(128).IsRequired();
@@ -412,6 +427,7 @@ public sealed class MkFwDbContext(DbContextOptions<MkFwDbContext> options) : DbC
                 v => v.HasValue ? v.Value.UtcTicks : (long?)null,
                 v => v.HasValue ? new DateTimeOffset(v.Value, TimeSpan.Zero) : null);
         rollout.HasIndex(x => x.PolicyId);
+        rollout.HasIndex(x => x.Kind);
         rollout.HasIndex(x => x.Status);
         rollout.HasIndex(x => x.CreatedAtUtc);
 

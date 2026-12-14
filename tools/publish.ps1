@@ -322,8 +322,9 @@ $nfpmSha = Get-FileSha256Hex (Join-Path $serverTools "nfpm")
 Write-Utf8NoBom (Join-Path $serverTools "nfpm.sha256.txt") "$nfpmSha  nfpm v$NfpmVersion linux-x86_64`n"
 
 $distRoot = Join-Path $repoRoot "dist"
+# не трогать только что собранный $outRoot (иначе 0.13.0 снесётся при наличии 0.13.1/0.13.2 в dist)
 $oldDist = Get-ChildItem -LiteralPath $distRoot -Directory -ErrorAction SilentlyContinue |
-    Where-Object { $_.Name -match '^\d+\.\d+' } |
+    Where-Object { $_.Name -match '^\d+\.\d+' -and $_.FullName -ne $outRoot } |
     Sort-Object { [version]$_.Name } -Descending |
     Select-Object -Skip 2
 foreach ($d in $oldDist) {

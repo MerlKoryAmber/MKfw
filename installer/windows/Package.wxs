@@ -68,9 +68,14 @@
         <CreateFolder>
           <PermissionEx Sddl="D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)" />
         </CreateFolder>
-        <!-- Каталог данных удаляется при uninstall (отмечено в отчёте). -->
-        <RemoveFolder Id="RemoveDataDir" On="uninstall" />
         <RegistryValue Root="HKLM" Key="Software\MKFW\Agent" Name="DataDir" Type="string" Value="[DATADIR]" KeyPath="yes" />
+      </Component>
+
+      <!-- Каталог данных: RemoveFolder только если пуст (файлы ключа/сертификата остаются при обновлении/откате).
+           Guid новый — сменился состав компонента (убрано ложное условие MKFW_KEEP_DATA). -->
+      <Component Id="DataDirCleanup" Guid="E4F5A6B7-C8D9-0123-EF01-444455556666" Bitness="always64">
+        <RemoveFolder Id="RemoveDataDir" On="uninstall" />
+        <RegistryValue Root="HKLM" Key="Software\MKFW\Agent" Name="DataDirCleanup" Type="integer" Value="1" KeyPath="yes" />
       </Component>
     </ComponentGroup>
 

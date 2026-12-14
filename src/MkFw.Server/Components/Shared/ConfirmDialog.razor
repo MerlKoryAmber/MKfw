@@ -6,7 +6,7 @@
             <p class="modal-message">@_message</p>
             <div class="form-actions">
                 <button type="button" class="btn btn-danger" @onclick="OnConfirmAsync">@_confirmText</button>
-                <button type="button" class="btn btn-secondary" @onclick="OnCancelAsync">Отмена</button>
+                <button type="button" class="btn btn-secondary" @onclick="OnCancelAsync">@_cancelText</button>
             </div>
         </div>
     </div>
@@ -17,6 +17,7 @@
     private string _title = "Подтверждение";
     private string _message = string.Empty;
     private string _confirmText = "Подтвердить";
+    private string _cancelText = "Отмена";
     private Func<Task>? _onConfirm;
     private Func<Task>? _onCancel;
 
@@ -33,11 +34,13 @@
         Func<Task> onConfirm,
         string title = "Подтверждение",
         string confirmText = "Подтвердить",
-        Func<Task>? onCancel = null)
+        Func<Task>? onCancel = null,
+        string cancelText = "Отмена")
     {
         _message = message;
         _title = title;
         _confirmText = confirmText;
+        _cancelText = string.IsNullOrWhiteSpace(cancelText) ? "Отмена" : cancelText;
         _onConfirm = onConfirm;
         _onCancel = onCancel;
         _visible = true;

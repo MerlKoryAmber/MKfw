@@ -23,8 +23,28 @@ public static partial class AgentInstallScripts
 
     public static bool IsValidAddress(string? hostPort) => AgentServerAddress.IsValid(hostPort);
 
+    private static readonly AsyncLocal<string?> ProductVersionOverride = new();
+
+    /// <summary>Только для автотестов: подменить версию сервера в текущем потоке выполнения (AsyncLocal).</summary>
+    public static IDisposable OverrideProductVersionForTests(string version)
+    {
+        var previous = ProductVersionOverride.Value;
+        ProductVersionOverride.Value = version;
+        return new OverrideScope(() => ProductVersionOverride.Value = previous);
+    }
+
+    private sealed class OverrideScope(Action restore) : IDisposable
+    {
+        public void Dispose() => restore();
+    }
+
     public static string ProductVersion()
     {
+        if (!string.IsNullOrEmpty(ProductVersionOverride.Value))
+        {
+            return ProductVersionOverride.Value;
+        }
+
         var info = Assembly.GetExecutingAssembly()
             .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?
             .InformationalVersion

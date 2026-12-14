@@ -40,6 +40,9 @@ public static class AuditActions
     public const string HostApplyClearRequested = "host.apply_clear_requested";
     public const string HostApplyResult = "host.apply_result";
     public const string HostApplyResultStale = "host.apply_result_stale";
+    public const string HostUpdateResult = "host.update_result";
+    public const string HostUpdateAllowNoRollback = "host.update_allow_no_rollback";
+    public const string AgentAutoUpdateStart = "agent.auto_update_start";
     public const string HostGroupCreate = "host_group.create";
     public const string HostGroupUpdate = "host_group.update";
     public const string HostGroupDelete = "host_group.delete";
@@ -104,6 +107,9 @@ public static class AuditActions
             [HostApplyClearRequested] = "Запрошено снятие правил MK FW",
             [HostApplyResult] = "Итог применения на агенте",
             [HostApplyResultStale] = "Итог применения (устаревшая версия)",
+            [HostUpdateResult] = "Итог обновления агента",
+            [HostUpdateAllowNoRollback] = "Обновление агента без отката",
+            [AgentAutoUpdateStart] = "Автозапуск выкатки обновления агентов",
             [HostGroupCreate] = "Создание группы хостов",
             [HostGroupUpdate] = "Изменение группы хостов",
             [HostGroupDelete] = "Удаление группы хостов",

@@ -50,18 +50,32 @@ public sealed class RolloutProgressor(
     public Task TickOneCoreAsync(Guid rolloutId, CancellationToken ct = default) =>
         TickOneUnlockedAsync(rolloutId, ct);
 
+    /// <summary>
+    /// Какие выкатки тикать — один фильтр для фона (<see cref="RolloutWorker"/>) и тестов/UI.
+    /// Paused/Cancelled AgentUpdate с «Отправлено» — чтобы поздний итог агента дошёл в строку выкатки.
+    /// </summary>
+    public static IQueryable<Guid> TickableIds(MkFwDbContext db) =>
+        db.Rollouts.AsNoTracking()
+            .Where(r => r.Status == RolloutStatus.Running
+                        || r.Status == RolloutStatus.WaitingApproval
+                        || ((r.Status == RolloutStatus.Paused || r.Status == RolloutStatus.Cancelled)
+                            && r.Kind == RolloutKind.AgentUpdate
+                            && r.Hosts.Any(h => h.Status == RolloutHostStatus.Sent)))
+            .Select(r => r.Id);
+
     public async Task TickAllAsync(CancellationToken ct = default)
     {
-        var ids = await db.Rollouts.AsNoTracking()
-            .Where(r => r.Status == RolloutStatus.Running || r.Status == RolloutStatus.WaitingApproval)
-            .Select(r => r.Id)
-            .ToListAsync(ct)
-            .ConfigureAwait(false);
+        var ids = await TickableIds(db).ToListAsync(ct).ConfigureAwait(false);
         foreach (var id in ids)
         {
             await TickOneAsync(id, ct).ConfigureAwait(false);
         }
     }
+
+    private static string HostPauseReason(string name, RolloutHost fail) =>
+        fail.Status == RolloutHostStatus.RolledBack
+            ? $"Откат на хосте «{name}»: {fail.Error ?? RolloutDisplay.HostStatusRu(fail.Status)}"
+            : $"Сбой на хосте «{name}»: {fail.Error ?? RolloutDisplay.HostStatusRu(fail.Status)}";
 
     private async Task TickOneUnlockedAsync(Guid rolloutId, CancellationToken ct)
     {
@@ -111,14 +125,18 @@ public sealed class RolloutProgressor(
             return null;
         }
 
-        // R2: в WaitingApproval тоже опрашиваем Sent (итог/таймаут пробного).
-        if (r.Status is not (RolloutStatus.Running or RolloutStatus.WaitingApproval))
+        // Running/WaitingApproval — полный тик; Paused/Cancelled (AgentUpdate) — только опрос Sent
+        // (поздний RolledBack/Installed после паузы или отмены по тому же RequestId).
+        var probeOnly = r.Status is RolloutStatus.Paused or RolloutStatus.Cancelled
+                        && r.Kind == RolloutKind.AgentUpdate;
+        if (r.Status is not (RolloutStatus.Running or RolloutStatus.WaitingApproval) && !probeOnly)
         {
             return null;
         }
 
-        var timeout = await settings.GetIntAsync(SettingRegistry.RolloutHostTimeoutSecondsKey, ct)
-            .ConfigureAwait(false);
+        var timeout = r.Kind == RolloutKind.AgentUpdate
+            ? await settings.GetIntAsync(SettingRegistry.AgentUpdateTimeoutMinutesKey, ct).ConfigureAwait(false) * 60
+            : await settings.GetIntAsync(SettingRegistry.RolloutHostTimeoutSecondsKey, ct).ConfigureAwait(false);
         var now = DateTimeOffset.UtcNow;
         var hostIds = r.Hosts.Where(h => h.HostId is not null).Select(h => h.HostId!.Value).Distinct().ToList();
         var hostMap = await db.Hosts.AsNoTracking()
@@ -128,8 +146,22 @@ public sealed class RolloutProgressor(
 
         if (RolloutSentProbe.UpdateSentHosts(r, hostMap, now, timeout))
         {
+            if (r.Kind == RolloutKind.AgentUpdate && !probeOnly)
+            {
+                var timedOut = r.Hosts
+                    .Where(h => h.Status == RolloutHostStatus.TimedOut)
+                    .Select(h => h.HostId);
+                await RolloutMutations.CloseOpenHostUpdatesAsync(db, timedOut, "Истекло время", ct)
+                    .ConfigureAwait(false);
+            }
+
             RolloutSender.Bump(r);
             await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        }
+
+        if (probeOnly)
+        {
+            return null;
         }
 
         // R2/R4: пробный TimedOut/Failed в WaitingApproval → пауза с причиной (не висеть «Ожидает»).
@@ -139,31 +171,28 @@ public sealed class RolloutProgressor(
             if (waFail is not null)
             {
                 var name = RolloutSentProbe.DisplayName(waFail, hostMap);
-                await RolloutSender.PauseAsync(
-                        db, audit, r,
-                        $"Сбой на хосте «{name}»: {waFail.Error ?? RolloutDisplay.HostStatusRu(waFail.Status)}",
-                        ct)
+                await RolloutSender.PauseAsync(db, audit, r, HostPauseReason(name, waFail), ct)
                     .ConfigureAwait(false);
             }
 
             return null;
         }
 
-        var policyCheck = await EvaluatePolicyAsync(r, ct).ConfigureAwait(false);
-        if (policyCheck is not null)
+        if (r.Kind == RolloutKind.Policy)
         {
-            await RolloutSender.PauseAsync(db, audit, r, policyCheck, ct).ConfigureAwait(false);
-            return null;
+            var policyCheck = await EvaluatePolicyAsync(r, ct).ConfigureAwait(false);
+            if (policyCheck is not null)
+            {
+                await RolloutSender.PauseAsync(db, audit, r, policyCheck, ct).ConfigureAwait(false);
+                return null;
+            }
         }
 
         var fail = r.Hosts.FirstOrDefault(h => RolloutDisplay.IsFailure(h.Status));
         if (fail is not null)
         {
             var name = RolloutSentProbe.DisplayName(fail, hostMap);
-            await RolloutSender.PauseAsync(
-                    db, audit, r,
-                    $"Сбой на хосте «{name}»: {fail.Error ?? RolloutDisplay.HostStatusRu(fail.Status)}",
-                    ct)
+            await RolloutSender.PauseAsync(db, audit, r, HostPauseReason(name, fail), ct)
                 .ConfigureAwait(false);
             return null;
         }
@@ -209,15 +238,24 @@ public sealed class RolloutProgressor(
             return null;
         }
 
-        if (await RolloutSender.ResolveSendActorAsync(db, r, ct).ConfigureAwait(false) is null)
+        if (r.Kind != RolloutKind.AgentUpdate
+            || !string.Equals(r.CreatedBy, "system", StringComparison.OrdinalIgnoreCase))
         {
-            await RolloutSender.PauseAsync(db, audit, r, RolloutSender.NoActorPauseReason, ct)
-                .ConfigureAwait(false);
-            return null;
+            if (await RolloutSender.ResolveSendActorAsync(db, r, ct).ConfigureAwait(false) is null)
+            {
+                await RolloutSender.PauseAsync(db, audit, r, RolloutSender.NoActorPauseReason, ct)
+                    .ConfigureAwait(false);
+                return null;
+            }
         }
 
-        // Diff один раз на порцию.
-        var diffs = await effective.DiffPolicyImpactAsync(r.PolicyId, ct).ConfigureAwait(false);
+        // Diff один раз на порцию (для AgentUpdate — пустой список).
+        IReadOnlyList<AffectedHostDiff> diffs = Array.Empty<AffectedHostDiff>();
+        if (r.Kind == RolloutKind.Policy && r.PolicyId is Guid policyId)
+        {
+            diffs = await effective.DiffPolicyImpactAsync(policyId, ct).ConfigureAwait(false);
+        }
+
         var queued = r.Hosts
             .Where(h => h.Stage == currentStage && h.Status == RolloutHostStatus.Queued)
             .Select(h => h.Id)
@@ -238,10 +276,15 @@ public sealed class RolloutProgressor(
 
     private async Task<string?> EvaluatePolicyAsync(Rollout r, CancellationToken ct)
     {
+        if (r.PolicyId is not Guid policyId)
+        {
+            return "Политика удалена";
+        }
+
         var policy = await db.Policies.AsNoTracking()
             .Include(p => p.Rules)
             .Include(p => p.Assignments)
-            .FirstOrDefaultAsync(p => p.Id == r.PolicyId, ct)
+            .FirstOrDefaultAsync(p => p.Id == policyId, ct)
             .ConfigureAwait(false);
         if (policy is null)
         {

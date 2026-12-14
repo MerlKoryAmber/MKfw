@@ -2,6 +2,7 @@
 @attribute [Authorize]
 @using System.Globalization
 @using MkFw.Server.Agents.Apply
+@using MkFw.Server.Data.Entities
 @using MkFw.Server.Ui
 @inject RolloutService RolloutSvc
 @rendermode InteractiveServer
@@ -20,7 +21,8 @@
         <table class="data-table">
             <thead>
                 <tr>
-                    <th>Политика</th>
+                    <th>Вид</th>
+                    <th>Политика / версия агента</th>
                     <th>Статус</th>
                     <th>Прогресс</th>
                     <th>Кто</th>
@@ -30,12 +32,13 @@
             <tbody>
             @if (_list.Count == 0)
             {
-                <tr><td colspan="5" class="muted">Нет выкаток.</td></tr>
+                <tr><td colspan="6" class="muted">Нет выкаток.</td></tr>
             }
             @foreach (var r in _list)
             {
                 <tr style="cursor:pointer;" @onclick="() => Go(r.Id)">
-                    <td>@r.PolicyName</td>
+                    <td>@r.KindRu</td>
+                    <td>@(r.Kind == RolloutKind.AgentUpdate && !string.IsNullOrEmpty(r.TargetAgentVersion) ? $"Агент → {r.TargetAgentVersion}" : r.PolicyName)</td>
                     <td>@r.StatusRu</td>
                     <td>Применено @r.HostApplied из @r.HostTotal@(r.HostFailed > 0 ? $", сбоев {r.HostFailed}" : "")</td>
                     <td>@r.CreatedBy</td>

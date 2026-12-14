@@ -6,6 +6,7 @@ using System.Text.Json;
 using Microsoft.Extensions.Options;
 using MkFw.Agent.Configuration;
 using MkFw.Agent.Monitoring;
+using MkFw.Agent.Update;
 using MkFw.Contracts.Agent;
 
 namespace MkFw.Agent;
@@ -26,6 +27,9 @@ public sealed class Worker(
     private DateTimeOffset _lastApprovalLogUtc;
     private TimeSpan _errorBackoff = TimeSpan.FromSeconds(5);
     private MonitoringRuntime? _monitoring;
+    private AgentUpdater? _updater;
+    /// <summary>1 — идёт подготовка/скачивание обновления (опрос и apply не блокируются).</summary>
+    private int _updateBusy;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -239,6 +243,7 @@ public sealed class Worker(
             IpAddresses = AgentIdentity.GetLocalIps(),
             RulesHash = _monitoring?.LastRulesHash,
             PortsHash = _monitoring?.LastPortsHash,
+            PackageFormat = PackageFormatDetector.Current,
         };
 
         using var response = await http.PostAsJsonAsync("api/agent/poll", pollBody, JsonOptions, ct)
@@ -264,6 +269,18 @@ public sealed class Worker(
         _jitterPercent = Math.Clamp(poll.JitterPercent, 0, 50);
         logger.LogDebug("poll OK: interval={Interval}s renew={Renew} sendState={Send}",
             poll.PollIntervalSeconds, poll.RenewCertificate, poll.SendState);
+
+        // Опрос прошёл: незавершённое самообновление сверяем с версией сразу (до применения правил),
+        // чтобы сбой apply не оставил новую версию без отметки update-ok и не вызвал откат сторожем.
+        // Пока идёт фоновое скачивание/подготовка — не трогаем Preparing (иначе Failed + снос updates).
+        var updater = GetUpdater(opts, dataDir);
+        if (!IsUpdateBusy)
+        {
+            await RunUpdateStepAsync(
+                    () => updater.ReconcileAsync(http, AgentIdentity.GetAgentVersion(), ct),
+                    "сверка состояния обновления")
+                .ConfigureAwait(false);
+        }
 
         if (poll.AwaitingApproval)
         {
@@ -295,9 +312,74 @@ public sealed class Worker(
 
         await TryApplyAsync(opts, dataDir, http, poll, ct).ConfigureAwait(false);
 
+        // самообновление — фоном: скачивание не блокирует опрос, apply и продление сертификата
+        TryStartUpdateInBackground(opts, dataDir, updater, poll.AgentUpdate, ct);
+
         if (poll.RenewCertificate)
         {
             await RenewAsync(opts, dataDir, ct).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>Запуск подготовки обновления отдельной задачей; повтор при уже идущей — no-op.</summary>
+    private void TryStartUpdateInBackground(
+        AgentOptions opts,
+        string dataDir,
+        AgentUpdater updater,
+        AgentUpdateDto? update,
+        CancellationToken ct)
+    {
+        if (update is null)
+        {
+            return;
+        }
+
+        if (Interlocked.CompareExchange(ref _updateBusy, 1, 0) != 0)
+        {
+            logger.LogDebug("Подготовка обновления уже идёт — повторное поручение отложено");
+            return;
+        }
+
+        _ = Task.Run(
+            async () =>
+            {
+                try
+                {
+                    using var clientCert = AgentIdentity.LoadClientCert(dataDir);
+                    using var handler = AgentHttp.CreateHandler(opts, clientCert);
+                    using var http = CreateClient(opts, handler);
+                    await RunUpdateStepAsync(
+                            () => updater.HandleAsync(http, update, AgentIdentity.GetAgentVersion(), ct),
+                            "самообновление агента")
+                        .ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    logger.LogWarning(ex, "Сбой фонового самообновления");
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _updateBusy, 0);
+                }
+            },
+            CancellationToken.None);
+    }
+
+    /// <summary>Для автотестов: идёт ли фоновая подготовка обновления.</summary>
+    internal bool IsUpdateBusy => Volatile.Read(ref _updateBusy) != 0;
+
+    private AgentUpdater GetUpdater(AgentOptions opts, string dataDir) =>
+        _updater ??= new AgentUpdater(opts, dataDir, logger, PackageFormatDetector.Current);
+
+    private async Task RunUpdateStepAsync(Func<Task> step, string what)
+    {
+        try
+        {
+            await step().ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "Сбой: {Step}", what);
         }
     }
 

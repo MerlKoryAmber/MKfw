@@ -18,18 +18,32 @@ public enum RolloutHostStatus
     TimedOut,
     Skipped,
     Superseded,
+    /// <summary>Обновление агента: сторож вернул прежнюю версию (не сбой установщика).</summary>
+    RolledBack,
+}
+
+public enum RolloutKind
+{
+    Policy,
+    AgentUpdate,
 }
 
 public sealed class Rollout
 {
     public Guid Id { get; set; }
 
-    public Guid PolicyId { get; set; }
+    public RolloutKind Kind { get; set; } = RolloutKind.Policy;
+
+    /// <summary>Для Kind=Policy; для AgentUpdate — null.</summary>
+    public Guid? PolicyId { get; set; }
 
     public string PolicyName { get; set; } = string.Empty;
 
-    /// <summary>Снимок содержимого политики (правила + объекты + назначения) на запуске.</summary>
+    /// <summary>Снимок содержимого политики (или маркер версии агента для AgentUpdate).</summary>
     public string PolicyHash { get; set; } = string.Empty;
+
+    /// <summary>Целевая версия агента (Kind=AgentUpdate).</summary>
+    public string? TargetAgentVersion { get; set; }
 
     public int BatchSize { get; set; }
 

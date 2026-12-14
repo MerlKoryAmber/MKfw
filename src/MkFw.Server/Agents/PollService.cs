@@ -18,7 +18,8 @@ public sealed class PollService(
     AgentCertStatusCache certCache,
     LastSeenStore lastSeen,
     HostStateService hostState,
-    EffectiveHostConfigService effective)
+    EffectiveHostConfigService effective,
+    AgentUpdatePackageService updatePackages)
 {
     public const string HostIdItemKey = "MkFw.HostId";
     public const string CertThumbprintItemKey = "MkFw.CertThumbprint";
@@ -91,12 +92,16 @@ public sealed class PollService(
             var osName = string.IsNullOrWhiteSpace(request.OsName) ? host.OsName : request.OsName.Trim();
             var agentVersion = (request.AgentVersion ?? string.Empty).Trim();
             var ips = IpAddressesJson.Serialize(request.IpAddresses);
+            var packageFormat = AgentVersion.IsPackageFormat(request.PackageFormat)
+                ? request.PackageFormat!.Trim()
+                : host.PackageFormat;
 
             var changed = !string.Equals(host.Hostname, hostname, StringComparison.Ordinal)
                           || !string.Equals(host.OsName, osName, StringComparison.Ordinal)
                           || !string.Equals(host.OsVersion, osVersion, StringComparison.Ordinal)
                           || !string.Equals(host.AgentVersion, agentVersion, StringComparison.Ordinal)
-                          || !IpAddressesJson.EqualsJson(host.IpAddresses, ips);
+                          || !IpAddressesJson.EqualsJson(host.IpAddresses, ips)
+                          || !string.Equals(host.PackageFormat, packageFormat, StringComparison.Ordinal);
 
             if (changed)
             {
@@ -105,12 +110,14 @@ public sealed class PollService(
                 host.OsVersion = osVersion;
                 host.AgentVersion = agentVersion;
                 host.IpAddresses = ips;
+                host.PackageFormat = packageFormat;
                 var after = JsonSerializer.Serialize(new
                 {
                     host.Hostname,
                     host.OsVersion,
                     host.IpAddresses,
                     host.AgentVersion,
+                    host.PackageFormat,
                 });
                 await audit.WriteAsync(
                         "agent",
@@ -120,6 +127,17 @@ public sealed class PollService(
                         after: after,
                         cancellationToken: cancellationToken)
                     .ConfigureAwait(false);
+            }
+
+            // успех обновления по факту версии на опросе
+            if (host.UpdateRequestId is not null
+                && host.UpdateStatus is HostUpdateStatus.Pending or HostUpdateStatus.Started
+                && !string.IsNullOrWhiteSpace(host.UpdateTargetVersion)
+                && string.Equals(agentVersion, host.UpdateTargetVersion, StringComparison.Ordinal))
+            {
+                host.UpdateStatus = HostUpdateStatus.Installed;
+                host.UpdateFinishedAtUtc = now;
+                host.UpdateReason = null;
             }
         }
 
@@ -192,6 +210,10 @@ public sealed class PollService(
             .GetIntAsync(SettingRegistry.NetStatsAgentBufferMbKey, cancellationToken)
             .ConfigureAwait(false);
 
+        var agentUpdate = await AgentUpdatePollBuilder
+            .TryBuildAsync(host, updatePackages, settings, cancellationToken)
+            .ConfigureAwait(false);
+
         return new PollResponse
         {
             PollIntervalSeconds = pollInterval,
@@ -210,6 +232,7 @@ public sealed class PollService(
             ClearRules = host.ApplyStatus == ApplyStatus.PendingClear,
             AwaitingApproval = false,
             ApprovalLogIntervalMinutes = 0,
+            AgentUpdate = agentUpdate,
         };
     }
 
