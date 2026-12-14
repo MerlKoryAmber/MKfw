@@ -18,6 +18,8 @@ public enum RolloutHostStatus
     TimedOut,
     Skipped,
     Superseded,
+    /// <summary>Обновление агента: сторож вернул прежнюю версию (не сбой установщика).</summary>
+    RolledBack,
 }
 
 public enum RolloutKind

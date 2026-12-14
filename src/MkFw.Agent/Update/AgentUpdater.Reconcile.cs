@@ -36,13 +36,22 @@ public sealed partial class AgentUpdater
         RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     /// <summary>
-    /// Предельный срок ожидания итога: дедлайн сторожа + InstallResultGrace + boot-grace + запас на откат.
+    /// Предельный срок ожидания итога.
+    /// Если сторож уже захватил решение (<paramref name="guardStartedAtUtc"/>) — отсчёт от этого момента
+    /// (хост мог быть выключен до <c>StartWhenAvailable</c>). Иначе — дедлайн сторожа + grace + boot-grace + запас.
     /// </summary>
-    public static DateTimeOffset OutcomeDeadline(UpdateState state) =>
-        (state.GuardDeadlineUtc ?? state.StartedAtUtc.AddMinutes(state.GuardMinutes))
-        + InstallResultGrace
-        + TimeSpan.FromMinutes(DefaultBootGraceMinutes)
-        + GuardOutcomeAllowance;
+    public static DateTimeOffset OutcomeDeadline(UpdateState state, DateTimeOffset? guardStartedAtUtc = null)
+    {
+        if (guardStartedAtUtc is { } started)
+        {
+            return started + GuardOutcomeAllowance;
+        }
+
+        return (state.GuardDeadlineUtc ?? state.StartedAtUtc.AddMinutes(state.GuardMinutes))
+            + InstallResultGrace
+            + TimeSpan.FromMinutes(DefaultBootGraceMinutes)
+            + GuardOutcomeAllowance;
+    }
 
     /// <summary>Чистая логика: сверка состояния установки с текущей версией (для автотестов).</summary>
     public static ReconcileAction Decide(
@@ -52,9 +61,10 @@ public sealed partial class AgentUpdater
         bool guardDone,
         int? installExitCode,
         GuardDoneInfo? guardInfo = null,
-        bool guardStarted = false)
+        bool guardStarted = false,
+        DateTimeOffset? guardStartedAtUtc = null)
     {
-        var pastDeadline = now > OutcomeDeadline(state);
+        var pastDeadline = now > OutcomeDeadline(state, guardStarted ? guardStartedAtUtc : null);
 
         if (AgentVersion.Compare(currentVersion, state.ToVersion) == 0 && AgentVersion.IsValid(currentVersion))
         {
@@ -107,6 +117,19 @@ public sealed partial class AgentUpdater
     /// </summary>
     public async Task ReconcileAsync(HttpClient http, string currentVersion, CancellationToken ct)
     {
+        await _opLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await ReconcileCoreAsync(http, currentVersion, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            _opLock.Release();
+        }
+    }
+
+    private async Task ReconcileCoreAsync(HttpClient http, string currentVersion, CancellationToken ct)
+    {
         var state = LoadState();
         if (state is null)
         {
@@ -116,7 +139,8 @@ public sealed partial class AgentUpdater
         if (state.Status == UpdateStatus.Preparing)
         {
             // подготовка выполняется внутри HandleAsync; если мы здесь — процесс перезапускали
-            // (при живой фоновой задаче Worker не вызывает Reconcile — см. _updateBusy)
+            // (при живой фоновой задаче Worker не вызывает Reconcile — см. _updateBusy;
+            // _opLock сериализует прямой вызов Reconcile во время Handle)
             await FinishAsync(http, state, UpdateStatus.Failed, UpdateReason.Interrupted,
                 "Подготовка обновления прервана перезапуском агента.", ct).ConfigureAwait(false);
             return;
@@ -153,23 +177,30 @@ public sealed partial class AgentUpdater
         var guardDonePath = Path.Combine(_updatesDir, UpdateGuardScripts.GuardDoneName);
         var guardDone = File.Exists(guardDonePath);
         var guardInfo = guardDone ? GuardDoneInfo.TryParse(SafeRead(guardDonePath)) : null;
-        var guardStarted = File.Exists(Path.Combine(_updatesDir, UpdateGuardScripts.GuardStartedName));
-        var action = Decide(state, currentVersion, _now(), guardDone, ReadInstallExit(), guardInfo, guardStarted);
+        var guardStartedPath = Path.Combine(_updatesDir, UpdateGuardScripts.GuardStartedName);
+        var guardStarted = File.Exists(guardStartedPath);
+        var guardStartedAt = guardStarted ? TryGetFileUtc(guardStartedPath) : null;
+        var action = Decide(
+            state, currentVersion, _now(), guardDone, ReadInstallExit(), guardInfo, guardStarted, guardStartedAt);
         switch (action)
         {
             case ReconcileAction.Wait:
                 return;
 
             case ReconcileAction.Succeeded:
-                // гонка со сторожем: если уже guard.started — не писать update-ok, ждать итога
-                if (File.Exists(Path.Combine(_updatesDir, UpdateGuardScripts.GuardStartedName))
-                    && !File.Exists(guardDonePath))
+                // гонка: сначала проверка guard.started, потом update-ok; повторная проверка после записи
+                if (File.Exists(guardStartedPath) && !File.Exists(guardDonePath))
                 {
                     return;
                 }
 
-                // отметка ДО снятия сторожа: если снять не выйдет, сторож увидит её и откат не сделает
                 File.WriteAllText(_okPath, state.RequestId.ToString("D"));
+                if (File.Exists(guardStartedPath) && !File.Exists(guardDonePath))
+                {
+                    // сторож уже захватил между проверкой и записью — ждём guard.done (ok остаётся)
+                    return;
+                }
+
                 state.Status = UpdateStatus.Succeeded;
                 state.Reason = null;
                 state.Detail = null;
@@ -180,16 +211,20 @@ public sealed partial class AgentUpdater
 
             case ReconcileAction.RolledBack:
                 _logger.LogWarning("Сторож откатил обновление {From} → {To}", state.FromVersion, state.ToVersion);
-                await FinishAsync(http, state, UpdateStatus.RolledBack, UpdateReason.InstallFailed,
-                    BuildDetail(guardInfo), ct).ConfigureAwait(false);
+                await FinishAsync(
+                        http, state, UpdateStatus.RolledBack, UpdateReason.NoContact,
+                        BuildRolledBackDetail(state, guardInfo), ct)
+                    .ConfigureAwait(false);
                 return;
 
             case ReconcileAction.InstallFailed:
                 _logger.LogWarning("Обновление {From} → {To} не удалось", state.FromVersion, state.ToVersion);
-                var failDetail = guardStarted && !guardDone
+                var failSummary = guardStarted && !guardDone
                     ? "Итог неизвестен: сторож не завершился в срок."
-                    : BuildDetail(guardInfo);
-                await FinishAsync(http, state, UpdateStatus.Failed, UpdateReason.InstallFailed, failDetail, ct)
+                    : BuildInstallFailedSummary(guardInfo, ReadInstallExit());
+                await FinishAsync(
+                        http, state, UpdateStatus.Failed, UpdateReason.InstallFailed,
+                        WithRawDetail(failSummary, BuildDetail(guardInfo)), ct)
                     .ConfigureAwait(false);
                 return;
 
@@ -343,6 +378,39 @@ public sealed partial class AgentUpdater
         }
     }
 
+    /// <summary>Краткая причина отката + сырой хвост через разделитель (панель показывает кратко / «Подробности»).</summary>
+    private string BuildRolledBackDetail(UpdateState state, GuardDoneInfo? guardInfo)
+    {
+        var summary =
+            $"Новая версия не вышла на связь за {state.GuardMinutes} мин — возвращена версия {state.FromVersion}.";
+        return WithRawDetail(summary, BuildDetail(guardInfo));
+    }
+
+    private static string BuildInstallFailedSummary(GuardDoneInfo? guardInfo, int? installExit)
+    {
+        if (installExit is { } code && !InstallSuccessExitCodes.Contains(code))
+        {
+            return $"Установка не удалась (код {code}).";
+        }
+
+        if (guardInfo is not null && !guardInfo.RollbackSucceeded && !guardInfo.OkMarker)
+        {
+            return $"Установка не удалась (итог сторожа: {guardInfo.Outcome}).";
+        }
+
+        return "Установка не удалась.";
+    }
+
+    private static string WithRawDetail(string summary, string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw) || string.Equals(raw, "Лог установщика недоступен.", StringComparison.Ordinal))
+        {
+            return summary;
+        }
+
+        return summary + "\n---\n" + raw.Trim();
+    }
+
     /// <summary>Хвост логов (≤ 2 КБ): журнал сторожа и установщика; секреты вида token=… скрыты.</summary>
     private string BuildDetail(GuardDoneInfo? guardInfo = null)
     {
@@ -367,6 +435,18 @@ public sealed partial class AgentUpdater
 
         var text = sb.ToString().Trim();
         return text.Length == 0 ? "Лог установщика недоступен." : text[^Math.Min(text.Length, MaxDetailChars)..];
+    }
+
+    private static DateTimeOffset? TryGetFileUtc(string path)
+    {
+        try
+        {
+            return File.Exists(path) ? File.GetLastWriteTimeUtc(path) : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
     }
 
     private static string? SafeRead(string path)

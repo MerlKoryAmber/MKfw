@@ -142,11 +142,13 @@ internal static class RolloutSentProbe
             if (host.UpdateStatus is HostUpdateStatus.RolledBack or HostUpdateStatus.Failed
                 && host.UpdateRequestId is not null)
             {
-                rh.Status = RolloutHostStatus.Failed;
+                rh.Status = host.UpdateStatus == HostUpdateStatus.RolledBack
+                    ? RolloutHostStatus.RolledBack
+                    : RolloutHostStatus.Failed;
                 rh.FinishedAtUtc = now;
+                // только краткая русская причина — сырой лог в карточке хоста под «Подробности»
                 rh.Error = Truncate(
-                    AgentUpdateResultService.ReasonRu(host.UpdateReason)
-                    + (string.IsNullOrEmpty(host.UpdateDetail) ? "" : ": " + host.UpdateDetail),
+                    AgentUpdateResultService.ShortReason(host.UpdateReason, host.UpdateDetail),
                     1024);
                 changed = true;
                 continue;

@@ -52,8 +52,13 @@ public static class UpdateGuardScripts
     /// <summary>После StartWhenAvailable / перезагрузки: ещё N минут ждать update-ok, прежде чем откатывать.</summary>
     public const int DefaultBootGraceMinutes = 5;
 
-    /// <summary>Предельное ожидание already_claimed / TimeoutStartSec oneshot (секунды).</summary>
+    /// <summary>Предельное ожидание already_claimed в скрипте (секунды).</summary>
     public const int GuardWaitDoneSeconds = 30 * 60;
+
+    /// <summary>
+    /// TimeoutStartSec oneshot: больше ожидания в скрипте, иначе systemd убьёт до outcome_unknown.
+    /// </summary>
+    public const int GuardServiceTimeoutSeconds = GuardWaitDoneSeconds + 120;
 
     private static readonly Regex SafePathRegex = new(
         @"^[\p{L}\p{N} _\-.:\\/()]+$",
@@ -209,8 +214,9 @@ public static class UpdateGuardScripts
             $"schtasks /Delete /TN \"{WindowsGuardTaskName}\" /F >nul 2>&1",
             "exit /b 0",
             ":write_done_keep_task",
-            $">>\"%LOG%\" echo guard: keep task for manual schtasks /Run (no auto-retry trigger)",
-            $"((echo outcome=%OUTCOME%) & (echo uninstall_exit=%UNINSTALL_EXIT%) & (echo rollback_exit=%ROLLBACK_EXIT%) & (echo reinstall_exit=%REINSTALL_EXIT%) & (echo retry=manual)) >\"%DONE%\"",
+            // DONE первой строкой скрипта → повторный /Run сразу выходит; задачу оставляем только для диагностики
+            $">>\"%LOG%\" echo guard: keep task for diagnostics (DONE already written; re-run is no-op)",
+            $"((echo outcome=%OUTCOME%) & (echo uninstall_exit=%UNINSTALL_EXIT%) & (echo rollback_exit=%ROLLBACK_EXIT%) & (echo reinstall_exit=%REINSTALL_EXIT%)) >\"%DONE%\"",
             "exit /b 1",
             ":cleanup_ok",
             "set OUTCOME=ok_marker",
@@ -399,8 +405,8 @@ public static class UpdateGuardScripts
             "  exit 0",
             "fi",
             "OUTCOME=rollback_failed_reinstall_failed",
-            "echo 'guard: rollback failed; timer already fired — no auto-retry (retry=manual)' >>\"$LOG\"",
-            "printf 'outcome=%s\\nuninstall_exit=%s\\nrollback_exit=%s\\nreinstall_exit=%s\\nretry=manual\\n' \"$OUTCOME\" \"$UNINSTALL_EXIT\" \"$ROLLBACK_EXIT\" \"$REINSTALL_EXIT\" >\"$DONE\"",
+            "echo 'guard: rollback failed; DONE written (re-run is no-op while DONE exists)' >>\"$LOG\"",
+            "printf 'outcome=%s\\nuninstall_exit=%s\\nrollback_exit=%s\\nreinstall_exit=%s\\n' \"$OUTCOME\" \"$UNINSTALL_EXIT\" \"$ROLLBACK_EXIT\" \"$REINSTALL_EXIT\" >\"$DONE\"",
             "exit 1");
     }
 
@@ -412,15 +418,16 @@ public static class UpdateGuardScripts
         "",
         "[Service]",
         "Type=oneshot",
-        $"TimeoutStartSec={GuardWaitDoneSeconds}",
+        $"TimeoutStartSec={GuardServiceTimeoutSeconds}",
         $"ExecStart=/bin/sh {scriptPath}",
         "",
         "[Install]",
         "WantedBy=multi-user.target");
 
     /// <summary>
-    /// Таймер сторожа: только OnActiveSec от момента постановки + Persistent
-    /// (без OnBootSec — иначе на хосте с аптаймом &gt; N мин срабатывает сразу при enable --now).
+    /// Таймер сторожа: только OnActiveSec от момента постановки
+    /// (без OnBootSec — иначе на хосте с аптаймом &gt; N мин срабатывает сразу при enable --now;
+    /// без Persistent — при одном OnActiveSec он не даёт пользы и вводит в заблуждение).
     /// </summary>
     public static string BuildLinuxGuardTimerUnit(int guardMinutes, int bootGraceMinutes)
     {
@@ -433,7 +440,6 @@ public static class UpdateGuardScripts
             "[Timer]",
             $"OnActiveSec={onActive.ToString(CultureInfo.InvariantCulture)}min",
             "AccuracySec=30s",
-            "Persistent=true",
             "Unit=" + LinuxGuardUnit + ".service",
             "",
             "[Install]",

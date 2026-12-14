@@ -7,10 +7,14 @@ namespace MkFw.Agent.Update;
 /// Windows: установка и сторож — разовые задачи планировщика от SYSTEM (вне процесса службы).
 /// Установка запускается сразу (<c>schtasks /Run</c>), сторож — на now + N минут. Правил файрвола не трогает.
 /// </summary>
-public sealed class WindowsUpdateInstaller(CommandRunner? runner = null, Func<DateTime>? localNow = null) : IUpdateInstaller
+public sealed class WindowsUpdateInstaller(
+    CommandRunner? runner = null,
+    Func<DateTime>? localNow = null,
+    TimeSpan? runConfirmTimeout = null) : IUpdateInstaller
 {
     private static readonly TimeSpan SchtasksTimeout = TimeSpan.FromSeconds(30);
-    private static readonly TimeSpan RunConfirmTimeout = TimeSpan.FromSeconds(45);
+    private static readonly TimeSpan DefaultRunConfirmTimeout = TimeSpan.FromSeconds(45);
+    private readonly TimeSpan _runConfirmTimeout = runConfirmTimeout ?? DefaultRunConfirmTimeout;
     private static readonly Regex StatusRunning = new(
         @"Status\s*:\s*(Running|Выполняется)",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
@@ -80,13 +84,20 @@ public sealed class WindowsUpdateInstaller(CommandRunner? runner = null, Func<Da
                 ct)
             .ConfigureAwait(false);
 
-        // /Run код 0 ≠ «установка пошла»: проверяем Running / Last Result / лог / msiexec
+        // /Run код 0 ≠ «установка пошла»: проверяем Status Running / Last Result / install.log / install.exit
         var confirmed = await ConfirmInstallStartedAsync(plan, ct).ConfigureAwait(false);
         if (!confirmed)
         {
+            // не оставлять задачу без сторожа — иначе стартует позже сама
+            await _run(
+                    "schtasks",
+                    ["/Delete", "/TN", UpdateGuardScripts.WindowsInstallTaskName, "/F"],
+                    SchtasksTimeout,
+                    ct)
+                .ConfigureAwait(false);
             return UpdateStepResult.Fail(
                 code == 0
-                    ? "schtasks /Run вернул 0, но установка не подтверждена (нет Running/лога/msiexec)."
+                    ? "schtasks /Run вернул 0, но установка не подтверждена (нет Running/Last Result/лога/exit)."
                     : $"schtasks /Run: код {code}. {Tail(stdout, stderr)}");
         }
 
@@ -95,6 +106,18 @@ public sealed class WindowsUpdateInstaller(CommandRunner? runner = null, Func<Da
 
     public async Task<bool> DisarmGuardAsync(CancellationToken ct)
     {
+        var (queryCode, queryOut, _) = await _run(
+                "schtasks",
+                ["/Query", "/TN", UpdateGuardScripts.WindowsGuardTaskName, "/V", "/FO", "LIST"],
+                SchtasksTimeout,
+                ct)
+            .ConfigureAwait(false);
+        if (queryCode == 0 && StatusRunning.IsMatch(queryOut))
+        {
+            // откат идёт — как Linux: не снимать задачу и не чистить updates
+            return false;
+        }
+
         var (code, _, _) = await _run(
                 "schtasks",
                 ["/Delete", "/TN", UpdateGuardScripts.WindowsGuardTaskName, "/F"],
@@ -107,24 +130,24 @@ public sealed class WindowsUpdateInstaller(CommandRunner? runner = null, Func<Da
         }
 
         // задачи уже нет (сторож отработал и снял себя) — тоже «снят»
-        var (queryCode, _, _) = await _run(
+        var (againCode, _, _) = await _run(
                 "schtasks",
                 ["/Query", "/TN", UpdateGuardScripts.WindowsGuardTaskName],
                 SchtasksTimeout,
                 ct)
             .ConfigureAwait(false);
-        return queryCode != 0;
+        return againCode != 0;
     }
 
     /// <summary>
-    /// После /Run: задача Running, либо появился install.log / install.exit, либо msiexec в списке процессов.
-    /// Пока неизвестно — сторожа не снимаем (вызывающий Finish не идёт по этому пути при Success).
+    /// После /Run: задача Running, Last Result 0, либо появился install.log / install.exit.
+    /// Процесс msiexec отдельно не ищем (путь/права нестабильны) — только признаки задачи и файлы.
     /// </summary>
     private async Task<bool> ConfirmInstallStartedAsync(UpdateInstallPlan plan, CancellationToken ct)
     {
         var log = Path.Combine(plan.UpdatesDir, UpdateGuardScripts.InstallLogName);
         var exit = Path.Combine(plan.UpdatesDir, UpdateGuardScripts.InstallExitName);
-        var deadline = DateTime.UtcNow + RunConfirmTimeout;
+        var deadline = DateTime.UtcNow + _runConfirmTimeout;
         while (DateTime.UtcNow < deadline)
         {
             ct.ThrowIfCancellationRequested();

@@ -173,3 +173,65 @@ Skipped: `WindowsEtwSmokeTests.Etw_sees_outbound_https_as_single_connection_key`
 ### 👀 Требует ручной проверки
 
 Выкладка на стенд + повтор выкатки обновления на win102 и vm-188; окно «Обновление агентов» на 1280×800 без гориз. прокрутки; Оператор не продолжает/не отменяет выкатку AgentUpdate.
+
+---
+
+## Раунд 4 (14.12.2026 ~03:30 МСК)
+
+**Роль:** Cursor-строитель. **ТЗ:** `docs/cursor/TASK-cursor-agent-selfupdate-round4.md` (п.1–13). Версия **0.13.0**. Без push / main / лабы / MSI на рабочей машине / `C:\Code\fw`.
+
+### Сделано по пунктам
+
+| # | Суть | Итог |
+|---|------|------|
+| 1 | Откат ≠ «Сбой: Установка не удалась» | `NoContact` + `RolloutHostStatus.RolledBack` («Откат выполнен»); `InstallFailed` только при коде ≠ 0 |
+| 2 | Сырой лог не в баннере | краткая причина; `\n---\n` + raw под «Подробности» (карточка хоста) |
+| 3 | Probe Sent на паузе/отмене | `RolloutProgressor` probe-only для Paused/Cancelled AgentUpdate |
+| 4 | Кнопки отмены | «Отменить выкатку» / «Не отменять» (`ConfirmDialog.cancelText`) |
+| 5 | HIGH: Windows без агента | `OutcomeDeadline` от `guard.started`; Disarm Running → false; тест Decide/Disarm |
+| 6 | Отмена автовыкатки | не создавать авто на `Cancelled` TargetAgentVersion до новой версии сервера |
+| 7 | `[SkippableFact]` | GuardExec Linux/Windows |
+| 8 | Скачивание > опроса | `_opLock` Handle↔Reconcile + тест |
+| 9 | Гонка update-ok / started | проверка до и после записи ok |
+| 10 | `retry=manual` пустой | убрано обещание повтора (DONE → re-run no-op) |
+| 11 | TimeoutStartSec / Persistent | `GuardServiceTimeoutSeconds` > wait; без `Persistent` |
+| 12 | msiexec 45 с | Delete install-задачи; комментарий без «процесса msiexec» |
+| 13 | Тесты releases / start /wait | `TryResolveReleasesRoot` вызывает код; `Windows_start_wait_передаёт_ERRORLEVEL` |
+
+Доп.: `tools/publish.ps1` не сносит только что собранный `$outRoot` при наличии более новых каталогов в `dist`.
+
+### Исполняемые тесты сторожа (сырые числа)
+
+| Набор | Failed | Passed | Skipped | Total |
+|-------|--------|--------|---------|-------|
+| `AgentSelfUpdateGuardExec*` | **0** | **13** | **0** | **13** |
+
+### Проверки (сырые числа)
+
+| Проверка | Результат |
+|----------|-----------|
+| `dotnet build` Server/Agent/Tests Release | **0** Warning(s), **0** Error(s) |
+| `dotnet test` Release | Failed: **0**, Passed: **573**, Skipped: **1**, Total: **574**, Duration: **1 m 36 s** |
+| `tools\publish.ps1` | exit **0**; версия **0.13.0** |
+| MSI | **29 936.0** КБ; ICE61 warning only |
+| RPM | **35 101.1** КБ |
+| DEB | **34 247.6** КБ |
+
+Skipped: `WindowsEtwSmokeTests.Etw_sees_outbound_https_as_single_connection_key`.
+
+### Навигация
+
+`tools\graphify.ps1` — снова `uv trampoline failed`; код по SKELETON + `rg`.
+
+### Хвосты раунда 4
+
+1. Выкладка на стенд + проверка UI отката/probe на win102/vm-188.
+2. graphify uv trampoline.
+
+### ✅ Проверено автоматически
+
+Сборка 0/0; полный test 573/0/1; guard exec 13/0/0; publish 0.13.0 с размерами выше.
+
+### 👀 Требует ручной проверки
+
+Выкладка; откат в UI как «Откат выполнен» без сырого лога в баннере; второй пробный после паузы/отмены доходит до строки выкатки; кнопки «Отменить выкатку» / «Не отменять».

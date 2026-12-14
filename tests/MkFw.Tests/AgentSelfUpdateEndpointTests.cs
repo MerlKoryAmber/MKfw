@@ -271,9 +271,20 @@ public sealed class AgentSelfUpdateEndpointTests : IClassFixture<MkFwWebApplicat
     [InlineData("HashMismatch", "Хэш пакета не совпал")]
     [InlineData("DiskSpace", "Недостаточно места на диске")]
     [InlineData("InstallFailed", "Установка не удалась")]
+    [InlineData("NoContact", "Новая версия не вышла на связь — выполнен откат")]
     [InlineData("DownloadFailed", "Не удалось скачать пакет")]
     public void Причины_показываются_по_русски_без_кодов(string code, string expected) =>
         Assert.Equal(expected, AgentUpdateResultService.ReasonRu(code));
+
+    [Fact]
+    public void ShortReason_берёт_краткий_текст_до_разделителя()
+    {
+        var detail = "Новая версия не вышла на связь за 10 мин — возвращена версия 0.13.0.\n---\nguard.done: outcome=rollback_ok";
+        Assert.Equal(
+            "Новая версия не вышла на связь за 10 мин — возвращена версия 0.13.0.",
+            AgentUpdateResultService.ShortReason("NoContact", detail));
+        Assert.Contains("guard.done", AgentUpdateResultService.RawDetail(detail));
+    }
 
     [Fact]
     public async Task UpdateResult_слишком_большое_тело_413()

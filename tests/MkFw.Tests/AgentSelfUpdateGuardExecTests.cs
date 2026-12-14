@@ -53,22 +53,18 @@ public sealed class AgentSelfUpdateGuardExecTests : IDisposable
     }
 
     [Fact]
-    public void TryResolveReleasesRoot_без_разрешения_symlink_на_current_ломается_как_раньше()
+    public void TryResolveReleasesRoot_каталог_current_без_symlink_не_releases()
     {
-        // имитация бага: родитель current = mkfw, родитель mkfw ≠ releases
+        // рабочий код: DirectoryInfo без LinkTarget → Parent(current)=mkfw, имя ≠ releases → null
         var layout = Path.Combine(_root, "broken", "mkfw");
-        Directory.CreateDirectory(Path.Combine(layout, "current"));
-        var baseDir = Path.Combine(layout, "current");
-        // старая формула: Parent(Parent(baseDir)) — не releases
-        var parent = Directory.GetParent(baseDir);
-        var grand = parent?.Parent;
-        Assert.NotNull(grand);
-        Assert.False(string.Equals(grand!.Name, "releases", StringComparison.OrdinalIgnoreCase));
+        var current = Path.Combine(layout, "current");
+        Directory.CreateDirectory(current);
+        Assert.Null(AgentUpdatePackageService.TryResolveReleasesRoot(current));
     }
 
     // ───────── Linux guard.sh ─────────
 
-    [Fact]
+    [SkippableFact]
     public void Linux_guard_успех_update_ok_до_срока_без_отката()
     {
         SkipIfNoBash();
@@ -82,7 +78,7 @@ public sealed class AgentSelfUpdateGuardExecTests : IDisposable
         Assert.DoesNotContain(File.ReadAllLines(calls), l => l.StartsWith("rpm ", StringComparison.Ordinal));
     }
 
-    [Fact]
+    [SkippableFact]
     public void Linux_guard_откат_нет_update_ok()
     {
         SkipIfNoBash();
@@ -96,7 +92,7 @@ public sealed class AgentSelfUpdateGuardExecTests : IDisposable
         Assert.True(File.Exists(Path.Combine(updates, UpdateGuardScripts.GuardStartedName)));
     }
 
-    [Fact]
+    [SkippableFact]
     public void Linux_guard_сбой_отката_переустановка_нового()
     {
         SkipIfNoBash();
@@ -111,7 +107,7 @@ public sealed class AgentSelfUpdateGuardExecTests : IDisposable
         Assert.Contains(lines, l => l.StartsWith("rpm -U ", StringComparison.Ordinal) && !l.Contains("--oldpackage", StringComparison.Ordinal));
     }
 
-    [Fact]
+    [SkippableFact]
     public void Linux_guard_неверный_хэш_sha_mismatch()
     {
         SkipIfNoBash();
@@ -123,7 +119,7 @@ public sealed class AgentSelfUpdateGuardExecTests : IDisposable
         Assert.Equal("sha_mismatch", done!.Outcome);
     }
 
-    [Fact]
+    [SkippableFact]
     public void Linux_guard_рано_агент_пишет_update_ok_в_окне_отката_нет()
     {
         SkipIfNoBash();
@@ -140,7 +136,7 @@ public sealed class AgentSelfUpdateGuardExecTests : IDisposable
 
     // ───────── Windows guard.cmd ─────────
 
-    [Fact]
+    [SkippableFact]
     public void Windows_guard_успех_update_ok()
     {
         SkipIfNotWindows();
@@ -154,7 +150,7 @@ public sealed class AgentSelfUpdateGuardExecTests : IDisposable
         Assert.DoesNotContain(File.ReadAllLines(calls), l => l.Contains("msiexec", StringComparison.OrdinalIgnoreCase));
     }
 
-    [Fact]
+    [SkippableFact]
     public void Windows_guard_откат_и_разбор_хэша_без_skip1()
     {
         SkipIfNotWindows();
@@ -170,7 +166,7 @@ public sealed class AgentSelfUpdateGuardExecTests : IDisposable
         Assert.Contains(lines, l => l.Contains("/i", StringComparison.OrdinalIgnoreCase) && l.Contains("rollback", StringComparison.OrdinalIgnoreCase));
     }
 
-    [Fact]
+    [SkippableFact]
     public void Windows_guard_неверный_хэш_как_H1_на_skip1()
     {
         SkipIfNotWindows();
@@ -190,7 +186,7 @@ public sealed class AgentSelfUpdateGuardExecTests : IDisposable
         Assert.Equal("sha_mismatch", done!.Outcome);
     }
 
-    [Fact]
+    [SkippableFact]
     public void Windows_guard_1618_с_повтором()
     {
         SkipIfNotWindows();
@@ -210,7 +206,7 @@ public sealed class AgentSelfUpdateGuardExecTests : IDisposable
         Assert.True(uninstallCalls >= 3, $"ожидали ≥3 /x (2×1618 + успех), получили {uninstallCalls}\n{callText}");
     }
 
-    [Fact]
+    [SkippableFact]
     public void Windows_guard_сбой_отката_переустановка_нового()
     {
         SkipIfNotWindows();
@@ -222,6 +218,27 @@ public sealed class AgentSelfUpdateGuardExecTests : IDisposable
         Assert.Equal("rollback_failed_reinstall_ok", done!.Outcome);
         Assert.Contains(File.ReadAllLines(calls), l => l.Contains("reinstall", StringComparison.OrdinalIgnoreCase) ||
             (l.Contains("/i", StringComparison.OrdinalIgnoreCase) && l.Contains("new", StringComparison.OrdinalIgnoreCase)));
+    }
+
+    [SkippableFact]
+    public void Windows_start_wait_передаёт_ERRORLEVEL()
+    {
+        SkipIfNotWindows();
+        var dir = Path.Combine(_root, "start-wait");
+        Directory.CreateDirectory(dir);
+        var child = Path.Combine(dir, "child.cmd");
+        var parent = Path.Combine(dir, "parent.cmd");
+        File.WriteAllText(child, "@echo off\r\nexit /b 1603\r\n", Encoding.ASCII);
+        File.WriteAllText(
+            parent,
+            $"""
+            @echo off
+            start "" /wait cmd /c "{child}"
+            exit /b %ERRORLEVEL%
+            """,
+            Encoding.ASCII);
+        var (code, _) = RunCmd(parent, dir);
+        Assert.Equal(1603, code);
     }
 
     // ───────── helpers ─────────
@@ -406,6 +423,7 @@ public sealed class AgentSelfUpdateGuardExecTests : IDisposable
             "msi", updates, ok, newPkg, oldPkg, sha, bootGrace, "0.13.1");
         var script = Path.Combine(updates, UpdateGuardScripts.WindowsGuardScriptName);
         // System32\msiexec.exe перебивает stub — полные пути; certutil/findstr — системные
+        // stub — .cmd; start "" /wait на .cmd ненадёжен → call. Отдельно: Windows_start_wait_передаёт_ERRORLEVEL.
         var text = UpdateGuardScripts.BuildWindowsGuardScript(ctx)
             .Replace("msiexec ", $"\"{msiexecStub}\" ", StringComparison.Ordinal)
             .Replace("schtasks ", $"\"{schtasksStub}\" ", StringComparison.Ordinal)

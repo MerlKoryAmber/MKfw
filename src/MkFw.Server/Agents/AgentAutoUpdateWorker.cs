@@ -75,8 +75,21 @@ public sealed class AgentAutoUpdateWorker(
         }
 
         var serverVersion = AgentInstallScripts.ProductVersion();
-        // повторная автовыкатка на ту же версию — ок: исключаем только хосты с неуспехом на эту версию;
-        // новые/пропущенные подхватываются следующей проверкой
+        // отмена администратором: не плодить автовыкатку на ту же версию сервера, пока версия не сменится
+        var cancelledSameVersion = await db.Rollouts.AsNoTracking()
+            .AnyAsync(
+                r => r.Kind == RolloutKind.AgentUpdate
+                     && r.Status == RolloutStatus.Cancelled
+                     && r.TargetAgentVersion == serverVersion,
+                ct)
+            .ConfigureAwait(false);
+        if (cancelledSameVersion)
+        {
+            logger.LogDebug(
+                "Автообновление: версия {Version} уже отменялась администратором — пропуск до новой версии сервера",
+                serverVersion);
+            return;
+        }
 
         var rollouts = scope.ServiceProvider.GetRequiredService<RolloutService>();
         var candidates = await rollouts.GetAgentUpdateCandidatesAsync(groupId: null, ct).ConfigureAwait(false);

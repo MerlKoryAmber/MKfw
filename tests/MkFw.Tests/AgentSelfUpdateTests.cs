@@ -253,7 +253,7 @@ public sealed class AgentSelfUpdateTests
 
         Assert.Contains("(echo claimed)>\"%STARTED%\"", guard, StringComparison.Ordinal);
         Assert.DoesNotContain("skip=1", guard, StringComparison.Ordinal);
-        Assert.Contains("retry=manual", guard, StringComparison.Ordinal);
+        Assert.DoesNotContain("retry=manual", guard, StringComparison.Ordinal);
         var wait = guard.IndexOf("waiting boot-grace", StringComparison.Ordinal);
         var claim = guard.IndexOf("(echo claimed)>", StringComparison.Ordinal);
         var sha = guard.IndexOf("certutil -hashfile", StringComparison.Ordinal);
@@ -305,8 +305,11 @@ public sealed class AgentSelfUpdateTests
         var timer = UpdateGuardScripts.BuildLinuxGuardTimerUnit(10, 5);
         Assert.Contains("OnActiveSec=10min", timer, StringComparison.Ordinal);
         Assert.DoesNotContain("OnBootSec", timer, StringComparison.Ordinal);
-        Assert.Contains("Persistent=true", timer, StringComparison.Ordinal);
-        Assert.Contains("TimeoutStartSec=", unit, StringComparison.Ordinal);
+        Assert.DoesNotContain("Persistent=", timer, StringComparison.Ordinal);
+        Assert.Contains($"TimeoutStartSec={UpdateGuardScripts.GuardServiceTimeoutSeconds}", unit, StringComparison.Ordinal);
+        Assert.True(
+            UpdateGuardScripts.GuardServiceTimeoutSeconds > UpdateGuardScripts.GuardWaitDoneSeconds,
+            "TimeoutStartSec должен быть больше ожидания в скрипте");
         Assert.Equal("/etc/systemd/system/mkfw-agent-update-guard.service", UpdateGuardScripts.LinuxGuardUnitPath);
         Assert.Equal("/etc/systemd/system/mkfw-agent-update-guard.timer", UpdateGuardScripts.LinuxGuardTimerPath);
     }
@@ -433,6 +436,58 @@ public sealed class AgentSelfUpdateTests
         finally
         {
             Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Windows_Disarm_при_Running_не_удаляет_задачу()
+    {
+        var calls = new List<string>();
+        CommandRunner runner = (file, args, _, _) =>
+        {
+            calls.Add(file + " " + string.Join(' ', args));
+            if (args.Contains("/Query") && args.Contains("/V"))
+            {
+                return Task.FromResult((0, "Status: Running\r\nLast Result: 267009\r\n", ""));
+            }
+
+            return Task.FromResult((0, "", ""));
+        };
+
+        Assert.False(await new WindowsUpdateInstaller(runner).DisarmGuardAsync(default));
+        Assert.Contains(calls, c => c.Contains("/Query", StringComparison.Ordinal));
+        Assert.DoesNotContain(calls, c => c.Contains("/Delete", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Windows_StartInstall_без_подтверждения_удаляет_задачу()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "mkfw-selfupdate-noconfirm-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var calls = new List<string>();
+            CommandRunner runner = (file, args, _, _) =>
+            {
+                calls.Add(file + " " + string.Join(' ', args));
+                return Task.FromResult((0, "Status: Ready\r\nLast Result: 267011\r\n", ""));
+            };
+            var plan = new UpdateInstallPlan(
+                "msi", dir, dir, Path.Combine(dir, "update-ok"),
+                Path.Combine(dir, "new.msi"), Path.Combine(dir, "old.msi"), 10, TestRollbackSha);
+            var wi = new WindowsUpdateInstaller(
+                runner,
+                () => new DateTime(2026, 12, 14, 12, 0, 0),
+                runConfirmTimeout: TimeSpan.FromMilliseconds(200));
+            var result = await wi.StartInstallAsync(plan, default);
+            Assert.False(result.Ok);
+            Assert.Contains(
+                calls,
+                c => c.StartsWith("schtasks /Delete /TN " + UpdateGuardScripts.WindowsInstallTaskName, StringComparison.Ordinal));
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { /* best-effort */ }
         }
     }
 

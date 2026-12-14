@@ -110,6 +110,7 @@ public static class RolloutDisplay
         RolloutHostStatus.TimedOut => "Таймаут",
         RolloutHostStatus.Skipped => "Пропущен",
         RolloutHostStatus.Superseded => "Перекрыто",
+        RolloutHostStatus.RolledBack => "Откат выполнен",
         _ => "Неизвестный статус",
     };
 
@@ -139,7 +140,7 @@ public static class RolloutDisplay
         s is RolloutHostStatus.Applied or RolloutHostStatus.Skipped or RolloutHostStatus.Superseded;
 
     public static bool IsFailure(RolloutHostStatus s) =>
-        s is RolloutHostStatus.Failed or RolloutHostStatus.TimedOut;
+        s is RolloutHostStatus.Failed or RolloutHostStatus.TimedOut or RolloutHostStatus.RolledBack;
 }
 
 public static class RolloutPlanner
@@ -288,7 +289,7 @@ public static class RolloutPlanner
             RolloutDisplay.StatusRu(r.Status), r.PauseReason, r.CreatedBy, r.CreatedAtUtc, r.FinishedAtUtc,
             r.Hosts.Count,
             r.Hosts.Count(h => h.Status == RolloutHostStatus.Applied),
-            r.Hosts.Count(h => h.Status == RolloutHostStatus.Failed),
+            r.Hosts.Count(h => h.Status is RolloutHostStatus.Failed or RolloutHostStatus.RolledBack),
             r.Hosts.Count(h => h.Status == RolloutHostStatus.TimedOut),
             r.Hosts.Count(h => h.Status == RolloutHostStatus.Skipped),
             r.Hosts.Count(h => h.Status == RolloutHostStatus.Superseded),

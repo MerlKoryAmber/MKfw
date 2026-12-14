@@ -71,6 +71,8 @@ public sealed partial class AgentUpdater
     private readonly string _updatesDir;
     private readonly string _okPath;
     private readonly object _stateLock = new();
+    /// <summary>Один цикл Handle/Reconcile: read-modify-write state без гонки со скачиванием.</summary>
+    private readonly SemaphoreSlim _opLock = new(1, 1);
 
     public AgentUpdater(
         AgentOptions opts,
@@ -230,6 +232,23 @@ public sealed partial class AgentUpdater
             return;
         }
 
+        await _opLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await HandleCoreAsync(http, update, currentVersion, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            _opLock.Release();
+        }
+    }
+
+    private async Task HandleCoreAsync(
+        HttpClient http,
+        AgentUpdateDto update,
+        string currentVersion,
+        CancellationToken ct)
+    {
         var existing = LoadState();
         if (existing is not null && existing.RequestId == update.RequestId)
         {
@@ -520,6 +539,7 @@ public sealed partial class AgentUpdater
         }
     }
 
+    /// <summary>Запись state под замком (вместе с <see cref="LoadState"/> — RMW без гонки потоков).</summary>
     private void Save(UpdateState state)
     {
         lock (_stateLock)

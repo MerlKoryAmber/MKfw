@@ -28,6 +28,8 @@ public static class UpdateReason
     public const string HashMismatch = "HashMismatch";
     public const string DiskSpace = "DiskSpace";
     public const string InstallFailed = "InstallFailed";
+    /// <summary>Откат сторожем: новая версия не вышла на связь (не сбой msiexec/rpm).</summary>
+    public const string NoContact = "NoContact";
     public const string InvalidRequest = "InvalidRequest";
     public const string FormatMismatch = "FormatMismatch";
     public const string UnsafePath = "UnsafePath";

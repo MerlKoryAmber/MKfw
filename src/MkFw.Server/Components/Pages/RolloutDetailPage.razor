@@ -116,7 +116,16 @@ else
                             <td>@(_isUpdate ? (_d.TargetAgentVersion ?? "—") : (h.RequestedVersion > 0 ? h.RequestedVersion.ToString() : "—"))</td>
                             <td>@FormatMsk(h.SentAtUtc)</td>
                             <td>@FormatMsk(h.FinishedAtUtc)</td>
-                            <td>@(h.Error ?? "—")</td>
+                            <td>
+                                @if (string.IsNullOrEmpty(h.Error))
+                                {
+                                    <text>—</text>
+                                }
+                                else
+                                {
+                                    <span>@h.Error</span>
+                                }
+                            </td>
                         </tr>
                     }
                     </tbody>
@@ -328,7 +337,8 @@ else
                 }
             },
             title: _isUpdate ? "Отмена обновления агентов" : "Отмена выкатки",
-            confirmText: "Отменить");
+            confirmText: "Отменить выкатку",
+            cancelText: "Не отменять");
     }
 
     private static string FormatMsk(DateTimeOffset? utc)

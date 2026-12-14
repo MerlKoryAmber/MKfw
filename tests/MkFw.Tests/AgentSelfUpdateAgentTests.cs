@@ -419,12 +419,27 @@ public sealed class AgentSelfUpdateAgentTests : IDisposable
     public void Decide_guard_started_на_новой_версии_после_срока_Failed()
     {
         var s = State();
+        var startedAt = T0.AddMinutes(60); // хост включился поздно — исходный дедлайн уже прошёл
+        Assert.True(AgentUpdater.OutcomeDeadline(s) < startedAt);
         Assert.Equal(
             ReconcileAction.Wait,
-            AgentUpdater.Decide(s, Target, T0.AddMinutes(1), false, null, null, guardStarted: true));
+            AgentUpdater.Decide(s, Target, startedAt.AddMinutes(1), false, null, null, guardStarted: true, startedAt));
         Assert.Equal(
             ReconcileAction.InstallFailed,
-            AgentUpdater.Decide(s, Target, AgentUpdater.OutcomeDeadline(s).AddSeconds(1), false, null, null, guardStarted: true));
+            AgentUpdater.Decide(
+                s, Target, AgentUpdater.OutcomeDeadline(s, startedAt).AddSeconds(1),
+                false, null, null, guardStarted: true, startedAt));
+    }
+
+    [Fact]
+    public void OutcomeDeadline_от_guard_started_а_не_от_исходного_дедлайна()
+    {
+        var s = State();
+        var original = AgentUpdater.OutcomeDeadline(s);
+        var startedAt = original.AddHours(2);
+        var fromStarted = AgentUpdater.OutcomeDeadline(s, startedAt);
+        Assert.Equal(startedAt + AgentUpdater.GuardOutcomeAllowance, fromStarted);
+        Assert.True(fromStarted > original);
     }
 
     [Fact]
@@ -559,19 +574,51 @@ public sealed class AgentSelfUpdateAgentTests : IDisposable
         var rig = new Rig(this);
         var state = SeedInstalling(guardArmed: true);
         var dir = AgentPaths.UpdatesDir(_dataDir);
-        File.WriteAllText(Path.Combine(dir, UpdateGuardScripts.GuardDoneName), "rollback_done");
+        File.WriteAllText(Path.Combine(dir, UpdateGuardScripts.GuardDoneName), "outcome=rollback_ok\nrollback_exit=0\n");
         File.WriteAllText(Path.Combine(dir, UpdateGuardScripts.GuardLogName), "guard: rolling back token=SECRET123 end");
 
         await rig.Updater.ReconcileAsync(rig.Http, Current, default);
 
         var report = Assert.Single(rig.Server.Reports);
         Assert.Equal("RolledBack", report.Status);
+        Assert.Equal(UpdateReason.NoContact, report.Reason);
         Assert.Equal(state.RequestId, report.RequestId);
+        Assert.Contains("возвращена версия", report.Detail ?? "", StringComparison.Ordinal);
+        Assert.Contains("---", report.Detail ?? "", StringComparison.Ordinal);
         Assert.Contains("rolling back", report.Detail);
         Assert.DoesNotContain("SECRET123", report.Detail);
         Assert.True((report.Detail ?? "").Length <= 2000);
         Assert.Equal(UpdateStatus.RolledBack, ReadState().Status);
         Assert.False(File.Exists(AgentPaths.UpdateOkPath(_dataDir)));
+    }
+
+    [Fact]
+    public async Task Скачивание_дольше_опроса_Reconcile_ждёт_Handle_установка_доходит()
+    {
+        var rig = new Rig(this);
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.Server.Serve(Target, _newBytes);
+        rig.Server.Serve(Current, _oldBytes);
+        rig.Server.DelayBeforeBody = async () =>
+        {
+            await gate.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        };
+
+        var handle = rig.Updater.HandleAsync(rig.Http, Dto(), Current, default);
+        await Task.Delay(100);
+        Assert.Equal(UpdateStatus.Preparing, ReadState().Status);
+
+        // параллельный Reconcile не рвёт Preparing — ждёт _opLock, затем видит Installing/итог
+        var reconcile = rig.Updater.ReconcileAsync(rig.Http, Current, default);
+        await Task.Delay(100);
+        Assert.Equal(UpdateStatus.Preparing, ReadState().Status);
+
+        gate.SetResult();
+        await handle;
+        await reconcile;
+        Assert.Equal(UpdateStatus.Installing, ReadState().Status);
+        Assert.Equal(1, rig.Installer.StartCalls);
+        Assert.DoesNotContain(rig.Server.Reports, r => r.Reason == UpdateReason.Interrupted);
     }
 
     [Fact]
@@ -738,6 +785,9 @@ public sealed class AgentSelfUpdateAgentTests : IDisposable
 
         public HttpStatusCode ResultStatus { get; set; } = HttpStatusCode.OK;
 
+        /// <summary>Задержка перед отдачей тела пакета (имитация долгого скачивания).</summary>
+        public Func<Task>? DelayBeforeBody { get; set; }
+
         public void Serve(string version, byte[] bytes) => _packages[$"/api/agent/update/{version}/rpm"] = bytes;
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
@@ -753,6 +803,11 @@ public sealed class AgentSelfUpdateAgentTests : IDisposable
             if (request.Method == HttpMethod.Get && path.StartsWith("/api/agent/update/", StringComparison.Ordinal))
             {
                 Downloads.Add(path);
+                if (DelayBeforeBody is not null)
+                {
+                    await DelayBeforeBody().ConfigureAwait(false);
+                }
+
                 if (_packages.TryGetValue(path, out var bytes))
                 {
                     return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) };

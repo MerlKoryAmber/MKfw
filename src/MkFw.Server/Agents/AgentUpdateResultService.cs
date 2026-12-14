@@ -129,6 +129,7 @@ public sealed class AgentUpdateResultService(MkFwDbContext db, IAuditService aud
         "HashMismatch" => "Хэш пакета не совпал",
         "DiskSpace" => "Недостаточно места на диске",
         "InstallFailed" => "Установка не удалась",
+        "NoContact" => "Новая версия не вышла на связь — выполнен откат",
         "NotOnline" => "Хост не на связи",
         "UnsafePath" => "Небезопасный путь данных",
         "InvalidRequest" => "Некорректный запрос обновления",
@@ -137,6 +138,52 @@ public sealed class AgentUpdateResultService(MkFwDbContext db, IAuditService aud
         "VersionMismatch" => "Версия не совпала с целевой",
         _ => code,
     };
+
+    /// <summary>Разделитель краткой русской причины и сырого хвоста лога в UpdateDetail.</summary>
+    public const string DetailRawSeparator = "\n---\n";
+
+    /// <summary>Краткая причина для UI (без сырого лога).</summary>
+    public static string ShortReason(string? reasonCode, string? detail)
+    {
+        var (summary, _) = SplitDetail(detail);
+        if (!string.IsNullOrWhiteSpace(summary))
+        {
+            return summary.Trim();
+        }
+
+        return ReasonRu(reasonCode);
+    }
+
+    /// <summary>Сырой хвост после разделителя — для раскрывашки «Подробности».</summary>
+    public static string? RawDetail(string? detail)
+    {
+        var (_, raw) = SplitDetail(detail);
+        return string.IsNullOrWhiteSpace(raw) ? null : raw.Trim();
+    }
+
+    public static (string Summary, string? Raw) SplitDetail(string? detail)
+    {
+        if (string.IsNullOrEmpty(detail))
+        {
+            return ("", null);
+        }
+
+        var idx = detail.IndexOf(DetailRawSeparator, StringComparison.Ordinal);
+        if (idx >= 0)
+        {
+            return (detail[..idx].Trim(), detail[(idx + DetailRawSeparator.Length)..].Trim());
+        }
+
+        // старые отчёты: только сырой лог
+        if (detail.StartsWith("guard.done", StringComparison.OrdinalIgnoreCase)
+            || detail.Contains("[guard.log]", StringComparison.OrdinalIgnoreCase)
+            || detail.Contains("[install.log]", StringComparison.OrdinalIgnoreCase))
+        {
+            return ("", detail);
+        }
+
+        return (detail.Trim(), null);
+    }
 
     /// <summary>Обрезка detail до MaxDetailBytes за один проход (UTF-8), без посимвольного цикла.</summary>
     public static string? TruncateDetail(string? detail)

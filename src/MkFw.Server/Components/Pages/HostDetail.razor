@@ -87,15 +87,19 @@
                     <div class="stat-item"><span class="label">Запрошено</span><span class="value">@FormatMsk(Host.UpdateRequestedAtUtc)</span></div>
                     <div class="stat-item"><span class="label">Завершено</span><span class="value">@FormatMsk(Host.UpdateFinishedAtUtc)</span></div>
                 </div>
-                @if (!string.IsNullOrEmpty(Host.UpdateReason))
-                {
-                    <p style="margin-top:8px;"><strong>Причина:</strong> @AgentUpdateResultService.ReasonRu(Host.UpdateReason)</p>
+                @{
+                    var updateShort = AgentUpdateResultService.ShortReason(Host.UpdateReason, Host.UpdateDetail);
+                    var updateRaw = AgentUpdateResultService.RawDetail(Host.UpdateDetail);
                 }
-                @if (!string.IsNullOrEmpty(Host.UpdateDetail))
+                @if (!string.IsNullOrEmpty(updateShort))
+                {
+                    <p style="margin-top:8px;"><strong>Причина:</strong> @updateShort</p>
+                }
+                @if (!string.IsNullOrEmpty(updateRaw))
                 {
                     <details style="margin-top:6px;">
-                        <summary class="muted" style="cursor:pointer;">Подробности от агента</summary>
-                        <pre style="white-space:pre-wrap;">@Host.UpdateDetail</pre>
+                        <summary class="muted" style="cursor:pointer;">Подробности</summary>
+                        <pre class="mono" style="white-space:pre-wrap;font-family:ui-monospace,Consolas,monospace;font-size:0.85em;">@updateRaw</pre>
                     </details>
                 }
                 @if (Host.UpdateAllowNoRollback)
@@ -431,7 +435,7 @@
         HostUpdateStatus.Pending => "Ожидает агента",
         HostUpdateStatus.Started => "Идёт установка",
         HostUpdateStatus.Installed => "Обновлён",
-        HostUpdateStatus.RolledBack => "Откат на прежнюю версию",
+        HostUpdateStatus.RolledBack => "Откат выполнен",
         HostUpdateStatus.Failed => "Сбой",
         _ => "Неизвестное состояние",
     };
