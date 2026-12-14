@@ -57,7 +57,8 @@ public sealed class RolloutProgressor(
             .Where(r => r.Status == RolloutStatus.Running
                         || r.Status == RolloutStatus.WaitingApproval
                         || ((r.Status == RolloutStatus.Paused || r.Status == RolloutStatus.Cancelled)
-                            && r.Kind == RolloutKind.AgentUpdate))
+                            && r.Kind == RolloutKind.AgentUpdate
+                            && r.Hosts.Any(h => h.Status == RolloutHostStatus.Sent)))
             .Select(r => r.Id)
             .ToListAsync(ct)
             .ConfigureAwait(false);

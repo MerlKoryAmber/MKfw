@@ -139,8 +139,13 @@ internal static class RolloutSentProbe
                 continue;
             }
 
+            // закрытие запроса самой отменой («Cancelled») — не итог агента: строка остаётся «Отправлено»
+            // до позднего Installed/RolledBack/Failed от агента или до таймаута ниже
+            var closedByCancel = host.UpdateStatus == HostUpdateStatus.Failed
+                                 && string.Equals(host.UpdateReason, "Cancelled", StringComparison.Ordinal);
             if (host.UpdateStatus is HostUpdateStatus.RolledBack or HostUpdateStatus.Failed
-                && host.UpdateRequestId is not null)
+                && host.UpdateRequestId is not null
+                && !closedByCancel)
             {
                 rh.Status = host.UpdateStatus == HostUpdateStatus.RolledBack
                     ? RolloutHostStatus.RolledBack

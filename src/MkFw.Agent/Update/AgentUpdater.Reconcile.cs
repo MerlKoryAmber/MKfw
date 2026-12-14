@@ -255,6 +255,23 @@ public sealed partial class AgentUpdater
     /// <summary>Идемпотентно: снять сторожа → доставить отчёт → почистить; недоделанное повторится при следующем опросе.</summary>
     private async Task ProcessTerminalAsync(HttpClient http, UpdateState state, CancellationToken ct)
     {
+        // Сторож захватил решение и ещё не записал guard.done — возможно, идёт msiexec /x + /i (или rpm/dpkg).
+        // Снимать задачу и чистить updates нельзя (удалим guard.cmd/пакеты посреди отката → хост без агента).
+        // Решение по файлам, не по тексту schtasks/systemctl (локализация Windows). Отчёт серверу — можно.
+        if (GuardMayBeRunning())
+        {
+            if (!state.ResultReported)
+            {
+                var st = state.Status == UpdateStatus.RolledBack ? "RolledBack"
+                    : state.Status == UpdateStatus.Succeeded ? "Installed" : "Failed";
+                state.ResultReported = await TryReportAsync(http, state, st, state.Reason, state.Detail, ct)
+                    .ConfigureAwait(false);
+                Save(state);
+            }
+
+            return;
+        }
+
         if (!state.GuardDisarmed)
         {
             state.GuardDisarmed = !state.GuardArmed || await SafeDisarmAsync(ct).ConfigureAwait(false);
@@ -395,7 +412,16 @@ public sealed partial class AgentUpdater
 
         if (guardInfo is not null && !guardInfo.RollbackSucceeded && !guardInfo.OkMarker)
         {
-            return $"Установка не удалась (итог сторожа: {guardInfo.Outcome}).";
+            // §21: в сводке для UI — русский текст; код сторожа остаётся в сыром хвосте под «Подробности»
+            return guardInfo.Outcome switch
+            {
+                "sha_mismatch" => "Откат не выполнен: пакет для отката повреждён (не совпала контрольная сумма).",
+                "uninstall_failed" => "Откат не выполнен: не удалось удалить новую версию.",
+                "outcome_unknown" => "Итог неизвестен: сторож не дождался результата.",
+                _ when guardInfo.Outcome?.StartsWith("rollback_failed", StringComparison.Ordinal) == true
+                    => "Откат не удался — переустановлена новая версия.",
+                _ => "Установка не удалась (подробности — в журнале установки).",
+            };
         }
 
         return "Установка не удалась.";
@@ -435,6 +461,23 @@ public sealed partial class AgentUpdater
 
         var text = sb.ToString().Trim();
         return text.Length == 0 ? "Лог установщика недоступен." : text[^Math.Min(text.Length, MaxDetailChars)..];
+    }
+
+    /// <summary>Дольше этого сторож не живёт (Windows ExecutionTimeLimit 2 ч, Linux TimeoutStartSec ~32 мин) + запас.</summary>
+    public static readonly TimeSpan GuardMaxRun = TimeSpan.FromMinutes(135);
+
+    /// <summary>Есть guard.started, нет guard.done, и с захвата прошло меньше <see cref="GuardMaxRun"/>.</summary>
+    internal bool GuardMayBeRunning()
+    {
+        var started = Path.Combine(_updatesDir, UpdateGuardScripts.GuardStartedName);
+        var done = Path.Combine(_updatesDir, UpdateGuardScripts.GuardDoneName);
+        if (!File.Exists(started) || File.Exists(done))
+        {
+            return false;
+        }
+
+        var at = TryGetFileUtc(started);
+        return at is null || _now() - at.Value < GuardMaxRun;
     }
 
     private static DateTimeOffset? TryGetFileUtc(string path)

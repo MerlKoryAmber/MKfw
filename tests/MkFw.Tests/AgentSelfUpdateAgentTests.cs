@@ -546,6 +546,37 @@ public sealed class AgentSelfUpdateAgentTests : IDisposable
     }
 
     [Fact]
+    public async Task Reconcile_сторож_захватил_и_не_закончил_после_срока_не_снимать_и_не_чистить()
+    {
+        // Аудит р.4 M-1: решение по файлам, не по тексту schtasks (русская Windows). Сторож захватил решение
+        // 40 мин назад (срок итога 30 мин прошёл), guard.done нет — возможно, идёт msiexec /x + /i.
+        var rig = new Rig(this);
+        SeedInstalling(guardArmed: true);
+        var dir = AgentPaths.UpdatesDir(_dataDir);
+        var started = Path.Combine(dir, UpdateGuardScripts.GuardStartedName);
+        File.WriteAllText(started, "claimed");
+        File.SetLastWriteTimeUtc(started, DateTime.UtcNow.AddMinutes(-40));
+        var guardScript = Path.Combine(dir, "guard.cmd");
+        File.WriteAllText(guardScript, "rem guard");
+
+        await rig.Updater.ReconcileAsync(rig.Http, Current, default);
+
+        var report = Assert.Single(rig.Server.Reports);
+        Assert.Equal("Failed", report.Status);
+        Assert.Equal(0, rig.Installer.DisarmCalls);
+        Assert.True(File.Exists(guardScript), "файлы сторожа нельзя удалять, пока он может работать");
+        Assert.False(ReadState().CleanedUp);
+
+        // сторож дописал итог — теперь можно снять и почистить; отчёт повторно не шлётся
+        File.WriteAllText(Path.Combine(dir, UpdateGuardScripts.GuardDoneName), "outcome=rollback_ok uninstall=0 rollback=0");
+        await rig.Updater.ReconcileAsync(rig.Http, Current, default);
+        Assert.Equal(1, rig.Installer.DisarmCalls);
+        Assert.True(ReadState().CleanedUp);
+        Assert.False(Directory.Exists(dir));
+        Assert.Single(rig.Server.Reports);
+    }
+
+    [Fact]
     public async Task Reconcile_успех_сторож_не_снялся_отметка_остаётся_чистки_нет_и_повтор_доделает()
     {
         var rig = new Rig(this) { DisarmResult = false };

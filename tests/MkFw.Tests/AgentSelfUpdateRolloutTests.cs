@@ -715,6 +715,10 @@ public sealed class AgentSelfUpdateRolloutTests : IClassFixture<MkFwWebApplicati
         await rollout.CancelAsync(id, "admin", UserRole.Admin);
         Assert.Equal(RolloutHostStatus.Sent, (await rollout.GetAsync(id))!.Hosts[0].Status);
 
+        // тик между отменой и итогом агента: закрытие самой отменой («Cancelled») — не итог, строка остаётся «Отправлено»
+        await rollout.TickAsync();
+        Assert.Equal(RolloutHostStatus.Sent, (await rollout.GetAsync(id))!.Hosts[0].Status);
+
         await using (var s = _factory.Services.CreateAsyncScope())
         {
             var results = s.ServiceProvider.GetRequiredService<AgentUpdateResultService>();

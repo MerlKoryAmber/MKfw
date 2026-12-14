@@ -256,9 +256,10 @@ public sealed partial class AgentUpdater
             return;
         }
 
-        if (existing is not null && !UpdateStatus.IsTerminal(existing.Status))
+        if ((existing is not null && !UpdateStatus.IsTerminal(existing.Status)) || GuardMayBeRunning())
         {
-            _logger.LogInformation("Обновление {Id} в процессе — новое поручение {New} отложено", existing.RequestId, update.RequestId);
+            // GuardMayBeRunning: прежний сторож ещё работает — новое поручение стёрло бы его файлы (ResetUpdatesDir)
+            _logger.LogInformation("Обновление {Id} в процессе — новое поручение {New} отложено", existing?.RequestId, update.RequestId);
             return;
         }
 
