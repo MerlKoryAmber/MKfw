@@ -262,3 +262,6 @@ Skipped: `WindowsEtwSmokeTests.Etw_sees_outbound_https_as_single_connection_key`
 - LOW-2: `guard.started` с mtime из будущего (> 5 мин) не держит блок.
 - Не исправлено (LOW, в handoff): отменённый до опроса хост показывает «Нет ответа за N с» вместо «Отменено»; поздний `rollback_ok` после отчёта «Итог неизвестен» до сервера не доходит.
 - test Release: Failed **0**, Passed **575**, Skipped **1**, Total **576**; build 0/0.
+### Раунд 5, живой тест — найдено и исправлено
+- Откат со сломанной 0.13.6 (агенты 0.13.5 с кодом р.5): оба хоста `RolledBack/NoContact` за ~16 мин, вернулись на 0.13.5, сторож снят, `updates` удалён, сертификат 1 активный.
+- **Баг:** строка Windows-хоста в выкатке на паузе осталась «Отправлено», хотя хост `RolledBack`. Причина: фон `RolloutWorker` брал только Running/WaitingApproval, а опрос поздних итогов Paused/Cancelled жил в `TickAllAsync` (его зовут только тесты). Исправлено: общий фильтр `RolloutProgressor.TickableIds` для обоих.

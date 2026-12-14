@@ -50,18 +50,22 @@ public sealed class RolloutProgressor(
     public Task TickOneCoreAsync(Guid rolloutId, CancellationToken ct = default) =>
         TickOneUnlockedAsync(rolloutId, ct);
 
-    public async Task TickAllAsync(CancellationToken ct = default)
-    {
-        // Paused/Cancelled AgentUpdate — чтобы поздний итог Sent дошёл в строку выкатки
-        var ids = await db.Rollouts.AsNoTracking()
+    /// <summary>
+    /// Какие выкатки тикать — один фильтр для фона (<see cref="RolloutWorker"/>) и тестов/UI.
+    /// Paused/Cancelled AgentUpdate с «Отправлено» — чтобы поздний итог агента дошёл в строку выкатки.
+    /// </summary>
+    public static IQueryable<Guid> TickableIds(MkFwDbContext db) =>
+        db.Rollouts.AsNoTracking()
             .Where(r => r.Status == RolloutStatus.Running
                         || r.Status == RolloutStatus.WaitingApproval
                         || ((r.Status == RolloutStatus.Paused || r.Status == RolloutStatus.Cancelled)
                             && r.Kind == RolloutKind.AgentUpdate
                             && r.Hosts.Any(h => h.Status == RolloutHostStatus.Sent)))
-            .Select(r => r.Id)
-            .ToListAsync(ct)
-            .ConfigureAwait(false);
+            .Select(r => r.Id);
+
+    public async Task TickAllAsync(CancellationToken ct = default)
+    {
+        var ids = await TickableIds(db).ToListAsync(ct).ConfigureAwait(false);
         foreach (var id in ids)
         {
             await TickOneAsync(id, ct).ConfigureAwait(false);
