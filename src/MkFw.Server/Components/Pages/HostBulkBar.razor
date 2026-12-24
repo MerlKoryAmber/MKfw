@@ -7,7 +7,7 @@
 
 <div class="bulk-bar">
     <strong>Выбрано: @HostIds.Count</strong>
-    <select class="input" aria-label="Действие" @bind="_action" @bind:after="LoadGroupsAsync">
+    <select class="input" aria-label="Действие" disabled="@(HostIds.Count == 0)" @bind="_action" @bind:after="LoadGroupsAsync">
         <option value="">— что сделать —</option>
         <option value="group">Добавить в группу</option>
         <option value="tag">Добавить тег</option>
@@ -17,10 +17,9 @@
     @if (_action == "group")
     {
         <select class="input" aria-label="Группа" @bind="_groupId">
-            <option value="">— группа —</option>
+            <option value="">@(_groups.Count == 0 ? "групп пока нет" : "— группа —")</option>
             @foreach (var g in _groups) { <option value="@g.Id.ToString("D")">@g.Name</option> }
         </select>
-        @if (_groups.Count == 0) { <span class="muted">Групп пока нет — создайте в разделе «Группы».</span> }
     }
     else if (_action == "tag")
     {
@@ -39,7 +38,8 @@
     {
         <button type="button" class="btn btn-primary btn-sm" disabled="@_busy" @onclick="RunAsync">Выполнить</button>
     }
-    <button type="button" class="btn btn-secondary btn-sm" @onclick="OnClear">Снять выбор</button>
+    <button type="button" class="btn btn-secondary btn-sm" disabled="@(HostIds.Count == 0)" @onclick="OnClear">Снять выбор</button>
+    @if (!string.IsNullOrEmpty(_ok)) { <span class="form-ok" title="@_ok">@_ok</span> }
     @if (!string.IsNullOrEmpty(_error)) { <p class="form-error">@_error</p> }
 </div>
 
@@ -53,26 +53,34 @@
     [Parameter] public bool CanUpdateAgents { get; set; }
     [Parameter] public EventCallback OnClear { get; set; }
     [Parameter] public EventCallback OnUpdateAgents { get; set; }
-    [Parameter] public EventCallback<string> OnDone { get; set; }
+    [Parameter] public EventCallback OnDone { get; set; }
 
     private string _action = "";
     private string _groupId = "";
     private string _tag = "";
     private string _mode = "";
     private string? _error;
+    private string? _ok;
     private bool _busy;
     private IReadOnlyList<HostGroupListItem> _groups = [];
     private ConfirmDialog? _confirm;
 
+    protected override void OnParametersSet()
+    {
+        if (HostIds.Count > 0) return;
+        _action = _groupId = _tag = _mode = "";
+        _error = _ok = null;
+    }
+
     private async Task LoadGroupsAsync()
     {
-        _error = null;
+        _error = _ok = null;
         if (_action == "group") _groups = await Groups.ListAsync();
     }
 
     private async Task RunAsync()
     {
-        _error = null;
+        _error = _ok = null;
         var ids = HostIds.ToList();
         switch (_action)
         {
@@ -137,7 +145,9 @@
         _busy = true;
         try
         {
-            await OnDone.InvokeAsync(await action());
+            _ok = await action();
+            _action = _groupId = _tag = _mode = "";
+            await OnDone.InvokeAsync();
         }
         catch (Exception ex)
         {

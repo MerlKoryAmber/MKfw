@@ -77,7 +77,8 @@
             <button type="button" class="btn btn-sm btn-secondary" @onclick="RejectSelectedAsync">Отклонить выбранных</button>
         }
     </div>
-    @if (_isAdmin && _listMode != "pending" && SelectedIds.Count > 0)
+    @* строка видна всегда, без отметок неактивна: появление сдвигало бы таблицу *@
+    @if (_isAdmin && _listMode != "pending")
     {
         <HostBulkBar HostIds="SelectedIds"
                      Names="@_items.ToDictionary(h => h.Id, h => h.Hostname)"
@@ -86,7 +87,7 @@
                      CanUpdateAgents="@_canUpdateAgents"
                      OnClear="ClearSelection"
                      OnUpdateAgents="() => OpenAgentUpdateAsync(SelectedIds.ToHashSet())"
-                     OnDone="BulkDoneAsync" />
+                     OnDone="ReloadAsync" />
     }
     @{
         var rows = TableRows;
@@ -393,13 +394,6 @@
             if (_listMode != "pending") ToggleSel(h.Id, on);
             else if (app is not null) ToggleThumb(app.Thumbprint, on);
         }
-    }
-
-    private async Task BulkDoneAsync(string message)
-    {
-        _ok = message;
-        _error = null;
-        await ReloadAsync();
     }
 
     private async Task ReloadAsync()

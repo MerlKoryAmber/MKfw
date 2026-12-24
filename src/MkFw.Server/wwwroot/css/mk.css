@@ -583,6 +583,7 @@ body:has(.card-box) { overflow: hidden; }
   background: var(--surface-2);
 }
 .bulk-bar .input, .pager .input { width: auto; }
+.bulk-bar .form-ok { flex: 1 1 0; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bulk-bar .form-error { flex-basis: 100%; margin: 0; }
 .pager { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
 
