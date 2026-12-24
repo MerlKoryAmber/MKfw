@@ -10,3 +10,4 @@
 | [0004](0004-settings-in-web.md) | Настройки в БД + панель; вшитая защита доступа агента к серверу | принято 12.12.2026 |
 | [0005](0005-linux-nft-table.md) | Linux: применение через свою таблицу nftables `inet mkfw` (службы хоста + порты контейнеров до DNAT), без reload firewalld | принято 13.12.2026 |
 | [0006](0006-ad-login-rbac.md) | Вход через AD (LDAP), роли RBAC (Admin/Operator/ReadOnly/Auditor), журнал аудита | принято по умолчанию 13.12.2026 (ТЗ 5b) |
+| [0007](0007-agent-trimming.md) | Обрезка агента: trimming partial, JSON source-gen, `selfcheck` | предложено 24.12.2026 |

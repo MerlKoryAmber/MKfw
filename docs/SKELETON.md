@@ -12,7 +12,7 @@
 | `.claude/settings.json`, `.claude/hooks/graphify-gate.ps1` | Хук: широкий поиск по коду — через graphify |
 | `tools/rehydrate.ps1` | Срез проекта в начале сессии |
 | `tools/graphify.ps1` | Обёртка graphify (обход «uv trampoline» в песочнице Cursor) |
-| `tools/publish.ps1` | Агенты → **MSI/RPM/DEB** (+ `.sha256` без BOM) → `server-linux-x64/agents/{rid,packages}/` + `installer/linux/` + `tools/nfpm`; штамп ProductCode шаблона через `tools/StampMsiTemplate.cs`; **`wix msi validate` после штампа**, кроме ICE61 — сбой |
+| `tools/publish.ps1` | Агенты → **MSI/RPM/DEB** (+ `.sha256` без BOM) → `server-linux-x64/agents/{rid,packages}/` + `installer/linux/` + `tools/nfpm`; штамп ProductCode шаблона через `tools/StampMsiTemplate.cs`; **`wix msi validate` после штампа**, кроме ICE61 — сбой; агент с обрезкой + `selfcheck --offline` (ADR-0007) |
 | `tools/.cache/` | Кэш nFPM (вне git) |
 | `global.json` | SDK 10.0.405, `rollForward: latestFeature` |
 | `Directory.Build.props` | `net10.0`, Nullable, анализаторы, **Version 0.13.8** |
@@ -35,9 +35,9 @@
 | `src/MkFw.Server/Agents/Apply` | `HostApplyService` (+ `.Preview`, `.Lifecycle`) — правила хоста, предпросмотр, заморозка, выкатка; **5a:** `EffectiveHostConfigService`, группы/политики/объекты, `ConnectionSummaryService` + `SubnetCollapse` + `ConnectionCoverage`; **5d:** `ConnectionMapService` / `ConnectionMapGraphBuilder` / `ConnectionMapEndpoint` — граф связей для `/map` |
 | `src/MkFw.Server/Agents/Monitoring` | `HostStateService`, `NetStatsService`, `RuleDiff`, retention |
 | `src/MkFw.Server/Pages/Account` | Razor Pages: `/login`, `/account/logout` |
-| `src/MkFw.Agent` | Worker + `configure` + чтение + netstats + **применение nft `inet mkfw`** |
+| `src/MkFw.Agent` | Worker + `configure` + **`selfcheck`** (`AgentSelfCheck`) + JSON source-gen (`AgentJson*`; новый тип — в контекст, `RegisteredTypes` и `AgentJsonSamples`) + эталоны хешей (`AgentHashBaselines`) + чтение + netstats + **применение nft `inet mkfw`** |
 | `src/MkFw.Agent/Monitoring` | Сборщики, агрегатор, буфер, ProcessRunner, белый список команд |
-| `src/MkFw.Agent/Apply` | `IHostApplier`: Linux — **`NftApplier`** (`inet mkfw`); Windows — **`WindowsFirewallApplier`** + `ComWindowsFirewall` (`INetFwPolicy2`, группа `MKFW`); `ServerAccessGuard`, `AppliedRulesStore`, `LegacyFirewalldCleanup`, интерфейсы хоста |
+| `src/MkFw.Agent/Apply` | `IHostApplier`: Linux — **`NftApplier`** (`inet mkfw`); Windows — **`WindowsFirewallApplier`** + `ComWindowsFirewall` (`INetFwPolicy2`, группа `MKFW`; интерфейсы COM — `NetFwInterfaces`); `ServerAccessGuard`, `AppliedRulesStore`, `LegacyFirewalldCleanup`, интерфейсы хоста |
 | `installer/windows/Package.wxs` | MSI (WiX v5) |
 | `installer/linux/nfpm.yaml` | RPM/DEB (nFPM) |
 | `installer/linux/scripts/*.sh` | postinstall / preremove |
