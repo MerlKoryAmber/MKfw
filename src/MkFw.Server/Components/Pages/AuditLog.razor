@@ -96,14 +96,14 @@ else
                 @foreach (var row in _result.Items)
                 {
                     var target = AuditDisplay.TargetDisplay(row.Target, row.Action, _hostNames);
-                    <tr>
+                    <tr class="@(target.Href is null ? null : "row-link")">
                         <td class="col-time nowrap">@ToMoscow(row.TimeUtc)</td>
                         <td class="col-who">@AuditDisplay.ActorRu(row.Actor, row.Target, _hostNames)</td>
                         <td class="col-action">@AuditActions.ToDisplayNameRu(row.Action)</td>
                         <td class="col-object" title="@target.Title">
                             @if (target.Href is not null)
                             {
-                                <a href="@target.Href">@target.Text</a>
+                                <a class="row-open" href="@target.Href">@target.Text</a>
                             }
                             else
                             {

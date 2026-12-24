@@ -33,18 +33,13 @@ else
             <div>
                 <h2 style="margin:0;">@(_isUpdate ? "Обновление агента" : $"Выкатка «{_d.PolicyName}»")</h2>
                 <p class="muted" style="margin:4px 0 0;">
-                    @_d.CreatedBy · @FormatMsk(_d.CreatedAtUtc) ·
-                    @if (_isUpdate)
-                    {
-                        <a href="/hosts">к хостам</a>
-                    }
-                    else
-                    {
-                        <a href="/policies">к политикам</a>
-                    }
+                    @_d.CreatedBy · @FormatMsk(_d.CreatedAtUtc)
                 </p>
             </div>
-            <a class="btn btn-secondary btn-sm" href="/rollouts">Все выкатки</a>
+            <div class="table-actions">
+                <a class="btn btn-secondary btn-sm" href="@(_isUpdate ? "/hosts" : "/policies")">@(_isUpdate ? "Хосты" : "Политики")</a>
+                <a class="btn btn-secondary btn-sm" href="/rollouts">Все выкатки</a>
+            </div>
         </div>
 
         <div class="stat-grid" style="margin-top:12px;">
@@ -101,11 +96,11 @@ else
                     <tbody>
                     @foreach (var h in stage)
                     {
-                        <tr>
+                        <tr class="@(h.HostId is null ? null : "row-link")">
                             <td>
                                 @if (h.HostId is Guid hid)
                                 {
-                                    <a href="@($"/hosts/{hid}")">@h.Hostname</a>
+                                    <a class="row-open" href="@($"/hosts/{hid}")">@h.Hostname</a>
                                 }
                                 else
                                 {

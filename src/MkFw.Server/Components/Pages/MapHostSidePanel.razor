@@ -8,7 +8,7 @@
     }
     @if (Node.HostId is Guid hid)
     {
-        <text> · </text><a href="@($"/hosts/{hid}")">Открыть карточку</a>
+        <a class="btn btn-secondary btn-sm" href="@($"/hosts/{hid}")">Открыть карточку</a>
     }
 </p>
 
@@ -36,12 +36,12 @@
 else if (Node.Kind == "ambiguous" && Node.AmbiguousHosts is { Count: > 0 })
 {
     <p class="muted">Один адрес у нескольких хостов:</p>
-    <ul>
+    <div class="table-actions">
         @foreach (var h in Node.AmbiguousHosts)
         {
-            <li><a href="@($"/hosts/{h.HostId}")">@h.Hostname</a></li>
+            <a class="btn btn-secondary btn-sm" href="@($"/hosts/{h.HostId}")">@h.Hostname</a>
         }
-    </ul>
+    </div>
 }
 else if (Node.Kind == "group" && Node.GroupId is Guid gid)
 {

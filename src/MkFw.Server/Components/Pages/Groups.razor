@@ -45,7 +45,7 @@
             }
             @foreach (var g in _list)
             {
-                <tr style="cursor:pointer;" @onclick="() => OpenAsync(g.Id)">
+                <tr class="row-link" @onclick="() => OpenAsync(g.Id)">
                     <td>@g.Order</td>
                     <td>@g.Name</td>
                     <td>@g.HostCount</td>

@@ -36,7 +36,7 @@
             }
             @foreach (var r in _list)
             {
-                <tr style="cursor:pointer;" @onclick="() => Go(r.Id)">
+                <tr class="row-link" @onclick="() => Go(r.Id)">
                     <td>@r.KindRu</td>
                     <td>@(r.Kind == RolloutKind.AgentUpdate && !string.IsNullOrEmpty(r.TargetAgentVersion) ? $"Агент → {r.TargetAgentVersion}" : r.PolicyName)</td>
                     <td>@r.StatusRu</td>

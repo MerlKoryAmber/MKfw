@@ -116,7 +116,7 @@
             {
                 var h = row.Host;
                 var app = row.App;
-                <tr class="@(HostId == h.Id ? "row-selected" : null)" @onclick="() => Open(h.Id)" style="cursor:pointer;">
+                <tr class="row-link @(HostId == h.Id ? "row-selected" : null)" @onclick="() => Open(h.Id)">
                     @if (_isAdmin)
                     {
                         <td @onclick:stopPropagation="true">
