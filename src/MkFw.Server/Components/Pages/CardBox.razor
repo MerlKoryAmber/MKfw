@@ -1,0 +1,48 @@
+@* Большой бокс карточки поверх списка: список, фильтр и место в нём остаются. Esc — rows.js, кнопка data-esc. *@
+<div class="modal-backdrop">
+    <div class="card-box" role="dialog" aria-modal="true" aria-label="@Title" tabindex="-1" @ref="_root">
+        <div class="card-box-head">
+            <h2>@Title</h2>
+            @if (!string.IsNullOrEmpty(Sub)) { <span class="muted">@Sub</span> }
+            <div class="card-box-nav">
+                @if (Index >= 0 && Total > 1)
+                {
+                    <button type="button" class="btn btn-secondary btn-sm" title="Предыдущий" aria-label="Предыдущий" disabled="@(Index == 0)" @onclick="() => OnStep.InvokeAsync(-1)">‹</button>
+                    <span class="muted">@(Index + 1) из @Total</span>
+                    <button type="button" class="btn btn-secondary btn-sm" title="Следующий" aria-label="Следующий" disabled="@(Index == Total - 1)" @onclick="() => OnStep.InvokeAsync(1)">›</button>
+                }
+                <button type="button" class="btn btn-secondary btn-sm" data-esc @onclick="OnClose">Закрыть</button>
+            </div>
+        </div>
+        <div class="card-box-body">
+            @if (!string.IsNullOrEmpty(Error)) { <p class="form-error">@Error</p> }
+            @if (!string.IsNullOrEmpty(Ok)) { <p class="form-ok">@Ok</p> }
+            @ChildContent
+        </div>
+    </div>
+</div>
+
+@code {
+    [Parameter] public string Title { get; set; } = "";
+    [Parameter] public string? Sub { get; set; }
+    [Parameter] public int Index { get; set; } = -1;
+    [Parameter] public int Total { get; set; }
+    [Parameter] public string? Error { get; set; }
+    [Parameter] public string? Ok { get; set; }
+    [Parameter] public EventCallback<int> OnStep { get; set; }
+    [Parameter] public EventCallback OnClose { get; set; }
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+
+    private ElementReference _root;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        try
+        {
+            await _root.FocusAsync(preventScroll: true);
+        }
+        catch (JSException) { /* бокс уже закрыт */ }
+        catch (JSDisconnectedException) { /* вкладку закрыли */ }
+    }
+}

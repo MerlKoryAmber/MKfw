@@ -140,7 +140,7 @@ public sealed class AgentAutoUpdateWorker(
                 groupId: null,
                 allowNoRollbackHosts: null,
                 skipPermissionCheck: true,
-                ct)
+                ct: ct)
             .ConfigureAwait(false);
 
         var audit = scope.ServiceProvider.GetRequiredService<IAuditService>();

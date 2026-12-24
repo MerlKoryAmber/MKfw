@@ -36,8 +36,8 @@
             }
             @foreach (var r in _list)
             {
-                <tr style="cursor:pointer;" @onclick="() => Go(r.Id)">
-                    <td>@r.KindRu</td>
+                <tr class="row-link">
+                    <td><a class="row-open" href="/rollouts/@r.Id">@r.KindRu</a></td>
                     <td>@(r.Kind == RolloutKind.AgentUpdate && !string.IsNullOrEmpty(r.TargetAgentVersion) ? $"Агент → {r.TargetAgentVersion}" : r.PolicyName)</td>
                     <td>@r.StatusRu</td>
                     <td>Применено @r.HostApplied из @r.HostTotal@(r.HostFailed > 0 ? $", сбоев {r.HostFailed}" : "")</td>
@@ -51,7 +51,6 @@
 </div>
 
 @code {
-    [Inject] private NavigationManager Nav { get; set; } = default!;
 
     private static readonly TimeZoneInfo Msk =
         TimeZoneInfo.FindSystemTimeZoneById(
@@ -64,9 +63,6 @@
 
     private async Task ReloadAsync() =>
         _list = (await RolloutSvc.ListAsync(_activeOnly)).ToList();
-
-    private void Go(Guid id) => Nav.NavigateTo($"/rollouts/{id}");
-
     private static string FormatMsk(DateTimeOffset utc)
     {
         var msk = TimeZoneInfo.ConvertTime(utc, Msk);

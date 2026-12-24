@@ -332,7 +332,7 @@ public sealed partial class AgentUpdater
 
         try
         {
-            using var response = await http.PostAsJsonAsync("api/agent/update-result", body, JsonOptions, ct)
+            using var response = await AgentJson.PostApiAsync(http, "api/agent/update-result", body, ct)
                 .ConfigureAwait(false);
             if (response.IsSuccessStatusCode)
             {

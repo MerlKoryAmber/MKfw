@@ -130,6 +130,23 @@ public sealed class AgentSelfUpdateRolloutTests : IClassFixture<MkFwWebApplicati
     }
 
     [Fact]
+    public async Task Отмеченные_хосты_ограничивают_цели()
+    {
+        await ResetAsync();
+        var a = await AddHostAsync("o-a", OldAgent, "rpm");
+        var b = await AddHostAsync("o-b", OldAgent, "rpm");
+        var c = await AddHostAsync("o-c", OldAgent, "rpm");
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var rollout = scope.ServiceProvider.GetRequiredService<RolloutService>();
+        var only = new HashSet<Guid> { a.Id, b.Id };
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            rollout.StartAgentUpdateAsync([c.Id], 20, "admin", UserRole.Admin, onlyHosts: only));
+        var id = await rollout.StartAgentUpdateAsync([a.Id], 20, "admin", UserRole.Admin, onlyHosts: only);
+        Assert.Equal(new Guid?[] { a.Id, b.Id }.ToHashSet(), (await rollout.GetAsync(id))!.Hosts.Select(h => h.HostId).ToHashSet());
+    }
+
+    [Fact]
     public async Task Хост_в_активной_выкатке_обновления_второй_раз_не_берётся()
     {
         await ResetAsync();

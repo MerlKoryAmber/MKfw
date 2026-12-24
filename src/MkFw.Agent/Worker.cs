@@ -15,12 +15,6 @@ public sealed class Worker(
     ILogger<Worker> logger,
     IOptions<AgentOptions> options) : BackgroundService
 {
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        PropertyNameCaseInsensitive = true,
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-    };
-
     private int _pollIntervalSeconds = 300;
     private int _jitterPercent = 10;
     private bool _revokedLogged;
@@ -30,6 +24,10 @@ public sealed class Worker(
     private AgentUpdater? _updater;
     /// <summary>1 — идёт подготовка/скачивание обновления (опрос и apply не блокируются).</summary>
     private int _updateBusy;
+    /// <summary>Последнее доставленное состояние правил: серверу — первое после старта и перемены.</summary>
+    private (bool Sent, string? Error) _reported;
+    /// <summary>Итог отката при старте — до первого удачного опроса.</summary>
+    private Apply.ApplyOutcome? _startupOutcome;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -69,9 +67,11 @@ public sealed class Worker(
             }
             else if (OperatingSystem.IsWindows())
             {
-                var applier = new Apply.WindowsFirewallApplier(
-                    new Apply.ComWindowsFirewall(), store, logger);
-                applier.EnsureAppliedAtStartup();
+                var applier = CreateWindowsApplier(store, dataDir);
+                // фильтры постоянные: неподтверждённый набор откатить сразу, не дожидаясь связи с сервером
+                _startupOutcome = applier.RecoverIncompleteTransaction();
+                _ = applier.EnsureApplied();
+                TurnOffWindowsFirewall(dataDir);
             }
         }
         catch (Exception ex)
@@ -186,7 +186,7 @@ public sealed class Worker(
         {
             using var handler = AgentHttp.CreateHandler(opts, proofCert);
             using var http = CreateClient(opts, handler);
-            using var response = await http.PostAsJsonAsync("api/agent/enroll", enrollBody, JsonOptions, ct)
+            using var response = await AgentJson.PostApiAsync(http, "api/agent/enroll", enrollBody, ct)
                 .ConfigureAwait(false);
             var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
@@ -208,7 +208,7 @@ public sealed class Worker(
                     response.StatusCode);
             }
 
-            var enroll = JsonSerializer.Deserialize<EnrollResponse>(body, JsonOptions)
+            var enroll = AgentJson.DeserializeApi<EnrollResponse>(body)
                 ?? throw new InvalidOperationException("Пустой ответ enroll.");
 
             await AgentIdentity.WriteSecretAsync(keyPath, ecdsa.ExportPkcs8PrivateKeyPem(), ct).ConfigureAwait(false);
@@ -246,7 +246,7 @@ public sealed class Worker(
             PackageFormat = PackageFormatDetector.Current,
         };
 
-        using var response = await http.PostAsJsonAsync("api/agent/poll", pollBody, JsonOptions, ct)
+        using var response = await AgentJson.PostApiAsync(http, "api/agent/poll", pollBody, ct)
             .ConfigureAwait(false);
         var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
         if (response.StatusCode == HttpStatusCode.Forbidden)
@@ -262,7 +262,7 @@ public sealed class Worker(
                 response.StatusCode);
         }
 
-        var poll = JsonSerializer.Deserialize<PollResponse>(body, JsonOptions)
+        var poll = AgentJson.DeserializeApi<PollResponse>(body)
             ?? throw new InvalidOperationException("Пустой ответ poll.");
 
         _pollIntervalSeconds = Math.Max(30, poll.PollIntervalSeconds);
@@ -398,12 +398,17 @@ public sealed class Worker(
         }
         else if (OperatingSystem.IsWindows())
         {
-            applier = new Apply.WindowsFirewallApplier(new Apply.ComWindowsFirewall(), store, logger);
+            applier = CreateWindowsApplier(store, dataDir);
         }
 
         if (applier is null)
         {
             return;
+        }
+
+        if (_startupOutcome is { } startup && await PostApplyResultAsync(http, startup, ct).ConfigureAwait(false))
+        {
+            _startupOutcome = null;
         }
 
         // незавершённая транзакция после рестарта агента / ребута
@@ -418,6 +423,16 @@ public sealed class Worker(
             var cleared = applier.ClearAll();
             await PostApplyResultAsync(http, cleared, ct).ConfigureAwait(false);
             return;
+        }
+
+        if (applier is Apply.WindowsApplier windows && windows.EnsureApplied() is { } state
+            && state.Version == poll.DesiredVersion && (true, state.ErrorRu) != _reported)
+        {
+            // правила перестали действовать или снова действуют — «Применено» в панели не должно врать
+            if (await PostApplyResultAsync(http, state, ct).ConfigureAwait(false))
+            {
+                _reported = (true, state.ErrorRu);
+            }
         }
 
         if (poll.DesiredVersion <= 0
@@ -439,7 +454,23 @@ public sealed class Worker(
         }
 
         var desiredBody = await desiredResponse.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-        var desired = JsonSerializer.Deserialize<MkFw.Contracts.Apply.DesiredStateDto>(desiredBody, JsonOptions);
+        MkFw.Contracts.Apply.DesiredStateDto? desired;
+        try
+        {
+            desired = AgentJson.DeserializeApi<MkFw.Contracts.Apply.DesiredStateDto>(desiredBody);
+        }
+        catch (JsonException ex)
+        {
+            logger.LogError(ex, "desired JSON не разобран — правила не применяются.");
+            await PostApplyResultAsync(
+                    http,
+                    new Apply.ApplyOutcome(nameof(MkFw.Contracts.Apply.ApplyResultStatus.Rejected),
+                        "Агент не смог разобрать набор правил от сервера — правила не изменены.", poll.DesiredVersion),
+                    ct)
+                .ConfigureAwait(false);
+            return;
+        }
+
         if (desired is null || desired.Version <= 0)
         {
             return;
@@ -455,10 +486,29 @@ public sealed class Worker(
         var outcome = await applier.ApplyAsync(
                 desired, poll.Mode, opts.ServerUrl, dataDir, CreateConfirmClient, ct)
             .ConfigureAwait(false);
+        _startupOutcome = null; // итог отката при старте уже устарел
         await PostApplyResultAsync(http, outcome, ct).ConfigureAwait(false);
     }
 
-    private static async Task PostApplyResultAsync(
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private Apply.WindowsApplier CreateWindowsApplier(Apply.AppliedRulesStore store, string dataDir) =>
+        new(new Apply.WfpPacketFilter(), new Apply.WindowsFirewallPolicy(dataDir), store, Apply.LegacyWindowsRules.Remove, logger);
+
+    /// <summary>Сразу при установке и при каждом старте (решение владельца 25.12.2026, ADR-0008).</summary>
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private void TurnOffWindowsFirewall(string dataDir)
+    {
+        try
+        {
+            new Apply.WindowsFirewallPolicy(dataDir).TurnOff();
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Файрвол Windows не выключен локальной политикой");
+        }
+    }
+
+    private async Task<bool> PostApplyResultAsync(
         HttpClient http,
         Apply.ApplyOutcome outcome,
         CancellationToken ct)
@@ -469,9 +519,14 @@ public sealed class Worker(
             Status = outcome.Status,
             Error = outcome.ErrorRu,
         };
-        using var response = await http.PostAsJsonAsync("api/agent/apply-result", body, JsonOptions, ct)
+        using var response = await AgentJson.PostApiAsync(http, "api/agent/apply-result", body, ct)
             .ConfigureAwait(false);
-        _ = response;
+        if (!response.IsSuccessStatusCode)
+        {
+            logger.LogWarning("apply-result HTTP {Code}", (int)response.StatusCode);
+        }
+
+        return response.IsSuccessStatusCode;
     }
 
     /// <summary>Confirm-клиент: новый handler без пула + Dispose сертификата.</summary>
@@ -507,10 +562,10 @@ public sealed class Worker(
         using var oldCert = AgentIdentity.LoadClientCert(dataDir);
         using var handler = AgentHttp.CreateHandler(opts, oldCert);
         using var http = CreateClient(opts, handler);
-        using var response = await http.PostAsJsonAsync(
+        using var response = await AgentJson.PostApiAsync(
+                http,
                 "api/agent/renew",
                 new RenewRequest { CsrPem = csrPem },
-                JsonOptions,
                 ct)
             .ConfigureAwait(false);
         var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
@@ -522,7 +577,7 @@ public sealed class Worker(
                 response.StatusCode);
         }
 
-        var renew = JsonSerializer.Deserialize<RenewResponse>(body, JsonOptions)
+        var renew = AgentJson.DeserializeApi<RenewResponse>(body)
             ?? throw new InvalidOperationException("Пустой ответ renew.");
 
         var keyPath = AgentPaths.KeyPath(dataDir);

@@ -73,7 +73,7 @@
             </div>
             <div class="form-actions">
                 <button type="button" class="btn btn-primary" disabled="@_busy" @onclick="SearchAsync">Найти</button>
-                <button type="button" class="btn btn-secondary" @onclick="ClosePicker">Отмена</button>
+                <button type="button" class="btn btn-secondary" data-esc @onclick="ClosePicker">Отмена</button>
             </div>
             @if (!string.IsNullOrEmpty(_searchMsg))
             {

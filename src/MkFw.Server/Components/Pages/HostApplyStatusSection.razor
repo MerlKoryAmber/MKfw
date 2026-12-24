@@ -29,13 +29,12 @@
 }
 
 <div class="form-actions" style="margin-top:12px;">
-    <button type="button" class="btn btn-primary" disabled="@GpoBlocked" @onclick="OnApply">Применить</button>
+    <button type="button" class="btn btn-primary" @onclick="OnApply">Применить</button>
     <button type="button" class="btn btn-secondary" @onclick="OnRefreshPreview">Обновить предпросмотр</button>
 </div>
 
 @code {
     [Parameter] public HostListItem Host { get; set; } = null!;
-    [Parameter] public bool GpoBlocked { get; set; }
     [Parameter] public string? Ok { get; set; }
     [Parameter] public string? Error { get; set; }
     [Parameter] public EventCallback OnApply { get; set; }

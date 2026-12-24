@@ -240,7 +240,7 @@ public sealed class AgentSelfUpdateTests
         Assert.Contains(UpdateGuardScripts.GuardStartedName, guard, StringComparison.Ordinal);
         Assert.Contains("certutil -hashfile", guard, StringComparison.Ordinal);
         Assert.Contains(TestRollbackSha, guard, StringComparison.Ordinal);
-        Assert.Contains("msiexec /x \"%NEW%\"", guard, StringComparison.Ordinal);
+        Assert.Contains("msiexec /x \"%NEW%\" MKFW_ROLLBACK=1", guard, StringComparison.Ordinal);
         Assert.Contains("msiexec /i \"%OLD%\"", guard, StringComparison.Ordinal);
         Assert.Contains("msiexec /i \"%NEW%\"", guard, StringComparison.Ordinal); // reinstall on rollback fail
         Assert.Contains("1618", guard, StringComparison.Ordinal);

@@ -54,8 +54,13 @@ h2 {
 
 .muted { color: var(--muted); font-size: 13px; }
 
-a { color: var(--ir-accent); text-decoration: none; }
-a:hover { color: var(--ir-accent-hover); }
+/* Ссылки — цветом текста, не акцентом (решение владельца 24.12.2026). В списках — tr.row-link + a.row-open. */
+a { color: inherit; text-decoration: none; }
+a:not([class]) { text-decoration: underline; text-underline-offset: 2px; }
+tr.row-link { cursor: pointer; }
+tr.row-link:hover td { background: var(--surface-2); }
+button.row-open { font: inherit; color: inherit; text-align: left; background: none; border: 0; padding: 0; cursor: pointer; }
+.row-open:focus-visible { outline: 2px solid var(--ir-accent); outline-offset: 2px; border-radius: 3px; }
 
 .app-shell {
   display: grid;
@@ -270,6 +275,9 @@ a:hover { color: var(--ir-accent-hover); }
   cursor: pointer;
 }
 
+/* подпись отдельным элементом — в одной строке с переключателем */
+.field-check input + label { display: inline; }
+
 .field-check input[type="checkbox"] {
   margin-top: 3px;
 }
@@ -355,19 +363,6 @@ a:hover { color: var(--ir-accent-hover); }
   font-size: 13px;
 }
 
-.btn-link {
-  background: transparent;
-  border: none;
-  color: var(--ir-accent);
-  padding: 0;
-  font: 500 12px var(--font);
-}
-
-.btn-link:hover {
-  color: var(--ir-accent-hover);
-  text-decoration: underline;
-}
-
 .topbar-user {
   display: flex;
   align-items: center;
@@ -386,8 +381,10 @@ a:hover { color: var(--ir-accent-hover); }
   color: var(--muted);
 }
 
+.topbar-link:hover, .btn-link:hover { color: var(--fg); }
+
 .topbar-link {
-  color: var(--ir-accent);
+  color: var(--muted);
   font-size: 13px;
 }
 
@@ -401,6 +398,7 @@ a:hover { color: var(--ir-accent-hover); }
 }
 
 /* Окно «Обновление агентов»: таблица без гориз. прокрутки на ~1280×800 */
+.agent-update-dialog { width: min(720px, 100%); }
 .agent-update-dialog .agent-update-hosts {
   overflow-x: hidden;
 }
@@ -480,7 +478,7 @@ a:hover { color: var(--ir-accent-hover); }
   background: none;
   border: none;
   padding: 0;
-  color: var(--accent, #2563eb);
+  color: var(--muted);
   cursor: pointer;
   font: inherit;
   text-decoration: underline;
@@ -538,6 +536,56 @@ a:hover { color: var(--ir-accent-hover); }
 .modal-title {
   margin: 0 0 8px;
 }
+
+/* Большой бокс карточки (хост, группа, политика) поверх списка */
+.card-box {
+  display: flex;
+  flex-direction: column;
+  width: min(1280px, 100%);
+  height: 100%;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  outline: none;
+}
+.card-box-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  padding: 14px 20px;
+  border-bottom: 1px solid var(--border);
+}
+.card-box-head h2 { margin: 0; overflow-wrap: anywhere; }
+.card-box-nav { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.card-box-body { flex: 1; min-height: 0; overflow: auto; padding: 16px 20px 24px; }
+body:has(.card-box) { overflow: hidden; }
+.card-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 16px; }
+/* Форма внутри карточки вместо окна поверх окна */
+.card-form {
+  margin-top: 12px;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+}
+.card-form > div { max-width: 640px; }
+.card-form .modal-title { outline: none; scroll-margin-top: 12px; }
+.bulk-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+}
+.bulk-bar .input, .pager .input { width: auto; }
+.bulk-bar .form-ok { flex: 1 1 0; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bulk-bar .form-error { flex-basis: 100%; margin: 0; }
+.pager { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
 
 .modal-message {
   margin: 0;

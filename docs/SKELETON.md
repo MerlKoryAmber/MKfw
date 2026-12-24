@@ -12,7 +12,7 @@
 | `.claude/settings.json`, `.claude/hooks/graphify-gate.ps1` | Хук: широкий поиск по коду — через graphify |
 | `tools/rehydrate.ps1` | Срез проекта в начале сессии |
 | `tools/graphify.ps1` | Обёртка graphify (обход «uv trampoline» в песочнице Cursor) |
-| `tools/publish.ps1` | Агенты → **MSI/RPM/DEB** (+ `.sha256` без BOM) → `server-linux-x64/agents/{rid,packages}/` + `installer/linux/` + `tools/nfpm`; штамп ProductCode шаблона через `tools/StampMsiTemplate.cs`; **`wix msi validate` после штампа**, кроме ICE61 — сбой |
+| `tools/publish.ps1` | Агенты → **MSI/RPM/DEB** (+ `.sha256` без BOM) → `server-linux-x64/agents/{rid,packages}/` + `installer/linux/` + `tools/nfpm`; штамп ProductCode шаблона через `tools/StampMsiTemplate.cs`; **`wix msi validate` после штампа**, кроме ICE61 — сбой; агент с обрезкой + `selfcheck --offline` (ADR-0007) |
 | `tools/.cache/` | Кэш nFPM (вне git) |
 | `global.json` | SDK 10.0.405, `rollForward: latestFeature` |
 | `Directory.Build.props` | `net10.0`, Nullable, анализаторы, **Version 0.13.8** |
@@ -35,10 +35,10 @@
 | `src/MkFw.Server/Agents/Apply` | `HostApplyService` (+ `.Preview`, `.Lifecycle`) — правила хоста, предпросмотр, заморозка, выкатка; **5a:** `EffectiveHostConfigService`, группы/политики/объекты, `ConnectionSummaryService` + `SubnetCollapse` + `ConnectionCoverage`; **5d:** `ConnectionMapService` / `ConnectionMapGraphBuilder` / `ConnectionMapEndpoint` — граф связей для `/map` |
 | `src/MkFw.Server/Agents/Monitoring` | `HostStateService`, `NetStatsService`, `RuleDiff`, retention |
 | `src/MkFw.Server/Pages/Account` | Razor Pages: `/login`, `/account/logout` |
-| `src/MkFw.Agent` | Worker + `configure` + чтение + netstats + **применение nft `inet mkfw`** |
+| `src/MkFw.Agent` | Worker + `configure` + **`selfcheck`** (`AgentSelfCheck`) + JSON source-gen (`AgentJson*`; новый тип — в контекст, `RegisteredTypes` и `AgentJsonSamples`) + эталоны хешей (`AgentHashBaselines`) + чтение + netstats + **применение nft `inet mkfw`** |
 | `src/MkFw.Agent/Monitoring` | Сборщики, агрегатор, буфер, ProcessRunner, белый список команд |
-| `src/MkFw.Agent/Apply` | `IHostApplier`: Linux — **`NftApplier`** (`inet mkfw`); Windows — **`WindowsFirewallApplier`** + `ComWindowsFirewall` (`INetFwPolicy2`, группа `MKFW`); `ServerAccessGuard`, `AppliedRulesStore`, `LegacyFirewalldCleanup`, интерфейсы хоста |
-| `installer/windows/Package.wxs` | MSI (WiX v5) |
+| `src/MkFw.Agent/Apply` | `IHostApplier`: Linux — **`NftApplier`** (`inet mkfw`); Windows — **`WindowsApplier`** + `WfpPacketFilter` (`WfpNative`, `WfpFilterSpec`/`WfpRuleSet`), `WindowsFirewallPolicy` (выключить/вернуть файрвол через WMI), `LegacyWindowsRules` (снять правила до 0.16); общее подтверждение — `ApplyConfirm`; `ServerAccessGuard`, `AppliedRulesStore`, `LegacyFirewalldCleanup`, интерфейсы хоста |
+| `installer/windows/Package.wxs` | MSI (WiX v5); при удалении — `mkfw-agent cleanup` (`CleanupCommand`), кроме обновления и отката сторожем (`MKFW_ROLLBACK=1`) |
 | `installer/linux/nfpm.yaml` | RPM/DEB (nFPM) |
 | `installer/linux/scripts/*.sh` | postinstall / preremove |
 | `tests/MkFw.Tests` | xUnit: доступ, агенты, мониторинг, **Stage3Apply*** |
@@ -77,7 +77,7 @@
 
 **Применение Linux (этап 3, ADR-0005):** таблица **`inet mkfw`** (`nft -f`, атомарно); цепочки `input` (filter−10) и `prerouting` (dstnat−10, порты контейнеров до DNAT). **Только входящие.** Commit-confirmed: apply → confirm → store; откат = прежний скрипт или `delete table`. **`--reload` запрещён.** Наследие rich/`mkfw-forward` — одноразовая уборка без reload. Enforce требует `nft`, не firewalld. Старт агента восстанавливает подтверждённую таблицу. Метка MK FW — по комментарию `mkfw:…`. MonitorOnly → `delete table inet mkfw`. Чтение firewalld: D-Bus (`backend` необязателен), запасной путь — 2× `firewall-cmd --list-all-*`.
 
-**Применение Windows (этап 4):** `WindowsRuleSetBuilder` (Contracts; арифметика — `RangeMath`/`IpRangeSet`/`PortSet`) переводит набор в **запреты «кроме»** (порядка правил в Windows нет, запрет сильнее разрешения): порты-дополнения по протоколу, адреса минус сервер управления. Правила — группа `MKFW`, все профили. Выключенный профиль включается «прозрачно» (вход/выход — разрешить), включённый не трогается; исходные профили — в хранилище, «Только наблюдение»/откат их возвращают. GPO запрещает локальные правила → «Применять» отклоняется с причиной. Порты управления Windows — `apply.management_ports_windows` (22, 3389, 5985, 5986).
+**Применение Windows (ADR-0008):** `WfpRuleSet.Build` раскладывает набор в фильтры WFP по порядку: сервер управления → служебные разрешения → остальное; вес фильтра = место, ключ = хеш места и содержимого. `WindowsApplier`: транзакция → запись → чтение обратно → подтверждение связи → «Применено»; `EnsureApplied` на старте и при опросе возвращает снятые фильтры. Без разрешения серверу набор отклоняется. «Входящие: как есть» — `apply.windows_as_is` (none/warn/require). Порты управления Windows — `apply.management_ports_windows` (22, 3389, 5985, 5986).
 
 ## Модель данных
 
@@ -138,6 +138,10 @@ SQLite `DataDir/mkfw.db`, WAL. Миграции: … `AddEnrollmentApplicationSt
 - [x] новый порт/юнит/путь установки → README + handoff (перед push)
 
 **Политики и группы (этап 5a):** сущности `HostGroup` (Order — приоритет; членство: статически ∪ теги ∪ ОС; переопределения Mode / InboundDefault / NetStats / HostRulesEnabled, null = не задано), `HostTag`, `NetObject` (Addresses / Service), `Policy` + `PolicyRule` (объекты или значения) + `PolicyAssignment` (политика ↔ группа). Итоговый набор хоста = правила политик его групп (по порядку групп) + правила карточки (если включены: хост → верхняя группа → `policy.host_rules_enabled`). Переопределения: хост → верхняя группа с заданным значением → общие настройки; «входящие по умолчанию» — хост → группа → самое строгое из политик → «как есть». Выкатка — «Выкатить на N хостов…» в карточке политики (этап 5c, ниже). Страницы `/policies`, `/groups`, `/objects`; вкладка карточки хоста «Сводка для правил».
+
+**Строки списков:** `wwwroot/js/rows.js` — щелчок по `tr.row-link` нажимает `.row-open`; ячейка со своими кнопками — `td.row-own`; сторож `PanelLinksTests`.
+
+**Карточки боксом:** `Components/Pages/CardBox.razor` — рамка для `/hosts/{id}`, `/groups`, `/policies` (заголовок, листание, сообщения). Адрес хоста меняет `mkfw.setUrl` без перехода. Esc жмёт последнюю в разметке кнопку `data-esc` — она обязательна в каждом окне (сторож `CardBoxTests`). Действия над отмеченными хостами — `HostBulkBar.razor`: `HostGroupService.AddHostsAsync`, `HostTagService.AddBulkAsync`, `HostApplyService.SetModeAsync`, `RolloutService.StartAgentUpdateAsync(onlyHosts:)`.
 
 **Карта связей (этап 5d):** страница `/map`, JS `wwwroot/js/map.js`, lib `wwwroot/lib/{cytoscape,cytoscape-fcose,cose-base,layout-base}`; агрегация на сервере (`ConnectionMapService`); настройки группы «Карта связей».
 

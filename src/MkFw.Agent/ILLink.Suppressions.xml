@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Чужие предупреждения обрезки, наш код их не вызывает:
+     ManagementClassGenerator — генерация классов WMI, агенту не нужна;
+     ComActivator — .NET как COM-сервер, агент только клиент COM. -->
+<linker>
+  <assembly fullname="System.Management">
+    <attribute fullname="System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessageAttribute">
+      <argument>ILLink</argument>
+      <argument>IL2026</argument>
+      <property name="Scope">member</property>
+      <property name="Target">M:System.Management.ManagementClassGenerator.InitializeCodeGenerator(System.Management.CodeLanguage)</property>
+    </attribute>
+  </assembly>
+  <assembly fullname="System.Private.CoreLib">
+    <attribute fullname="System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessageAttribute">
+      <argument>ILLink</argument>
+      <argument>IL2026</argument>
+      <property name="Scope">member</property>
+      <property name="Target">M:Internal.Runtime.InteropServices.ComActivator.GetClassFactoryForTypeInternal(Internal.Runtime.InteropServices.ComActivationContextInternal*)</property>
+    </attribute>
+  </assembly>
+</linker>

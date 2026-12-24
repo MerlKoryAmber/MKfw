@@ -1,5 +1,3 @@
-using System.Net.Http.Json;
-using System.Text.Json;
 using MkFw.Contracts.Apply;
 
 namespace MkFw.Agent.Apply;
@@ -9,12 +7,6 @@ namespace MkFw.Agent.Apply;
 /// </summary>
 public sealed class NftApplier : IHostApplier
 {
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        PropertyNameCaseInsensitive = true,
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-    };
-
     private static readonly TimeSpan CmdTimeout = TimeSpan.FromSeconds(30);
 
     private readonly INftCmd _nft;
@@ -262,7 +254,7 @@ public sealed class NftApplier : IHostApplier
 
             using var confirmCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             confirmCts.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(desired.ConfirmWindowSeconds, 15, 600)));
-            var confirmed = await TryConfirmAsync(createConfirmClient, desired, confirmCts.Token)
+            var confirmed = await ApplyConfirm.TryAsync(createConfirmClient, desired, confirmCts.Token)
                 .ConfigureAwait(false);
             if (!confirmed)
             {
@@ -328,28 +320,6 @@ public sealed class NftApplier : IHostApplier
             ForwardPolicyPresent = false,
             DefaultZone = null,
         };
-
-    private static async Task<bool> TryConfirmAsync(
-        Func<HttpClient> createConfirmClient,
-        DesiredStateDto desired,
-        CancellationToken ct)
-    {
-        try
-        {
-            using var http = createConfirmClient();
-            using var response = await http.PostAsJsonAsync(
-                    "api/agent/confirm",
-                    new ConfirmRequest { Version = desired.Version, Hash = desired.Hash },
-                    JsonOptions,
-                    ct)
-                .ConfigureAwait(false);
-            return response.IsSuccessStatusCode;
-        }
-        catch
-        {
-            return false;
-        }
-    }
 
     private static string Truncate(string value, int max) =>
         value.Length <= max ? value : value[..max];

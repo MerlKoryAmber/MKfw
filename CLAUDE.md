@@ -163,6 +163,7 @@ baseline → dry-run → регресс → apply с бэкапом → пров
 - Новое поле в API → в UI сразу человекочитаемая форма; snake_case и enum-строки в интерфейсе не показывать.
 - Паттерны форм — `docs/design/DESIGN.md` (`field`, `field-check`, `settings-section`).
 - **Без браузерных `alert` / `confirm` / `prompt`** — ошибки/успех в UI; опасные действия — `confirmDialog`; ввод — поля формы. Правило: `.cursor/rules/no-browser-dialogs.mdc`.
+- **Ссылки в списках** — щёлкается вся строка: `tr.row-link` и внутри один `.row-open`: ссылка, а если у карточки нет адреса — кнопка (`wwwroot/js/rows.js`). Ячейка с кнопками или галочками — `td.row-own`. Цветных (жёлтых) ссылок в панели не делать: переход — строка или кнопка `btn btn-secondary btn-sm`. Сторож — `PanelLinksTests`.
 - **Загрузка файлов** — только `.file-pick` (кнопка панели + имя файла), не системная кнопка `input[type=file]`. Правило: `.cursor/rules/panel-styled-controls.mdc`.
 
 ## 22. Контекст — по делу, не впрок

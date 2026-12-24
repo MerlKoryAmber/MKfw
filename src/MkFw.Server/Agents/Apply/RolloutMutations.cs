@@ -114,6 +114,7 @@ internal static class RolloutMutations
         Guid? groupId,
         IReadOnlySet<Guid>? allowNoRollbackHosts,
         bool skipPermissionCheck,
+        IReadOnlySet<Guid>? onlyHosts,
         CancellationToken ct)
     {
         var db = sp.GetRequiredService<MkFwDbContext>();
@@ -160,7 +161,7 @@ internal static class RolloutMutations
 
         var hosts = await q.ToListAsync(ct).ConfigureAwait(false);
         var targets = new List<(Guid HostId, string Hostname)>();
-        foreach (var h in hosts)
+        foreach (var h in hosts.Where(h => onlyHosts is null || onlyHosts.Contains(h.Id)))
         {
             if (!Contracts.Agent.AgentVersion.TryParse(h.AgentVersion, out var ver) || ver < minAgent)
             {

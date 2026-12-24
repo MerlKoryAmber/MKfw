@@ -7,11 +7,6 @@ namespace MkFw.Agent.Monitoring;
 /// <summary>Дисковый буфер пачек netstats. Удаление строки — только после явного Ack (2xx).</summary>
 public sealed class NetStatsDiskBuffer
 {
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-    };
-
     private readonly string _path;
     private readonly object _gate = new();
     private int _maxBytes;
@@ -43,13 +38,13 @@ public sealed class NetStatsDiskBuffer
             return;
         }
 
-        var line = JsonSerializer.Serialize(new NetStatsBatchRequest
+        var line = AgentJson.SerializeApi(new NetStatsBatchRequest
         {
             Connections = items,
             DroppedKeys = (int)Math.Min(int.MaxValue, dropped),
             CollectorStatus = collectorStatus,
             CollectorStatusReason = collectorReason,
-        }, JsonOptions) + "\n";
+        }) + "\n";
 
         lock (_gate)
         {
@@ -81,7 +76,7 @@ public sealed class NetStatsDiskBuffer
 
                 try
                 {
-                    return JsonSerializer.Deserialize<NetStatsBatchRequest>(line, JsonOptions);
+                    return AgentJson.DeserializeApi<NetStatsBatchRequest>(line);
                 }
                 catch (JsonException)
                 {

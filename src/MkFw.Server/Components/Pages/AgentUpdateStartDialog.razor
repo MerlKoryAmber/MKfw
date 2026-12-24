@@ -15,6 +15,12 @@
                 Целевая версия — версия этого сервера: <strong>@_targetVersion</strong>. Отметьте пробные хосты (минимум 1).
                 По умолчанию — до 2 в сети. Остальные уйдут порциями после «Продолжить».
             </p>
+            @if (_only is not null)
+            {
+                <p class="field-hint">Обновляются только отмеченные в списке хосты: @_only.Count.</p>
+            }
+            else
+            {
             <div class="field">
                 <label for="au-group">Группа</label>
                 <select id="au-group" class="input" @bind="_groupValue" @bind:after="ReloadCandidatesAsync" disabled="@_busy">
@@ -26,6 +32,7 @@
                 </select>
                 <p class="field-hint">Ограничить обновление хостами одной группы.</p>
             </div>
+            }
             @if (Eligible.Count == 0)
             {
                 <p class="muted">Нет хостов, которые можно обновить автоматически.</p>
@@ -110,7 +117,7 @@
                         disabled="@(_pilotIds.Count < 1 || _busy)">
                     @(_busy ? "Запуск…" : "Запустить")
                 </button>
-                <button type="button" class="btn btn-secondary" @onclick="Close" disabled="@_busy">Отмена</button>
+                <button type="button" class="btn btn-secondary" data-esc @onclick="Close" disabled="@_busy">Отмена</button>
             </div>
         </div>
     </div>
@@ -126,6 +133,7 @@
     private List<AgentUpdateHostCandidate> _candidates = [];
     private HashSet<Guid> _pilotIds = [];
     private int _batch;
+    private IReadOnlySet<Guid>? _only;
     private string? _error;
     private bool _busy;
 
@@ -135,8 +143,9 @@
 
     private Guid? GroupId => Guid.TryParse(_groupValue, out var g) ? g : null;
 
-    public async Task ShowAsync(string actor, UserRole actorRole)
+    public async Task ShowAsync(string actor, UserRole actorRole, IReadOnlySet<Guid>? only = null)
     {
+        _only = only;
         _actor = actor;
         _actorRole = actorRole;
         _error = null;
@@ -153,7 +162,12 @@
     private async Task ReloadCandidatesAsync()
     {
         _candidates = (await RolloutSvc.GetAgentUpdateCandidatesAsync(GroupId)).ToList();
-        _pilotIds = _candidates.Where(c => c.Eligible && c.DefaultPilot).Select(c => c.HostId).ToHashSet();
+        if (_only is not null) _candidates = _candidates.Where(c => _only.Contains(c.HostId)).ToList();
+        // пробные по умолчанию сервер выбирает среди всех; среди отмеченных — тем же правилом
+        _pilotIds = (_only is null
+                ? _candidates.Where(c => c.Eligible && c.DefaultPilot).Select(c => c.HostId)
+                : RolloutPlanner.SelectDefaultPilots(Eligible.Select(c => (c.HostId, c.Hostname, c.Online)).ToList()))
+            .ToHashSet();
     }
 
     private void Close()
@@ -182,7 +196,8 @@
                 _batch,
                 _actor,
                 _actorRole,
-                GroupId);
+                GroupId,
+                onlyHosts: _only);
             _visible = false;
             Nav.NavigateTo($"/rollouts/{id}");
         }

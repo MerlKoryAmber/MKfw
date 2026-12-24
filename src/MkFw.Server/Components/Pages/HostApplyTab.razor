@@ -28,11 +28,6 @@
     <p class="form-error">Адреса управления не заданы: порты управления будут открыты отовсюду. Укажите подсети в «Настройки → Применение».</p>
 }
 
-@if (_gpo.Blocked)
-{
-    <p class="form-error">@_gpo.ReasonRu. Режим «Применять» недоступен, пока групповая политика разрешит локальные правила файрвола.</p>
-}
-
 <div class="field">
     <span class="label">Режим</span>
     <div class="field-check" style="display:flex;flex-direction:column;gap:6px;margin-top:8px;">
@@ -45,7 +40,7 @@
             <label for="mode-monitor">Только наблюдение</label>
         </div>
         <div>
-            <input type="radio" id="mode-enforce" name="mode" checked="@(!Host.ModeInherited && Host.Mode == HostMode.Enforce)" disabled="@_gpo.Blocked" @onchange="() => AskModeAsync(HostMode.Enforce)" />
+            <input type="radio" id="mode-enforce" name="mode" checked="@(!Host.ModeInherited && Host.Mode == HostMode.Enforce)" @onchange="() => AskModeAsync(HostMode.Enforce)" />
             <label for="mode-enforce">Применять</label>
         </div>
     </div>
@@ -135,17 +130,14 @@
 <HostApplyPreviewSection
     Preview="@_preview"
     Effective="@_effective"
-    FirewalldWarnings="@_firewalldWarnings"
+    Warnings="@_warnings"
     ContainerPorts="@_containerPorts"
-    ProfilesNow="@_profilesNow"
-    ProfilesAfter="@_profilesAfter"
-    WindowsRules="@_windowsRules"
+    Profiles="@_profiles"
     NftText="@_nftText"
     IsWindows="@IsWindows" />
 
 <HostApplyStatusSection
     Host="@Host"
-    GpoBlocked="@_gpo.Blocked"
     Ok="@_ok"
     Error="@_error"
     OnApply="AskApplyAsync"
@@ -165,11 +157,8 @@
     private CompileResult? _preview;
     private IReadOnlyList<string> _ownSubnets = [];
     private IReadOnlyList<ContainerPortPreview> _containerPorts = [];
-    private IReadOnlyList<string> _firewalldWarnings = [];
-    private IReadOnlyList<WindowsFirewallRuleSpec> _windowsRules = [];
-    private IReadOnlyList<WindowsProfilePreview> _profilesNow = [];
-    private IReadOnlyList<WindowsProfilePreview> _profilesAfter = [];
-    private WindowsGpoBlockInfo _gpo = WindowsGpoBlockInfo.None;
+    private IReadOnlyList<string> _warnings = [];
+    private IReadOnlyList<WindowsProfilePreview> _profiles = [];
     private string? _nftText;
     private bool _mgmtEmpty;
     private string? _error;
@@ -192,7 +181,6 @@
         _rules = (await Apply.ListRulesAsync(Host.Id)).ToList();
         _objects = (await Objects.ListAsync()).ToDictionary(o => o.Id);
         _mgmtEmpty = await Apply.ManagementAddressesEmptyAsync();
-        _gpo = await Apply.GetWindowsGpoBlockAsync(Host.Id);
         await RefreshPreviewAsync();
     }
 
@@ -204,11 +192,8 @@
         _ownSubnets = preview.OwnSubnets;
         _containerPorts = preview.ContainerPorts;
         _nftText = preview.NftText;
-        _firewalldWarnings = preview.FirewalldWarnings;
-        _windowsRules = preview.WindowsRules;
-        _profilesNow = preview.ProfilesNow;
-        _profilesAfter = preview.ProfilesAfter;
-        _gpo = preview.GpoBlock;
+        _warnings = preview.Warnings;
+        _profiles = preview.Profiles;
         _effective = preview.Effective;
     }
 
@@ -242,7 +227,7 @@
     };
 
     private string ModeHint() => IsWindows
-        ? "Агент включит файрвол Windows (вход/выход по умолчанию — разрешить, если он был выключен) и добавит запреты MK FW в группу MKFW. «Только наблюдение» вернёт прежнее состояние."
+        ? "Агент ставит свои правила прямо в систему, минуя файрвол Windows (он выключен локальной политикой). «Только наблюдение» снимает правила, файрвол Windows при этом остаётся выключенным."
         : "В режиме наблюдения агент не меняет файрвол. «Применять» — Linux с nftables (таблица inet mkfw).";
 
     private async Task SetModeInheritedAsync()
@@ -274,18 +259,12 @@
     {
         if (Host is null || _confirm is null) return;
         if (!Host.ModeInherited && mode == Host.Mode) return;
-        if (mode == HostMode.Enforce && _gpo.Blocked)
-        {
-            _error = _gpo.ReasonRu;
-            return;
-        }
-
         var msg = mode == HostMode.Enforce
             ? (IsWindows
-                ? "Включить применение правил на этом хосте? Агент включит файрвол Windows (если был выключен) и добавит запреты MK FW в группу MKFW."
+                ? "Включить применение правил на этом хосте? Правила встанут в том порядке, в каком показаны в предпросмотре."
                 : "Включить применение правил на этом хосте? Агент создаст на хосте свою таблицу nftables mkfw. Запреты MK FW действуют всегда; разрешения не открывают порты, закрытые самим firewalld.")
             : (IsWindows
-                ? "Правила MK FW будут сняты с хоста (группа MKFW), профили файрвола вернутся к сохранённому состоянию. Список правил в панели сохранится."
+                ? "Правила MK FW будут сняты с хоста. Файрвол Windows останется выключенным, поэтому хост будет открыт. Список правил в панели сохранится."
                 : "Правила MK FW будут сняты с хоста (таблица inet mkfw удалится), он вернётся к своим собственным правилам. Список правил в панели сохранится.");
         await _confirm.ShowAsync(msg, async () =>
         {
@@ -411,6 +390,8 @@
             },
             Ports = r.Ports,
             RemoteAddresses = r.RemoteAddresses,
+            ServiceObjectId = r.ServiceObjectId,
+            AddressObjectId = r.AddressObjectId,
             Comment = r.Comment,
             Enabled = !r.Enabled,
         };
@@ -437,14 +418,8 @@
     private async Task AskApplyAsync()
     {
         if (Host is null || _confirm is null) return;
-        if (_gpo.Blocked)
-        {
-            _error = _gpo.ReasonRu;
-            return;
-        }
-
         var msg = IsWindows
-            ? "Применить правила на хосте? Агент запишет запреты в группу MKFW и при необходимости включит файрвол. При потере связи — откат."
+            ? "Применить правила на хосте? Прежний набор MK FW заменится целиком. При потере связи с сервером — откат."
             : "Применить правила на хосте? Агент запишет таблицу nftables inet mkfw (вход и порты контейнеров до DNAT). При потере связи — откат к прежней таблице.";
         await _confirm.ShowAsync(
             msg,

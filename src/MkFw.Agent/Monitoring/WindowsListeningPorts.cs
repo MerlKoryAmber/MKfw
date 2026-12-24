@@ -17,15 +17,25 @@ internal static class WindowsListeningPorts
     public static IReadOnlyList<ListeningPortDto> Collect(ILogger? logger)
     {
         var result = new List<ListeningPortDto>();
-        CollectTcp(AfInet, result);
-        CollectTcp(AfInet6, result);
-        CollectUdp(AfInet, result);
-        CollectUdp(AfInet6, result);
+        Dictionary<int, string> services;
+        try
+        {
+            services = WindowsServiceMap.LoadPidMap();
+        }
+        catch
+        {
+            services = [];
+        }
+
+        CollectTcp(AfInet, result, services);
+        CollectTcp(AfInet6, result, services);
+        CollectUdp(AfInet, result, services);
+        CollectUdp(AfInet6, result, services);
         return result;
     }
 
     [SupportedOSPlatform("windows")]
-    private static void CollectTcp(int af, List<ListeningPortDto> result)
+    private static void CollectTcp(int af, List<ListeningPortDto> result, Dictionary<int, string> services)
     {
         var size = 0;
         GetExtendedTcpTable(IntPtr.Zero, ref size, true, af, TcpTableOwnerPidAll, 0);
@@ -70,7 +80,7 @@ internal static class WindowsListeningPorts
                     continue;
                 }
 
-                var (name, path, svc) = ResolveProcess(pid);
+                var (name, path, svc) = ResolveProcess(pid, services);
                 result.Add(new ListeningPortDto
                 {
                     Protocol = "TCP",
@@ -90,7 +100,7 @@ internal static class WindowsListeningPorts
     }
 
     [SupportedOSPlatform("windows")]
-    private static void CollectUdp(int af, List<ListeningPortDto> result)
+    private static void CollectUdp(int af, List<ListeningPortDto> result, Dictionary<int, string> services)
     {
         var size = 0;
         GetExtendedUdpTable(IntPtr.Zero, ref size, true, af, UdpTableOwnerPid, 0);
@@ -125,7 +135,7 @@ internal static class WindowsListeningPorts
                     pid = Marshal.ReadInt32(rowPtr, 24);
                 }
 
-                var (name, path, svc) = ResolveProcess(pid);
+                var (name, path, svc) = ResolveProcess(pid, services);
                 result.Add(new ListeningPortDto
                 {
                     Protocol = "UDP",
@@ -145,7 +155,9 @@ internal static class WindowsListeningPorts
     }
 
     [SupportedOSPlatform("windows")]
-    private static (string? Name, string? Path, string? Service) ResolveProcess(int pid)
+    private static (string? Name, string? Path, string? Service) ResolveProcess(
+        int pid,
+        Dictionary<int, string> services)
     {
         if (pid <= 0)
         {
@@ -165,25 +177,7 @@ internal static class WindowsListeningPorts
             // gone
         }
 
-        string? service = null;
-        try
-        {
-            using var searcher = new System.Management.ManagementObjectSearcher(
-                $"SELECT Name FROM Win32_Service WHERE ProcessId={pid}");
-            foreach (var o in searcher.Get())
-            {
-                using (o)
-                {
-                    service = o["Name"]?.ToString();
-                    break;
-                }
-            }
-        }
-        catch
-        {
-            // ignore
-        }
-
+        services.TryGetValue(pid, out var service);
         return (name, path, service);
     }
 

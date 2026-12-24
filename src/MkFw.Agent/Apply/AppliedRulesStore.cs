@@ -1,17 +1,8 @@
-using System.Text.Json;
-using MkFw.Contracts.Apply;
-
 namespace MkFw.Agent.Apply;
 
 /// <summary>Учёт подтверждённого nft-набора на диске агента. Атомарная запись + .bak.</summary>
 public sealed class AppliedRulesStore(string dataDir)
 {
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        WriteIndented = true,
-    };
-
     private string PathFile => System.IO.Path.Combine(dataDir, "applied-rules.json");
     private string BakFile => System.IO.Path.Combine(dataDir, "applied-rules.json.bak");
     private string TxFile => System.IO.Path.Combine(dataDir, "apply-tx.json");
@@ -24,11 +15,11 @@ public sealed class AppliedRulesStore(string dataDir)
         /// <summary>Подтверждённый текст nft (ADR-0005).</summary>
         public string? NftRuleset { get; set; }
 
-        /// <summary>JSON правил Windows (группа MKFW).</summary>
-        public string? WindowsRulesJson { get; set; }
+        /// <summary>Фильтры WFP в порядке срабатывания (ADR-0008).</summary>
+        public List<WfpFilterSpec> WindowsFilters { get; set; } = [];
 
-        /// <summary>Состояние профилей до «прозрачного» включения (для отката).</summary>
-        public List<WindowsProfileState> WindowsProfiles { get; set; } = [];
+        /// <summary>Устарело (правила файрвола Windows до 0.16.0) — только чтобы узнать старый набор и снять его.</summary>
+        public string? WindowsRulesJson { get; set; }
 
         /// <summary>Устарело (rich rules r1–4) — для одноразовой уборки.</summary>
         public List<string> ZoneRichRules { get; set; } = [];
@@ -68,7 +59,7 @@ public sealed class AppliedRulesStore(string dataDir)
             {
                 try
                 {
-                    var fromBak = JsonSerializer.Deserialize<Snapshot>(File.ReadAllText(BakFile), JsonOptions);
+                    var fromBak = AgentJson.DeserializeStore<Snapshot>(File.ReadAllText(BakFile));
                     if (fromBak is not null)
                     {
                         Normalize(fromBak);
@@ -86,7 +77,7 @@ public sealed class AppliedRulesStore(string dataDir)
 
         try
         {
-            var snap = JsonSerializer.Deserialize<Snapshot>(File.ReadAllText(PathFile), JsonOptions);
+            var snap = AgentJson.DeserializeStore<Snapshot>(File.ReadAllText(PathFile));
             if (snap is null)
             {
                 return TryBakOrCorrupted();
@@ -110,7 +101,7 @@ public sealed class AppliedRulesStore(string dataDir)
 
         try
         {
-            var fromBak = JsonSerializer.Deserialize<Snapshot>(File.ReadAllText(BakFile), JsonOptions);
+            var fromBak = AgentJson.DeserializeStore<Snapshot>(File.ReadAllText(BakFile));
             if (fromBak is null)
             {
                 return (LoadStatus.Corrupted, new Snapshot());
@@ -130,7 +121,7 @@ public sealed class AppliedRulesStore(string dataDir)
         snap.ZoneRichRules ??= [];
         snap.ForwardRichRules ??= [];
         snap.PolicyRichRules ??= [];
-        snap.WindowsProfiles ??= [];
+        snap.WindowsFilters ??= [];
     }
 
     /// <summary>Есть наследие rich rules / mkfw-forward.</summary>
@@ -161,9 +152,9 @@ public sealed class AppliedRulesStore(string dataDir)
     public void Save(Snapshot snapshot)
     {
         Directory.CreateDirectory(dataDir);
-        var json = JsonSerializer.Serialize(snapshot, JsonOptions);
+        var json = AgentJson.SerializeStore(snapshot);
         var tmp = PathFile + ".tmp";
-        File.WriteAllText(tmp, json);
+        WriteToDisk(tmp, json);
         if (File.Exists(PathFile))
         {
             File.Copy(PathFile, BakFile, overwrite: true);
@@ -184,7 +175,7 @@ public sealed class AppliedRulesStore(string dataDir)
         if (!File.Exists(TxFile)) return null;
         try
         {
-            var tx = JsonSerializer.Deserialize<Transaction>(File.ReadAllText(TxFile), JsonOptions);
+            var tx = AgentJson.DeserializeStore<Transaction>(File.ReadAllText(TxFile));
             if (tx?.Previous is not null) Normalize(tx.Previous);
             if (tx?.Pending is not null) Normalize(tx.Pending);
             return tx;
@@ -198,10 +189,18 @@ public sealed class AppliedRulesStore(string dataDir)
     public void SaveTransaction(Transaction tx)
     {
         Directory.CreateDirectory(dataDir);
-        var json = JsonSerializer.Serialize(tx, JsonOptions);
+        var json = AgentJson.SerializeStore(tx);
         var tmp = TxFile + ".tmp";
-        File.WriteAllText(tmp, json);
+        WriteToDisk(tmp, json);
         File.Move(tmp, TxFile, overwrite: true);
+    }
+
+    /// <summary>До диска, а не до кэша: после сбоя питания файл не должен оказаться пустым.</summary>
+    private static void WriteToDisk(string path, string text)
+    {
+        using var file = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None);
+        file.Write(System.Text.Encoding.UTF8.GetBytes(text));
+        file.Flush(flushToDisk: true);
     }
 
     public void ClearTransaction()
@@ -262,23 +261,16 @@ public sealed class AppliedRulesStore(string dataDir)
             ForwardRichRules = [],
             PolicyRichRules = [],
             ForwardPolicyPresent = false,
-            WindowsProfiles = [],
         };
 
     public static Snapshot FromWindows(
         long version,
         string hash,
-        string windowsRulesJson,
-        IReadOnlyList<WindowsProfileState> profiles) =>
+        List<WfpFilterSpec> filters) =>
         new()
         {
             Version = version,
             Hash = hash,
-            WindowsRulesJson = windowsRulesJson,
-            WindowsProfiles = profiles.ToList(),
-            ZoneRichRules = [],
-            ForwardRichRules = [],
-            PolicyRichRules = [],
-            ForwardPolicyPresent = false,
+            WindowsFilters = filters,
         };
 }

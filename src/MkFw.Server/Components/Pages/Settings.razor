@@ -106,6 +106,16 @@ else
                         }
                     }
                 }
+                else if (def.Choices.Count > 0)
+                {
+                    <label for="@key">@def.DisplayNameRu</label>
+                    <select id="@key" class="input" value="@raw" disabled="@(!_canEdit)" @onchange="e => OnTextChanged(key, e)">
+                        @foreach (var c in def.Choices)
+                        {
+                            <option value="@c.Value">@c.NameRu</option>
+                        }
+                    </select>
+                }
                 else
                 {
                     <label for="@key">@def.DisplayNameRu@(string.IsNullOrEmpty(def.UnitRu) ? "" : $", {def.UnitRu}")</label>
@@ -544,6 +554,11 @@ else
 
     private static string FormatDefault(SettingDefinition def)
     {
+        if (def.Choices.FirstOrDefault(c => c.Value == def.DefaultValue) is { } choice)
+        {
+            return "«" + choice.NameRu + "»";
+        }
+
         if (def.ValueType == SettingValueType.Boolean)
         {
             return bool.TryParse(def.DefaultValue, out var b) && b ? "вкл" : "выкл";

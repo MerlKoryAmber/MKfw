@@ -36,7 +36,7 @@ public static class FirewalldDBusCollector
             connection.ConnectAsync().AsTask().GetAwaiter().GetResult();
 
             var rules = new List<FirewallRuleDto>();
-            var detail = new Dictionary<string, object?>();
+            var detail = new Dictionary<string, string?>();
 
             // backend — необязательный (CentOS 9 / firewalld 1.3: свойства нет)
             detail["backend"] = TryGetBackend(connection, called, logger);
@@ -109,7 +109,7 @@ public static class FirewalldDBusCollector
             return new FirewallSnapshot("firewalld", new FirewallPayload
             {
                 Rules = rules,
-                DetailJson = JsonSerializer.Serialize(detail),
+                DetailJson = AgentJson.SerializeDetail(detail),
             });
         }
         catch (Exception ex)

@@ -1,0 +1,161 @@
+@using MkFw.Server.Agents.Apply
+@using MkFw.Server.Data.Entities
+@using MkFw.Server.Users
+@inject HostTagService Tags
+@inject HostGroupService Groups
+@inject HostApplyService Apply
+
+<div class="bulk-bar">
+    <strong>Выбрано: @HostIds.Count</strong>
+    <select class="input" aria-label="Действие" disabled="@(HostIds.Count == 0)" @bind="_action" @bind:after="LoadGroupsAsync">
+        <option value="">— что сделать —</option>
+        <option value="group">Добавить в группу</option>
+        <option value="tag">Добавить тег</option>
+        <option value="mode">Сменить режим</option>
+        @if (CanUpdateAgents) { <option value="update">Обновить агента</option> }
+    </select>
+    @if (_action == "group")
+    {
+        <select class="input" aria-label="Группа" @bind="_groupId">
+            <option value="">@(_groups.Count == 0 ? "групп пока нет" : "— группа —")</option>
+            @foreach (var g in _groups) { <option value="@g.Id.ToString("D")">@g.Name</option> }
+        </select>
+    }
+    else if (_action == "tag")
+    {
+        <input class="input" aria-label="Тег" placeholder="тег" @bind="_tag" />
+    }
+    else if (_action == "mode")
+    {
+        <select class="input" aria-label="Режим" @bind="_mode">
+            <option value="">— режим —</option>
+            <option value="Inherit">Как в группе / общих</option>
+            <option value="MonitorOnly">Только наблюдение</option>
+            <option value="Enforce">Применять</option>
+        </select>
+    }
+    @if (_action != "")
+    {
+        <button type="button" class="btn btn-primary btn-sm" disabled="@_busy" @onclick="RunAsync">Выполнить</button>
+    }
+    <button type="button" class="btn btn-secondary btn-sm" disabled="@(HostIds.Count == 0)" @onclick="OnClear">Снять выбор</button>
+    @if (!string.IsNullOrEmpty(_ok)) { <span class="form-ok" title="@_ok">@_ok</span> }
+    @if (!string.IsNullOrEmpty(_error)) { <p class="form-error">@_error</p> }
+</div>
+
+<ConfirmDialog @ref="_confirm" Completed="() => { }" />
+
+@code {
+    [Parameter] public IReadOnlyList<Guid> HostIds { get; set; } = [];
+    [Parameter] public IReadOnlyDictionary<Guid, string> Names { get; set; } = new Dictionary<Guid, string>();
+    [Parameter] public string Actor { get; set; } = "";
+    [Parameter] public UserRole ActorRole { get; set; } = UserRole.ReadOnly;
+    [Parameter] public bool CanUpdateAgents { get; set; }
+    [Parameter] public EventCallback OnClear { get; set; }
+    [Parameter] public EventCallback OnUpdateAgents { get; set; }
+    [Parameter] public EventCallback OnDone { get; set; }
+
+    private string _action = "";
+    private string _groupId = "";
+    private string _tag = "";
+    private string _mode = "";
+    private string? _error;
+    private string? _ok;
+    private bool _busy;
+    private IReadOnlyList<HostGroupListItem> _groups = [];
+    private ConfirmDialog? _confirm;
+
+    protected override void OnParametersSet()
+    {
+        if (HostIds.Count > 0) return;
+        _action = _groupId = _tag = _mode = "";
+        _error = _ok = null;
+    }
+
+    private async Task LoadGroupsAsync()
+    {
+        _error = _ok = null;
+        if (_action == "group") _groups = await Groups.ListAsync();
+    }
+
+    private async Task RunAsync()
+    {
+        _error = _ok = null;
+        var ids = HostIds.ToList();
+        switch (_action)
+        {
+            case "group" when Guid.TryParse(_groupId, out var gid):
+                await GuardAsync(async () =>
+                {
+                    var r = await Groups.AddHostsAsync(gid, ids, Actor, ActorRole);
+                    return $"Добавлено в группу: {r.Added}."
+                        + (r.AlreadyIn > 0 ? $" Уже были: {r.AlreadyIn}." : "")
+                        + (r.OtherOs > 0 ? $" Не подошла ОС группы: {r.OtherOs}." : "")
+                        + (r.Skipped > 0 ? $" Пропущено отозванных: {r.Skipped}." : "");
+                });
+                break;
+            case "tag" when !string.IsNullOrWhiteSpace(_tag):
+                await GuardAsync(async () =>
+                {
+                    var n = await Tags.AddBulkAsync(ids, _tag, Actor, ActorRole);
+                    return $"Тег «{_tag.Trim()}» стоит на хостах: {n}." + (n < ids.Count ? $" Пропущено отозванных: {ids.Count - n}." : "");
+                });
+                break;
+            case "mode" when _mode != "" && _confirm is not null:
+                var text = _mode switch
+                {
+                    "Enforce" => $"Включить применение правил на выбранных хостах ({ids.Count})? Агенты поставят свои наборы правил; доступ к серверу управления сохраняется всегда.",
+                    "MonitorOnly" => $"Снять правила MK FW с выбранных хостов ({ids.Count})? Списки правил в панели сохранятся.",
+                    _ => $"Взять режим из групп и общих настроек на выбранных хостах ({ids.Count})? Если там «Применять», правила начнут действовать.",
+                };
+                await _confirm.ShowAsync(text, () => GuardAsync(() => SetModeAsync(ids)), title: "Смена режима", confirmText: "Продолжить");
+                break;
+            case "update":
+                await OnUpdateAgents.InvokeAsync();
+                break;
+            default:
+                _error = "Заполните поле рядом с действием.";
+                break;
+        }
+    }
+
+    private async Task<string> SetModeAsync(List<Guid> ids)
+    {
+        var failed = new List<string>();
+        foreach (var id in ids)
+        {
+            try
+            {
+                if (_mode == "Inherit") await Apply.SetModeInheritedAsync(id, true, Actor, ActorRole);
+                else await Apply.SetModeAsync(id, _mode == "Enforce" ? HostMode.Enforce : HostMode.MonitorOnly, Actor, ActorRole);
+            }
+            catch (Exception ex)
+            {
+                failed.Add($"{Names.GetValueOrDefault(id, id.ToString("D"))}: {ex.Message}");
+            }
+        }
+
+        if (failed.Count > 0) _error = "Не сменён режим: " + string.Join("; ", failed);
+        return $"Режим сменён, хостов: {ids.Count - failed.Count}.";
+    }
+
+    private async Task GuardAsync(Func<Task<string>> action)
+    {
+        if (_busy) return;
+        _busy = true;
+        try
+        {
+            _ok = await action();
+            _action = _groupId = _tag = _mode = "";
+            await OnDone.InvokeAsync();
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}

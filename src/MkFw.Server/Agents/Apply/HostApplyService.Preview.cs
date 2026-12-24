@@ -26,9 +26,6 @@ public sealed partial class HostApplyService
             ? Array.Empty<ContainerPortPreview>()
             : BuildContainerPortPreview(compiled, maps, cfg.InboundDefault);
         string? nftText = null;
-        IReadOnlyList<WindowsFirewallRuleSpec> winRules = [];
-        IReadOnlyList<WindowsProfilePreview> profilesNow = [];
-        IReadOnlyList<WindowsProfilePreview> profilesAfter = [];
         if (compiled.Ok && host.OsFamily == OsFamily.Linux)
         {
             var containerMaps = maps.Select(m => new ContainerPortMap
@@ -40,144 +37,111 @@ public sealed partial class HostApplyService
             }).ToList();
             nftText = NftRulesetBuilder.Build(compiled.Rules, containerMaps);
         }
-        else if (compiled.Ok && host.OsFamily == OsFamily.Windows)
-        {
-            var (now, after, anyBlock) = await ReadWindowsProfilesAsync(hostId, ct).ConfigureAwait(false);
-            profilesNow = now;
-            profilesAfter = after;
-            winRules = WindowsRuleSetBuilder.Build(compiled.Rules, new WindowsBuildContext
-            {
-                AnyProfileDefaultInboundBlock = anyBlock,
-            });
-        }
 
+        var profiles = host.OsFamily == OsFamily.Windows
+            ? await ReadWindowsProfilesAsync(hostId, ct).ConfigureAwait(false)
+            : [];
         var warnings = host.OsFamily == OsFamily.Linux
             ? await BuildFirewalldAllowWarningsAsync(hostId, compiled, ct).ConfigureAwait(false)
-            : Array.Empty<string>();
-        var gpo = await GetWindowsGpoBlockAsync(hostId, ct).ConfigureAwait(false);
-        return new ApplyPreview(
-            compiled, own, previewPorts, nftText, warnings, winRules, profilesNow, profilesAfter, gpo, cfg);
+            : await BuildWindowsWarningsAsync(hostId, cfg, profiles, ct).ConfigureAwait(false);
+        return new ApplyPreview(compiled, own, previewPorts, nftText, warnings, profiles, cfg);
     }
 
-    public async Task<WindowsGpoBlockInfo> GetWindowsGpoBlockAsync(
+    private async Task<IReadOnlyList<string>> BuildWindowsWarningsAsync(
         Guid hostId,
-        CancellationToken ct = default)
+        EffectiveHostConfig cfg,
+        IReadOnlyList<WindowsProfilePreview> profiles,
+        CancellationToken ct)
     {
-        var host = await db.Hosts.AsNoTracking().FirstOrDefaultAsync(h => h.Id == hostId, ct)
-            .ConfigureAwait(false);
-        if (host is null || host.OsFamily != OsFamily.Windows)
+        var warnings = new List<string>();
+        var on = profiles.Where(p => p.Enabled).Select(p => p.NameRu).ToList();
+        if (on.Count > 0)
         {
-            return WindowsGpoBlockInfo.None;
+            warnings.Add(
+                $"Файрвол Windows на хосте включён ({string.Join(", ", on)}): порт, который он закрывает, правила MK FW не откроют. " +
+                "Агент выключает его локальной политикой; если он остался включён — его держит политика домена.");
         }
 
-        var state = await db.HostStates.AsNoTracking()
-            .FirstOrDefaultAsync(s => s.HostId == hostId, ct)
-            .ConfigureAwait(false);
-        if (state is null || string.IsNullOrWhiteSpace(state.RulesJson))
+        if (cfg.InboundDefault == InboundDefault.AsIs
+            && await settings.GetStringAsync(SettingRegistry.ApplyWindowsAsIsKey, ct).ConfigureAwait(false)
+            == WindowsAsIsBehavior.Warn)
         {
-            return WindowsGpoBlockInfo.None;
+            var ports = await ReadOpenPortsAsync(hostId, ct).ConfigureAwait(false);
+            warnings.Add(
+                "«Входящие: как есть»: файрвол Windows выключен, поэтому открыто всё, что не запрещено правилами. " +
+                (ports.Count == 0 ? "Список портов ещё не получен от агента." : "Хост слушает: " + string.Join(", ", ports) + "."));
+        }
+
+        return warnings;
+    }
+
+    private async Task<IReadOnlyList<string>> ReadOpenPortsAsync(Guid hostId, CancellationToken ct)
+    {
+        const int max = 40;
+        var json = await db.HostStates.AsNoTracking()
+            .Where(s => s.HostId == hostId)
+            .Select(s => s.PortsJson)
+            .FirstOrDefaultAsync(ct)
+            .ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return [];
+        }
+
+        List<string> all;
+        try
+        {
+            all = (JsonSerializer.Deserialize<List<ListeningPortDto>>(json, JsonOptions) ?? [])
+                .Where(p => !(System.Net.IPAddress.TryParse(p.Address, out var ip) && System.Net.IPAddress.IsLoopback(ip)))
+                .Select(p => (Proto: p.Protocol.ToUpperInvariant(), p.Port))
+                .Distinct()
+                .OrderBy(p => p.Proto, StringComparer.Ordinal)
+                .ThenBy(p => p.Port)
+                .Select(p => $"{p.Proto} {p.Port}")
+                .ToList();
+        }
+        catch (JsonException)
+        {
+            return [];
+        }
+
+        return all.Count <= max ? all : [.. all.Take(max), $"и ещё {all.Count - max}"];
+    }
+
+    private async Task<IReadOnlyList<WindowsProfilePreview>> ReadWindowsProfilesAsync(Guid hostId, CancellationToken ct)
+    {
+        var json = await db.HostStates.AsNoTracking()
+            .Where(s => s.HostId == hostId)
+            .Select(s => s.RulesJson)
+            .FirstOrDefaultAsync(ct)
+            .ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return [];
         }
 
         try
         {
-            var payload = JsonSerializer.Deserialize<FirewallPayload>(state.RulesJson, JsonOptions);
-            if (payload is null || string.IsNullOrWhiteSpace(payload.DetailJson))
+            var payload = JsonSerializer.Deserialize<FirewallPayload>(json, JsonOptions);
+            if (string.IsNullOrWhiteSpace(payload?.DetailJson))
             {
-                return WindowsGpoBlockInfo.None;
+                return [];
             }
 
             using var doc = JsonDocument.Parse(payload.DetailJson);
-            var root = doc.RootElement;
-            var blocked = root.TryGetProperty("gpoBlocksLocalRules", out var b)
-                          && b.ValueKind == JsonValueKind.True;
-            if (!blocked
-                && root.TryGetProperty("localPolicyModifyState", out var st)
-                && st.TryGetInt32(out var stateCode)
-                && stateCode != 0)
-            {
-                blocked = true;
-            }
-
-            if (!blocked)
-            {
-                return WindowsGpoBlockInfo.None;
-            }
-
-            var reason = root.TryGetProperty("gpoBlockReasonRu", out var r)
-                ? r.GetString()
-                : null;
-            return new WindowsGpoBlockInfo(
-                true,
-                string.IsNullOrWhiteSpace(reason)
-                    ? "Локальные правила файрвола запрещены групповой политикой домена"
-                    : reason!);
+            return doc.RootElement.TryGetProperty("profiles", out var profiles) && profiles.ValueKind == JsonValueKind.Object
+                ? profiles.EnumerateObject()
+                    .Select(p => new WindowsProfilePreview(
+                        p.Name,
+                        p.Value.TryGetProperty("enabled", out var en) && en.ValueKind == JsonValueKind.True))
+                    .ToList()
+                : [];
         }
-        catch
+        catch (JsonException)
         {
-            return WindowsGpoBlockInfo.None;
+            return [];
         }
     }
-
-    private async Task<(
-        IReadOnlyList<WindowsProfilePreview> Now,
-        IReadOnlyList<WindowsProfilePreview> After,
-        bool AnyInboundBlock)> ReadWindowsProfilesAsync(Guid hostId, CancellationToken ct)
-    {
-        var state = await db.HostStates.AsNoTracking()
-            .FirstOrDefaultAsync(s => s.HostId == hostId, ct)
-            .ConfigureAwait(false);
-        if (state is null || string.IsNullOrWhiteSpace(state.RulesJson))
-        {
-            return ([], [], false);
-        }
-
-        try
-        {
-            var payload = JsonSerializer.Deserialize<FirewallPayload>(state.RulesJson, JsonOptions);
-            if (payload is null || string.IsNullOrWhiteSpace(payload.DetailJson))
-            {
-                return ([], [], false);
-            }
-
-            using var doc = JsonDocument.Parse(payload.DetailJson);
-            if (!doc.RootElement.TryGetProperty("profiles", out var profiles)
-                || profiles.ValueKind != JsonValueKind.Object)
-            {
-                return ([], [], false);
-            }
-
-            var now = new List<WindowsProfilePreview>();
-            var after = new List<WindowsProfilePreview>();
-            var anyBlock = false;
-            foreach (var p in profiles.EnumerateObject())
-            {
-                var enabled = p.Value.TryGetProperty("enabled", out var en) && en.GetBoolean();
-                var inbound = p.Value.TryGetProperty("defaultInbound", out var di)
-                    ? di.GetString() ?? "Allow"
-                    : "Allow";
-                var outbound = p.Value.TryGetProperty("defaultOutbound", out var dout)
-                    ? dout.GetString() ?? "Allow"
-                    : "Allow";
-                now.Add(new WindowsProfilePreview(p.Name, enabled, inbound, outbound));
-                if (string.Equals(inbound, "Block", StringComparison.OrdinalIgnoreCase) && enabled)
-                {
-                    anyBlock = true;
-                    after.Add(new WindowsProfilePreview(p.Name, true, inbound, outbound));
-                }
-                else
-                {
-                    after.Add(new WindowsProfilePreview(p.Name, true, "Allow", "Allow"));
-                }
-            }
-
-            return (now, after, anyBlock);
-        }
-        catch
-        {
-            return ([], [], false);
-        }
-    }
-
     /// <summary>
     /// Allow на порт, который firewalld хоста не пропускает — MK FW его не откроет.
     /// </summary>

@@ -7,18 +7,18 @@
 @using MkFw.Server.Users
 @inject HostAdminService HostAdmin
 @inject HostApprovalService Approval
-@inject MkFw.Server.Agents.Apply.HostTagService Tags
 @inject AuthenticationStateProvider AuthState
 @inject NavigationManager Nav
+@inject IJSRuntime Js
 @rendermode InteractiveServer
 
 <PageTitle>Хосты — MK FW</PageTitle>
 
-@if (!string.IsNullOrEmpty(_error))
+@if (_selected is null && !string.IsNullOrEmpty(_error))
 {
     <p class="form-error">@_error</p>
 }
-@if (!string.IsNullOrEmpty(_ok))
+@if (_selected is null && !string.IsNullOrEmpty(_ok))
 {
     <p class="form-ok">@_ok</p>
 }
@@ -30,7 +30,7 @@
             <a class="btn btn-secondary btn-sm" href="/tokens">Токены</a>
             @if (_canUpdateAgents)
             {
-                <button type="button" class="btn btn-secondary btn-sm" @onclick="OpenAgentUpdateAsync">Обновить агентов</button>
+                <button type="button" class="btn btn-secondary btn-sm" @onclick="() => OpenAgentUpdateAsync(null)">Обновить агентов</button>
             }
             @if (_isAdmin)
             {
@@ -41,8 +41,12 @@
 
     <div class="form-actions" style="gap:8px;margin-bottom:8px;flex-wrap:wrap;">
         <div class="field" style="margin:0;">
-            <label>Вкладка</label>
-            <select class="input" @bind="_listMode">
+            <label for="f-search">Поиск</label>
+            <input id="f-search" class="input" type="search" placeholder="имя, IP, ОС, тег" @bind="_search" @bind:event="oninput" @bind:after="() => _page = 0" />
+        </div>
+        <div class="field" style="margin:0;">
+            <label for="f-list">Вкладка</label>
+            <select id="f-list" class="input" @bind="_listMode" @bind:after="ClearSelection">
                 <option value="all">Все хосты</option>
                 <option value="pending">Ожидают подтверждения (@_pendingCount)</option>
             </select>
@@ -72,22 +76,32 @@
             <button type="button" class="btn btn-sm btn-primary" @onclick="ApproveSelectedAsync">Принять выбранных</button>
             <button type="button" class="btn btn-sm btn-secondary" @onclick="RejectSelectedAsync">Отклонить выбранных</button>
         }
-        @if (_isAdmin)
-        {
-            <div class="field" style="margin:0;">
-                <label for="bulk-tag">Массово добавить тег</label>
-                <div style="display:flex;gap:6px;">
-                    <input id="bulk-tag" class="input" @bind="_bulkTag" />
-                    <button type="button" class="btn btn-sm btn-secondary" @onclick="AddBulkTagAsync">Добавить тег выбранным</button>
-                </div>
-            </div>
-        }
     </div>
+    @* строка видна всегда, без отметок неактивна: появление сдвигало бы таблицу *@
+    @if (_isAdmin && _listMode != "pending")
+    {
+        <HostBulkBar HostIds="SelectedIds"
+                     Names="@_items.ToDictionary(h => h.Id, h => h.Hostname)"
+                     Actor="@_actor"
+                     ActorRole="@_actorRole"
+                     CanUpdateAgents="@_canUpdateAgents"
+                     OnClear="ClearSelection"
+                     OnUpdateAgents="() => OpenAgentUpdateAsync(SelectedIds.ToHashSet())"
+                     OnDone="ReloadAsync" />
+    }
+    @{
+        var rows = TableRows;
+        var pages = Math.Max(1, (rows.Count + _pageSize - 1) / _pageSize);
+        var page = Math.Clamp(_page, 0, pages - 1);
+    }
     <div class="table-wrap">
         <table class="data-table">
             <thead>
                 <tr>
-                    @if (_isAdmin) { <th></th> }
+                    @if (_isAdmin)
+                    {
+                        <th><input type="checkbox" title="@($"Выбрать все ({rows.Count})")" aria-label="Выбрать все" checked="@AllSelected" @onchange="e => ToggleAll((bool)(e.Value ?? false))" /></th>
+                    }
                     <th>Имя</th>
                     @if (_listMode == "pending")
                     {
@@ -108,18 +122,18 @@
                 </tr>
             </thead>
             <tbody>
-            @if (Filtered.Count == 0)
+            @if (rows.Count == 0)
             {
-                <tr><td colspan="10" class="muted">Хостов пока нет. Добавьте через токен регистрации.</td></tr>
+                <tr><td colspan="14" class="muted">@(_items.Count == 0 ? "Хостов пока нет. Добавьте через токен регистрации." : "Под фильтр ничего не подошло.")</td></tr>
             }
-            @foreach (var row in TableRows)
+            @foreach (var row in rows.Skip(page * _pageSize).Take(_pageSize))
             {
                 var h = row.Host;
                 var app = row.App;
-                <tr class="@(HostId == h.Id ? "row-selected" : null)" @onclick="() => Open(h.Id)" style="cursor:pointer;">
+                <tr class="row-link" @key="(h.Id, app?.Thumbprint)">
                     @if (_isAdmin)
                     {
-                        <td @onclick:stopPropagation="true">
+                        <td class="row-own">
                             @if (_listMode == "pending" && app is not null)
                             {
                                 <input type="checkbox" checked="@_checkedThumbs.Contains(app.Thumbprint)" @onchange="e => ToggleThumb(app.Thumbprint, (bool)(e.Value ?? false))" />
@@ -131,7 +145,7 @@
                         </td>
                     }
                     <td>
-                        @if (string.IsNullOrEmpty(h.Hostname)) { <span class="muted">—</span> } else { @h.Hostname }
+                        <button type="button" class="row-open" data-href="/hosts/@h.Id" @onclick="() => OpenCardAsync(h.Id)">@(string.IsNullOrEmpty(h.Hostname) ? "—" : h.Hostname)</button>
                         @if (h.HasPendingReenroll)
                         {
                             <div class="muted">повторная регистрация существующего хоста @(string.IsNullOrEmpty(h.Hostname) ? "—" : h.Hostname)</div>
@@ -149,7 +163,7 @@
                             <div>в заявке: @(app.RequestedIpAddresses.Length == 0 ? "—" : string.Join(", ", app.RequestedIpAddresses))</div>
                         </td>
                         <td>@FormatMsk(app.RequestedAtUtc)</td>
-                        <td @onclick:stopPropagation="true">
+                        <td class="row-own">
                             @if (_isAdmin)
                             {
                                 <button type="button" class="btn btn-sm btn-primary" @onclick="() => ApproveThumbAsync(app.Thumbprint)">Принять</button>
@@ -170,10 +184,31 @@
             </tbody>
         </table>
     </div>
+    @if (rows.Count > PageSizes[0])
+    {
+        <div class="pager">
+            <button type="button" class="btn btn-secondary btn-sm" disabled="@(page == 0)" @onclick="() => _page = page - 1">Назад</button>
+            <span class="muted">@(page * _pageSize + 1)–@Math.Min(rows.Count, (page + 1) * _pageSize) из @rows.Count</span>
+            <button type="button" class="btn btn-secondary btn-sm" disabled="@(page >= pages - 1)" @onclick="() => _page = page + 1">Вперёд</button>
+            <label class="muted" for="f-size">На странице</label>
+            <select id="f-size" class="input" @bind="_pageSize">
+                @foreach (var s in PageSizes) { <option value="@s">@s</option> }
+            </select>
+        </div>
+    }
 </div>
 
 @if (_selected is not null)
 {
+    var order = CardOrder;
+    <CardBox Title="@(string.IsNullOrEmpty(_selected.Hostname) ? "Хост без имени" : _selected.Hostname)"
+             Sub="@($"{string.Join(", ", _selected.IpAddresses)} · {StatusLabel(_selected)}")"
+             Index="@order.IndexOf(_selected.Id)"
+             Total="@order.Count"
+             Error="@_error"
+             Ok="@_ok"
+             OnStep="StepCardAsync"
+             OnClose="CloseCardAsync">
     <HostDetail Host="@_selected"
                 IsAdmin="@_isAdmin"
                 Actor="@_actor"
@@ -185,6 +220,7 @@
                 OnApprove="() => ApproveOneAsync(_selected.Id)"
                 OnApproveThumb="ApproveThumbAsync"
                 OnReject="() => RejectOneAsync(_selected.Id)" />
+    </CardBox>
 }
 
 <ConfirmDialog @ref="_confirm" Completed="() => { }" />
@@ -205,7 +241,12 @@
     private string _actor = "";
     private string _filterGroup = "";
     private string _filterTag = "";
-    private string _bulkTag = "";
+    private static readonly int[] PageSizes = [25, 50, 100, 250];
+    private string _search = "";
+    private int _pageSize = 50;
+    private int _page;
+    private Guid? _openId;
+    private List<Guid> _order = [];
     private HashSet<Guid> _checked = [];
     private HashSet<string> _checkedThumbs = [];
     private bool _showMachineId;
@@ -216,9 +257,40 @@
 
     private List<HostListItem> Filtered => _items
         .Where(h => _listMode != "pending" || h.ApprovalState == ApprovalState.Pending || h.HasPendingReenroll)
+        .Where(MatchesSearch)
         .Where(h => string.IsNullOrEmpty(_filterGroup) || (h.Groups?.Contains(_filterGroup) ?? false))
         .Where(h => string.IsNullOrEmpty(_filterTag) || (h.Tags?.Any(t => string.Equals(t, _filterTag, StringComparison.OrdinalIgnoreCase)) ?? false))
         .ToList();
+
+    private bool MatchesSearch(HostListItem h)
+    {
+        var s = _search.Trim();
+        return s.Length == 0
+            || h.Hostname.Contains(s, StringComparison.OrdinalIgnoreCase)
+            || OsLabel(h).Contains(s, StringComparison.OrdinalIgnoreCase)
+            || h.IpAddresses.Any(ip => ip.Contains(s, StringComparison.OrdinalIgnoreCase))
+            || (h.Tags?.Any(t => t.Contains(s, StringComparison.OrdinalIgnoreCase)) ?? false)
+            || (_listMode == "pending" && (h.PendingApplications ?? []).Any(a =>
+                a.RequestedHostname.Contains(s, StringComparison.OrdinalIgnoreCase)
+                || a.RequestedOsName.Contains(s, StringComparison.OrdinalIgnoreCase)
+                || a.RequestedIpAddresses.Any(ip => ip.Contains(s, StringComparison.OrdinalIgnoreCase))));
+    }
+
+    /// <summary>Отмеченные заявки, видимые под фильтром: скрытую не принять и не отклонить.</summary>
+    private List<(HostListItem Host, HostPendingApplication? App)> SelectedApps =>
+        TableRows.Where(r => r.App is not null && _checkedThumbs.Contains(r.App.Thumbprint)).ToList();
+
+    /// <summary>Отмеченные и видимые под фильтром: скрытый хост массовое действие не затронет.</summary>
+    private List<Guid> SelectedIds => Filtered.Where(h => _checked.Contains(h.Id)).Select(h => h.Id).ToList();
+
+    /// <summary>Порядок листания — снимок списка при открытии: принятая из бокса заявка из него не выпадает.</summary>
+    private List<Guid> CardOrder => _order.Where(id => _items.Any(h => h.Id == id)).ToList();
+
+    private void SnapshotOrder() => _order = TableRows.Select(r => r.Host.Id).Distinct().ToList();
+
+    private bool AllSelected => _listMode == "pending"
+        ? TableRows.Any(r => r.App is not null) && TableRows.All(r => r.App is null || _checkedThumbs.Contains(r.App.Thumbprint))
+        : Filtered.Count > 0 && Filtered.All(h => _checked.Contains(h.Id));
 
     private List<(HostListItem Host, HostPendingApplication? App)> TableRows
     {
@@ -268,9 +340,59 @@
 
     protected override async Task OnParametersSetAsync()
     {
-        if (HostId is Guid id)
+        _openId = HostId;
+        SnapshotOrder();
+        _selected = HostId is Guid id
+            ? _items.FirstOrDefault(x => x.Id == id) ?? await HostAdmin.GetAsync(id)
+            : null;
+    }
+
+    private Task OpenCardAsync(Guid id)
+    {
+        SnapshotOrder();
+        return SwitchCardAsync(id);
+    }
+
+    private Task SwitchCardAsync(Guid? id)
+    {
+        _error = null;
+        _ok = null;
+        return ShowCardAsync(id);
+    }
+
+    private async Task ShowCardAsync(Guid? id)
+    {
+        _openId = id;
+        _selected = id is Guid x ? _items.FirstOrDefault(h => h.Id == x) : null;
+        // адрес меняем без перехода: список, фильтр и прокрутка остаются, а ссылку на хост можно скопировать
+        await Js.InvokeVoidAsync("mkfw.setUrl", id is Guid g ? $"/hosts/{g:D}" : "/hosts");
+    }
+
+    private Task StepCardAsync(int delta)
+    {
+        var order = CardOrder;
+        var i = _openId is Guid id ? order.IndexOf(id) : -1;
+        if (i < 0 || i + delta < 0 || i + delta >= order.Count) return Task.CompletedTask;
+        var row = TableRows.FindIndex(r => r.Host.Id == order[i + delta]);
+        if (row >= 0) _page = row / _pageSize;
+        return SwitchCardAsync(order[i + delta]);
+    }
+
+    private Task CloseCardAsync() => SwitchCardAsync(null);
+
+    private void ClearSelection()
+    {
+        _checked.Clear();
+        _checkedThumbs.Clear();
+        _page = 0;
+    }
+
+    private void ToggleAll(bool on)
+    {
+        foreach (var (h, app) in TableRows)
         {
-            _selected = _items.FirstOrDefault(x => x.Id == id) ?? await HostAdmin.GetAsync(id);
+            if (_listMode != "pending") ToggleSel(h.Id, on);
+            else if (app is not null) ToggleThumb(app.Thumbprint, on);
         }
     }
 
@@ -284,7 +406,7 @@
         }
         _groupNames = _items.SelectMany(h => h.Groups ?? []).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => x).ToList();
         _tagNames = _items.SelectMany(h => h.Tags ?? []).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => x).ToList();
-        if (HostId is Guid id)
+        if (_openId is Guid id)
         {
             _selected = _items.FirstOrDefault(x => x.Id == id);
         }
@@ -300,37 +422,13 @@
         if (on) _checkedThumbs.Add(thumb); else _checkedThumbs.Remove(thumb);
     }
 
-    private async Task AddBulkTagAsync()
-    {
-        if (_checked.Count == 0 || string.IsNullOrWhiteSpace(_bulkTag))
-        {
-            _error = "Выделите хосты и укажите тег.";
-            return;
-        }
-
-        try
-        {
-            await Tags.AddBulkAsync(_checked.ToList(), _bulkTag, _actor, UserRole.Admin);
-            _ok = "Тег добавлен.";
-            _error = null;
-            _bulkTag = "";
-            await ReloadAsync();
-        }
-        catch (Exception ex)
-        {
-            _error = ex.Message;
-        }
-    }
-
-    private void Open(Guid id) => Nav.NavigateTo($"/hosts/{id}");
-
-    private async Task OpenAgentUpdateAsync()
+    private async Task OpenAgentUpdateAsync(IReadOnlySet<Guid>? only)
     {
         if (_agentUpdate is null) return;
         try
         {
             _error = null;
-            await _agentUpdate.ShowAsync(_actor, _actorRole);
+            await _agentUpdate.ShowAsync(_actor, _actorRole, only);
         }
         catch (Exception ex)
         {
@@ -340,7 +438,8 @@
 
     private async Task ApproveSelectedAsync()
     {
-        if (_checkedThumbs.Count == 0 && _checked.Count == 0)
+        var thumbs = SelectedApps.Select(r => r.App!.Thumbprint).ToList();
+        if (thumbs.Count == 0)
         {
             _error = "Выделите заявки.";
             return;
@@ -348,19 +447,10 @@
 
         try
         {
-            if (_checkedThumbs.Count > 0)
-            {
-                await Approval.ApproveByThumbprintsAsync(_checkedThumbs.ToList(), _actor, _actorRole);
-            }
-            else
-            {
-                await Approval.ApproveAsync(_checked.ToList(), _actor, _actorRole);
-            }
-
+            await Approval.ApproveByThumbprintsAsync(thumbs, _actor, _actorRole);
             _ok = "Выбранные заявки приняты.";
             _error = null;
-            _checked.Clear();
-            _checkedThumbs.Clear();
+            ClearSelection();
             await ReloadAsync();
         }
         catch (Exception ex)
@@ -371,14 +461,15 @@
 
     private Task RejectSelectedAsync()
     {
-        if (_checked.Count == 0)
+        // галочки этой вкладки стоят на заявках, а не на хостах
+        var ids = SelectedApps.Select(r => r.Host.Id).Distinct().ToList();
+        if (ids.Count == 0)
         {
-            _error = "Выделите хосты.";
+            _error = "Выделите заявки.";
             return Task.CompletedTask;
         }
 
         if (_confirm is null) return Task.CompletedTask;
-        var ids = _checked.ToList();
         return _confirm.ShowAsync(
             $"Отклонить выбранные хосты ({ids.Count})? Заявки без доказательства владения не отзовут действующий сертификат.",
             async () =>
@@ -388,7 +479,7 @@
                     await Approval.RejectAsync(ids, _actor, _actorRole);
                     _ok = "Выбранные отклонены.";
                     _error = null;
-                    _checked.Clear();
+                    ClearSelection();
                     await ReloadAsync();
                 }
                 catch (Exception ex)
@@ -492,11 +583,9 @@
                 try
                 {
                     await HostAdmin.DeleteAsync(id, _actor, UserRole.Admin);
+                    await ShowCardAsync(null);
                     _ok = $"Хост «{name}» удалён.";
                     _error = null;
-                    HostId = null;
-                    _selected = null;
-                    Nav.NavigateTo("/hosts");
                     await ReloadAsync();
                 }
                 catch (Exception ex)

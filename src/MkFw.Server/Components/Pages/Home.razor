@@ -1,4 +1,4 @@
-﻿@page "/"
+@page "/"
 @using System.Diagnostics
 @using System.Reflection
 @using Microsoft.Extensions.Options
@@ -48,7 +48,7 @@
             <span class="value">
                 @if (_stats.PendingApproval > 0)
                 {
-                    <a href="/hosts?pending=1">@_stats.PendingApproval</a>
+                    <a class="btn btn-secondary btn-sm" href="/hosts?pending=1">@_stats.PendingApproval — открыть</a>
                 }
                 else
                 {

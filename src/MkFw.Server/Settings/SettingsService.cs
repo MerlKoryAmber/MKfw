@@ -113,7 +113,7 @@ public sealed class SettingsService(
         }
         else if (!string.Equals(beforeRaw, storeValue, StringComparison.Ordinal))
         {
-            await audit.WriteAsync(updatedBy, AuditActions.SettingChange, key, before: beforeRaw, after: storeValue, cancellationToken: cancellationToken)
+            await audit.WriteAsync(updatedBy, AuditActions.SettingChange, key, before: Shown(definition, beforeRaw), after: Shown(definition, storeValue), cancellationToken: cancellationToken)
                 .ConfigureAwait(false);
         }
     }
@@ -128,10 +128,19 @@ public sealed class SettingsService(
         await SetAsync(key, definition.DefaultValue, updatedBy, actorRole, cancellationToken).ConfigureAwait(false);
     }
 
+    private static string Shown(SettingDefinition definition, string value) =>
+        definition.Choices.FirstOrDefault(c => c.Value == value)?.NameRu ?? value;
+
     public bool IsSecretSet(string storedValue) => !string.IsNullOrEmpty(storedValue);
 
     internal static void Validate(SettingDefinition definition, string value)
     {
+        if (definition.Choices.Count > 0 && definition.Choices.All(c => c.Value != value))
+        {
+            throw new ArgumentOutOfRangeException(null,
+                $"Настройка «{definition.DisplayNameRu}»: выберите вариант из списка.");
+        }
+
         switch (definition.ValueType)
         {
             case SettingValueType.Integer:

@@ -35,7 +35,7 @@ public sealed class CompiledFirewallRule
 public sealed class DesiredStateDto
 {
     /// <summary>2 = структурированные правила → nft на агенте (ADR-0005).</summary>
-    public int SchemaVersion { get; init; } = 2;
+    public int SchemaVersion { get; set; } = 2;
 
     public long Version { get; init; }
 
@@ -87,7 +87,7 @@ public sealed class HostRuleDraft
 
     public string? Comment { get; init; }
 
-    public bool Enabled { get; init; } = true;
+    public bool Enabled { get; set; } = true;
 
     /// <summary>Источник для предпросмотра (политика/карточка); компилятор не использует.</summary>
     public string? SourceLabelRu { get; init; }

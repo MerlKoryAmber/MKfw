@@ -17,11 +17,11 @@
 
 <PageTitle>Политики — MK FW</PageTitle>
 
-@if (!string.IsNullOrEmpty(_error))
+@if (_detail is null && !string.IsNullOrEmpty(_error))
 {
     <p class="form-error">@_error</p>
 }
-@if (!string.IsNullOrEmpty(_ok))
+@if (_detail is null && !string.IsNullOrEmpty(_ok))
 {
     <p class="form-ok">@_ok</p>
 }
@@ -56,8 +56,8 @@
             }
             @foreach (var p in _list)
             {
-                <tr style="cursor:pointer;" @onclick="() => OpenAsync(p.Id)">
-                    <td>@p.Name @(p.Enabled ? "" : "(выкл)")</td>
+                <tr class="row-link">
+                    <td><button type="button" class="row-open" @onclick="() => ShowAsync(p.Id)">@p.Name @(p.Enabled ? "" : "(выкл)")</button></td>
                     <td>@p.RuleCount</td>
                     <td>@p.GroupCount</td>
                     <td>@p.HostCount</td>
@@ -71,11 +71,14 @@
 
 @if (_detail is not null)
 {
-    <div class="panel-card" style="margin-top:16px;">
-        <div class="form-actions" style="justify-content:space-between;">
-            <h2 style="margin:0;">@_detail.Name</h2>
-            <button type="button" class="btn btn-secondary btn-sm" @onclick="() => _detail = null">Закрыть</button>
-        </div>
+    <CardBox Title="@_detail.Name"
+             Sub="Политика"
+             Index="@_list.FindIndex(p => p.Id == _detail.Id)"
+             Total="@_list.Count"
+             Error="@_error"
+             Ok="@_ok"
+             OnStep="StepAsync"
+             OnClose="CloseCardAsync">
         <p class="muted">Версия @_detail.Version · входящие: @InboundLabel(_detail.InboundDefault)</p>
         <p style="margin-top:8px;">
             <a class="btn btn-secondary btn-sm" href="@MapClosingHref()">Что отвалится — на карте</a>
@@ -151,6 +154,7 @@
                 </tbody>
             </table>
         </div>
+        <HostRuleEditDialog @key="_detail.Id" @ref="_ruleDialog" Completed="() => { }" />
 
         <h3 style="margin-top:20px;">Назначенные группы</h3>
         @if (_isAdmin)
@@ -224,7 +228,7 @@
                 <a class="btn btn-secondary btn-sm" href="@($"/rollouts/{ridOnly}")">Активная выкатка</a>
             </div>
         }
-    </div>
+    </CardBox>
 }
 
 <RolloutStartDialog @ref="_rolloutDialog" />
@@ -244,13 +248,12 @@
             </div>
             <div class="form-actions">
                 <button type="button" class="btn btn-primary" @onclick="CreateAsync">Создать</button>
-                <button type="button" class="btn btn-secondary" @onclick="() => _showCreate = false">Отмена</button>
+                <button type="button" class="btn btn-secondary" data-esc @onclick="() => _showCreate = false">Отмена</button>
             </div>
         </div>
     </div>
 }
 
-<HostRuleEditDialog @ref="_ruleDialog" Completed="() => { }" />
 <ConfirmDialog @ref="_confirm" Completed="() => { }" />
 
 @code {
@@ -314,6 +317,39 @@
         }
     }
 
+    private Task ShowAsync(Guid id)
+    {
+        _error = null;
+        _ok = null;
+        return OpenAsync(id);
+    }
+
+    private Task StepAsync(int delta)
+    {
+        var i = _list.FindIndex(p => p.Id == _detail?.Id) + delta;
+        return i < 0 || i >= _list.Count ? Task.CompletedTask : LeaveAsync(() => ShowAsync(_list[i].Id));
+    }
+
+    private Task CloseCardAsync() => LeaveAsync(() =>
+    {
+        _error = null;
+        _ok = null;
+        _detail = null;
+        return Task.CompletedTask;
+    });
+
+    private string _clean = "";
+
+    /// <summary>Закрыть или перелистнуть; несохранённые правки — через подтверждение.</summary>
+    private Task LeaveAsync(Func<Task> go) =>
+        !_isAdmin || _confirm is null || Fields() == _clean
+            ? go()
+            : _confirm.ShowAsync("Изменения не сохранены. Уйти без сохранения?", go, title: "Несохранённые изменения", confirmText: "Уйти");
+
+    private string Fields() =>
+        string.Join('\n', _editName, _editDesc, _editInbound, _editEnabled, string.Join(',', _assignIds.Order()));
+
+
     private async Task OpenAsync(Guid id)
     {
         _detail = await PoliciesSvc.GetAsync(id);
@@ -325,6 +361,7 @@
         _allGroups = (await GroupSvc.ListAsync()).ToList();
         _objects = (await ObjectSvc.ListAsync()).ToDictionary(o => o.Id);
         _assignIds = _detail.Groups.Where(g => g.Enabled).Select(g => g.GroupId).ToHashSet();
+        _clean = Fields();
         _activeRolloutId = await RolloutSvc.GetActiveIdForPolicyAsync(id);
         await ReloadListAsync();
     }
@@ -374,9 +411,10 @@
             };
             await PoliciesSvc.UpdateAsync(_detail.Id, _editName, _editDesc, inbound, _editEnabled, _actor, UserRole.Admin);
             _ok = "Сохранено.";
+            _error = null;
             await OpenAsync(_detail.Id);
         }
-        catch (Exception ex) { _error = ex.Message; }
+        catch (Exception ex) { _error = ex.Message; _ok = null; }
     }
 
     private void ToggleAssign(Guid id, bool on)
@@ -395,9 +433,10 @@
                 _actor,
                 UserRole.Admin);
             _ok = "Назначения сохранены.";
+            _error = null;
             await OpenAsync(_detail.Id);
         }
-        catch (Exception ex) { _error = ex.Message; }
+        catch (Exception ex) { _error = ex.Message; _ok = null; }
     }
 
     private async Task AskAddRuleAsync()

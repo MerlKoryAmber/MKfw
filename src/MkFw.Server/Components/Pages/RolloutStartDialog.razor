@@ -60,7 +60,7 @@
                         disabled="@(_pilotIds.Count < 1 || _busy)">
                     @(_busy ? "Запуск…" : "Запустить")
                 </button>
-                <button type="button" class="btn btn-secondary" @onclick="Close" disabled="@_busy">Отмена</button>
+                <button type="button" class="btn btn-secondary" data-esc @onclick="Close" disabled="@_busy">Отмена</button>
             </div>
         </div>
     </div>

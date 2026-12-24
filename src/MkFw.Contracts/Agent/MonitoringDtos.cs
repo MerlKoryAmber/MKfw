@@ -60,7 +60,7 @@ public sealed class FirewallRuleDto
     /// <summary>Allow / Block / Reject / Unknown</summary>
     public required string Action { get; init; }
 
-    public bool Enabled { get; init; } = true;
+    public bool Enabled { get; set; } = true;
 
     public string? Protocol { get; init; }
 

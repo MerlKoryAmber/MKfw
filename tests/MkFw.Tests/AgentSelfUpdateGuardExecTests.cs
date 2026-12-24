@@ -397,7 +397,7 @@ public sealed class AgentSelfUpdateGuardExecTests : IDisposable
             File.WriteAllText(msiexecStub, $"""
                 @echo off
                 echo msiexec %*>>"{calls}"
-                echo %*| findstr /i /c:"rollback" >nul
+                echo %*| findstr /i /c:"agent-rollback" >nul
                 if not errorlevel 1 exit /b 1603
                 exit /b 0
                 """, Encoding.ASCII);

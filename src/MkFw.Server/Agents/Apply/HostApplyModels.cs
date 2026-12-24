@@ -14,13 +14,23 @@ public sealed record ContainerPortPreview(string Mapping, string Protocol, strin
 
 public sealed record WindowsProfilePreview(
     string Name,
-    bool Enabled,
-    string DefaultInbound,
-    string DefaultOutbound);
-
-public sealed record WindowsGpoBlockInfo(bool Blocked, string? ReasonRu)
+    bool Enabled)
 {
-    public static WindowsGpoBlockInfo None { get; } = new(false, null);
+    public string NameRu => Name switch
+    {
+        "Domain" => "Домен",
+        "Private" => "Частный",
+        "Public" => "Общий",
+        _ => Name,
+    };
+}
+
+/// <summary>Что делать при «Входящие: как есть» на Windows, где файрвол выключен агентом (решение владельца 25.12.2026).</summary>
+public static class WindowsAsIsBehavior
+{
+    public const string None = "none";
+    public const string Warn = "warn";
+    public const string Require = "require";
 }
 
 public sealed record ApplyPreview(
@@ -28,9 +38,6 @@ public sealed record ApplyPreview(
     IReadOnlyList<string> OwnSubnets,
     IReadOnlyList<ContainerPortPreview> ContainerPorts,
     string? NftText,
-    IReadOnlyList<string> FirewalldWarnings,
-    IReadOnlyList<WindowsFirewallRuleSpec> WindowsRules,
-    IReadOnlyList<WindowsProfilePreview> ProfilesNow,
-    IReadOnlyList<WindowsProfilePreview> ProfilesAfter,
-    WindowsGpoBlockInfo GpoBlock,
+    IReadOnlyList<string> Warnings,
+    IReadOnlyList<WindowsProfilePreview> Profiles,
     EffectiveHostConfig? Effective = null);
