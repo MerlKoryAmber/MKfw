@@ -116,10 +116,10 @@
             {
                 var h = row.Host;
                 var app = row.App;
-                <tr class="row-link @(HostId == h.Id ? "row-selected" : null)" @onclick="() => Open(h.Id)">
+                <tr class="row-link @(HostId == h.Id ? "row-selected" : null)">
                     @if (_isAdmin)
                     {
-                        <td @onclick:stopPropagation="true">
+                        <td class="row-own">
                             @if (_listMode == "pending" && app is not null)
                             {
                                 <input type="checkbox" checked="@_checkedThumbs.Contains(app.Thumbprint)" @onchange="e => ToggleThumb(app.Thumbprint, (bool)(e.Value ?? false))" />
@@ -131,7 +131,7 @@
                         </td>
                     }
                     <td>
-                        @if (string.IsNullOrEmpty(h.Hostname)) { <span class="muted">—</span> } else { @h.Hostname }
+                        <a class="row-open" href="/hosts/@h.Id">@(string.IsNullOrEmpty(h.Hostname) ? "—" : h.Hostname)</a>
                         @if (h.HasPendingReenroll)
                         {
                             <div class="muted">повторная регистрация существующего хоста @(string.IsNullOrEmpty(h.Hostname) ? "—" : h.Hostname)</div>
@@ -321,9 +321,6 @@
             _error = ex.Message;
         }
     }
-
-    private void Open(Guid id) => Nav.NavigateTo($"/hosts/{id}");
-
     private async Task OpenAgentUpdateAsync()
     {
         if (_agentUpdate is null) return;

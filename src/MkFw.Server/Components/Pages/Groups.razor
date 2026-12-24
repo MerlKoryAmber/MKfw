@@ -45,12 +45,12 @@
             }
             @foreach (var g in _list)
             {
-                <tr class="row-link" @onclick="() => OpenAsync(g.Id)">
+                <tr class="row-link">
                     <td>@g.Order</td>
-                    <td>@g.Name</td>
+                    <td><button type="button" class="row-open" @onclick="() => OpenAsync(g.Id)">@g.Name</button></td>
                     <td>@g.HostCount</td>
                     <td>@g.PolicyCount</td>
-                    <td @onclick:stopPropagation="true">
+                    <td class="row-own">
                         @if (_isAdmin)
                         {
                             <button type="button" class="btn btn-sm btn-secondary" @onclick="() => MoveAsync(g.Id, -1)">↑</button>

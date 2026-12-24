@@ -56,8 +56,8 @@
             }
             @foreach (var p in _list)
             {
-                <tr class="row-link" @onclick="() => OpenAsync(p.Id)">
-                    <td>@p.Name @(p.Enabled ? "" : "(выкл)")</td>
+                <tr class="row-link">
+                    <td><button type="button" class="row-open" @onclick="() => OpenAsync(p.Id)">@p.Name @(p.Enabled ? "" : "(выкл)")</button></td>
                     <td>@p.RuleCount</td>
                     <td>@p.GroupCount</td>
                     <td>@p.HostCount</td>
