@@ -154,7 +154,7 @@ public sealed class AppliedRulesStore(string dataDir)
         Directory.CreateDirectory(dataDir);
         var json = AgentJson.SerializeStore(snapshot);
         var tmp = PathFile + ".tmp";
-        File.WriteAllText(tmp, json);
+        WriteToDisk(tmp, json);
         if (File.Exists(PathFile))
         {
             File.Copy(PathFile, BakFile, overwrite: true);
@@ -191,8 +191,16 @@ public sealed class AppliedRulesStore(string dataDir)
         Directory.CreateDirectory(dataDir);
         var json = AgentJson.SerializeStore(tx);
         var tmp = TxFile + ".tmp";
-        File.WriteAllText(tmp, json);
+        WriteToDisk(tmp, json);
         File.Move(tmp, TxFile, overwrite: true);
+    }
+
+    /// <summary>До диска, а не до кэша: после сбоя питания файл не должен оказаться пустым.</summary>
+    private static void WriteToDisk(string path, string text)
+    {
+        using var file = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None);
+        file.Write(System.Text.Encoding.UTF8.GetBytes(text));
+        file.Flush(flushToDisk: true);
     }
 
     public void ClearTransaction()

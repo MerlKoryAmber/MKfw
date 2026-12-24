@@ -45,6 +45,7 @@ public sealed partial class WindowsFirewallPolicy(string dataDir) : IWindowsFire
 
         if (now.Values.All(v => v == Off))
         {
+            Refresh(); // прошлый запуск мог записать, но не обновить
             return;
         }
 
@@ -92,6 +93,11 @@ public sealed partial class WindowsFirewallPolicy(string dataDir) : IWindowsFire
             profile.Put(new PutOptions { Context = LocalPolicy() });
         }
 
+        Refresh();
+    }
+
+    private static void Refresh()
+    {
         if (!RefreshPolicyEx(true, 1))
         {
             throw new InvalidOperationException("политика записана, но не обновлена: ошибка " + Marshal.GetLastPInvokeError());

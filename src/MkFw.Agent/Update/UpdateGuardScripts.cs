@@ -160,7 +160,7 @@ public static class UpdateGuardScripts
             "set TRY=0",
             ":uninstall_retry",
             "set /a TRY+=1",
-            $"start \"\" /wait msiexec /x \"%NEW%\" /qn /norestart /l*v \"{uninstallLog}\"",
+            $"start \"\" /wait msiexec /x \"%NEW%\" MKFW_ROLLBACK=1 /qn /norestart /l*v \"{uninstallLog}\"",
             "set UNINSTALL_EXIT=%ERRORLEVEL%",
             $">>\"%LOG%\" echo uninstall exit=%UNINSTALL_EXIT% try=%TRY%",
             // goto внутри (...) в cmd ломает разбор — ветвление без скобок

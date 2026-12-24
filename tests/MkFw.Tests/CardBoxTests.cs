@@ -1,3 +1,4 @@
+using MkFw.Contracts.Apply;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
@@ -190,6 +191,48 @@ public sealed class CardBoxTests(MkFwWebApplicationFactory factory) : IClassFixt
             await SetAsync(WindowsAsIsBehavior.None);
         }
     }
+    /// <summary>Сессия панели живёт долго: второе «Применить» в ней обязано снова отдать набор агенту.</summary>
+    [Fact]
+    public async Task Повторное_применение_в_той_же_сессии_доходит_до_агента()
+    {
+        var id = await AddHostAsync(OsFamily.Linux);
+        await using var panel = factory.Services.CreateAsyncScope();
+        var apply = panel.ServiceProvider.GetRequiredService<HostApplyService>();
+
+        async Task AgentSaysAsync(string status, long version, string? error = null)
+        {
+            await using var agent = factory.Services.CreateAsyncScope();
+            await agent.ServiceProvider.GetRequiredService<HostApplyService>()
+                .AcceptApplyResultAsync(id, new ApplyResultRequest { Version = version, Status = status, Error = error });
+        }
+
+        async Task<ApplyStatus> StatusAsync()
+        {
+            await using var check = factory.Services.CreateAsyncScope();
+            return (await check.ServiceProvider.GetRequiredService<MkFwDbContext>().Hosts.AsNoTracking()
+                .SingleAsync(h => h.Id == id)).ApplyStatus;
+        }
+
+        await apply.SetModeAsync(id, HostMode.Enforce, "admin", UserRole.Admin);
+        await AgentSaysAsync(nameof(ApplyResultStatus.Applied), 1);
+        Assert.Equal(ApplyStatus.Applied, await StatusAsync());
+
+        await apply.RequestApplyAsync(id, "admin", UserRole.Admin);
+        Assert.Equal(ApplyStatus.Pending, await StatusAsync());
+        await using (var agent = factory.Services.CreateAsyncScope())
+        {
+            Assert.Equal(2, (await agent.ServiceProvider.GetRequiredService<HostApplyService>().GetDesiredAsync(id))?.Version);
+        }
+
+        // снятие не удалось — поручение остаётся, пока агент не ответит «Снято»
+        await AgentSaysAsync(nameof(ApplyResultStatus.Applied), 2);
+        await apply.SetModeAsync(id, HostMode.MonitorOnly, "admin", UserRole.Admin);
+        await AgentSaysAsync(nameof(ApplyResultStatus.Rejected), 2, "BFE не работает");
+        Assert.Equal(ApplyStatus.PendingClear, await StatusAsync());
+        await AgentSaysAsync(nameof(ApplyResultStatus.Cleared), 2);
+        Assert.Equal(ApplyStatus.Cleared, await StatusAsync());
+    }
+
     private static HostGroupDraft Draft(OsFamily os, IReadOnlyList<Guid> hosts) =>
         new("box-" + Guid.NewGuid().ToString("N")[..8], null, 0, os, null, null, null, null, hosts, []);
 

@@ -233,8 +233,13 @@ public sealed partial class HostApplyService
             return;
         }
 
+        var (oldStatus, oldError) = (host.ApplyStatus, host.ApplyError);
         host.ApplyError = Truncate(request.Error, 1024);
-        if (string.Equals(status, nameof(ApplyResultStatus.Applied), StringComparison.OrdinalIgnoreCase))
+        if (host.ApplyStatus == ApplyStatus.PendingClear)
+        {
+            // снятие ещё не сделано: поручение остаётся, агент повторит на следующем опросе
+        }
+        else if (string.Equals(status, nameof(ApplyResultStatus.Applied), StringComparison.OrdinalIgnoreCase))
         {
             host.AppliedVersion = request.Version;
             host.ApplyStatus = ApplyStatus.Applied;
@@ -247,6 +252,11 @@ public sealed partial class HostApplyService
         else if (string.Equals(status, nameof(ApplyResultStatus.RolledBack), StringComparison.OrdinalIgnoreCase))
         {
             host.ApplyStatus = ApplyStatus.RolledBack;
+        }
+
+        if ((oldStatus, oldError) == (host.ApplyStatus, host.ApplyError))
+        {
+            return; // повтор того же итога (например, после перезапуска агента)
         }
 
         await db.SaveChangesAsync(ct).ConfigureAwait(false);

@@ -467,6 +467,8 @@ public sealed partial class HostApplyService(
             throw new InvalidOperationException("Хост не найден.");
         }
 
+        // контекст живёт всю сессию панели: без перечитывания «Ожидает» поверх «Применено» EF сочтёт не изменением
+        await db.Entry(host).ReloadAsync(ct).ConfigureAwait(false);
         if (host.IsRevoked)
         {
             throw new InvalidOperationException("Хост отозван.");

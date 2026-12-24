@@ -242,8 +242,10 @@ public sealed unsafe class WfpPacketFilter : IPacketFilter
             WfpFilterSpec? spec = null;
             try
             {
-                spec = AgentJson.DeserializeApi<WfpFilterSpec>(
-                    Encoding.UTF8.GetString(f->ProviderData.Data, (int)f->ProviderData.Size));
+                spec = f->ProviderData.Data is null
+                    ? null
+                    : AgentJson.DeserializeApi<WfpFilterSpec>(
+                        Encoding.UTF8.GetString(f->ProviderData.Data, (int)f->ProviderData.Size));
             }
             catch (System.Text.Json.JsonException)
             {

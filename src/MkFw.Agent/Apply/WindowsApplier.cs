@@ -87,14 +87,23 @@ public sealed class WindowsApplier(
         try
         {
             filter.Clear();
-            removeLegacyRules();
-            store.Clear();
-            return new ApplyOutcome(nameof(ApplyResultStatus.Cleared), null, previous.Version);
+            store.Clear(); // сразу: иначе следующая сверка вернёт снятое
         }
         catch (Exception ex)
         {
             return new ApplyOutcome(nameof(ApplyResultStatus.Rejected), Describe(ex), previous.Version);
         }
+
+        try
+        {
+            removeLegacyRules();
+        }
+        catch (Exception ex)
+        {
+            logger?.LogWarning(ex, "Правила старого вида не сняты");
+        }
+
+        return new ApplyOutcome(nameof(ApplyResultStatus.Cleared), null, previous.Version);
     }
 
     public async Task<ApplyOutcome> ApplyAsync(

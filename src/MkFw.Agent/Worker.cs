@@ -24,8 +24,10 @@ public sealed class Worker(
     private AgentUpdater? _updater;
     /// <summary>1 — идёт подготовка/скачивание обновления (опрос и apply не блокируются).</summary>
     private int _updateBusy;
-    /// <summary>Последнее отправленное «правила не действуют»: повторяем серверу только перемены.</summary>
-    private string? _reportedBroken;
+    /// <summary>Последнее доставленное состояние правил: серверу — первое после старта и перемены.</summary>
+    private (bool Sent, string? Error) _reported;
+    /// <summary>Итог отката при старте — до первого удачного опроса.</summary>
+    private Apply.ApplyOutcome? _startupOutcome;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -65,7 +67,10 @@ public sealed class Worker(
             }
             else if (OperatingSystem.IsWindows())
             {
-                _ = CreateWindowsApplier(store, dataDir).EnsureApplied();
+                var applier = CreateWindowsApplier(store, dataDir);
+                // фильтры постоянные: неподтверждённый набор откатить сразу, не дожидаясь связи с сервером
+                _startupOutcome = applier.RecoverIncompleteTransaction();
+                _ = applier.EnsureApplied();
                 TurnOffWindowsFirewall(dataDir);
             }
         }
@@ -401,6 +406,11 @@ public sealed class Worker(
             return;
         }
 
+        if (_startupOutcome is { } startup && await PostApplyResultAsync(http, startup, ct).ConfigureAwait(false))
+        {
+            _startupOutcome = null;
+        }
+
         // незавершённая транзакция после рестарта агента / ребута
         var recovered = applier.RecoverIncompleteTransaction();
         if (recovered is not null)
@@ -416,11 +426,13 @@ public sealed class Worker(
         }
 
         if (applier is Apply.WindowsApplier windows && windows.EnsureApplied() is { } state
-            && state.ErrorRu != _reportedBroken)
+            && state.Version == poll.DesiredVersion && (true, state.ErrorRu) != _reported)
         {
             // правила перестали действовать или снова действуют — «Применено» в панели не должно врать
-            await PostApplyResultAsync(http, state, ct).ConfigureAwait(false);
-            _reportedBroken = state.ErrorRu;
+            if (await PostApplyResultAsync(http, state, ct).ConfigureAwait(false))
+            {
+                _reported = (true, state.ErrorRu);
+            }
         }
 
         if (poll.DesiredVersion <= 0
@@ -495,7 +507,7 @@ public sealed class Worker(
         }
     }
 
-    private static async Task PostApplyResultAsync(
+    private async Task<bool> PostApplyResultAsync(
         HttpClient http,
         Apply.ApplyOutcome outcome,
         CancellationToken ct)
@@ -508,7 +520,12 @@ public sealed class Worker(
         };
         using var response = await AgentJson.PostApiAsync(http, "api/agent/apply-result", body, ct)
             .ConfigureAwait(false);
-        _ = response;
+        if (!response.IsSuccessStatusCode)
+        {
+            logger.LogWarning("apply-result HTTP {Code}", (int)response.StatusCode);
+        }
+
+        return response.IsSuccessStatusCode;
     }
 
     /// <summary>Confirm-клиент: новый handler без пула + Dispose сертификата.</summary>

@@ -77,6 +77,7 @@ public class Stage4WindowsApplyTests
         Assert.True(Passes(set, WfpRuleSet.IcmpV6, 134, "fe80::1"));
 
         Assert.False(Passes(set, WfpRuleSet.Udp, 68, "10.0.0.1", remotePort: 5000));
+        Assert.True(Passes(set, WfpRuleSet.Igmp, 0, "10.0.0.1"));
         Assert.False(Passes(set, WfpRuleSet.Icmp, 8, "10.0.0.1"));
         Assert.False(Passes(set, WfpRuleSet.IcmpV6, 128, "fe80::1"));
     }
@@ -210,6 +211,23 @@ public class Stage4WindowsApplyTests
         Assert.Equal(nameof(ApplyResultStatus.Cleared), t.Applier.ClearAll().Status);
         Assert.Empty(t.Filter.Installed);
         Assert.Equal(AppliedRulesStore.LoadStatus.Missing, t.Store.TryLoad().Status);
+    }
+
+    /// <summary>Снятие не удалось — повторится; снято — сверка не вернёт фильтры, даже если старые правила не убрались.</summary>
+    [Fact]
+    public async Task Неудачное_снятие_повторяется_а_снятое_не_возвращается()
+    {
+        using var t = new Rig();
+        await t.ApplyAsync(1, confirm: true);
+        t.Filter.Broken = true;
+        Assert.Equal(nameof(ApplyResultStatus.Rejected), t.Applier.ClearAll().Status);
+        Assert.Equal(1, t.Store.Load().Version);
+
+        t.Filter.Broken = false;
+        t.LegacyFails = true;
+        Assert.Equal(nameof(ApplyResultStatus.Cleared), t.Applier.ClearAll().Status);
+        Assert.Null(t.Applier.EnsureApplied());
+        Assert.Empty(t.Filter.Installed);
     }
 
     [Fact]
@@ -372,7 +390,11 @@ public class Stage4WindowsApplyTests
         public Rig()
         {
             Store = new AppliedRulesStore(_dir);
-            Applier = new WindowsApplier(Filter, Policy, Store, () => LegacyRemoved++);
+            Applier = new WindowsApplier(Filter, Policy, Store, () =>
+            {
+                if (LegacyFails) throw new InvalidOperationException("служба файрвола не работает");
+                LegacyRemoved++;
+            });
         }
 
         public FakeFilter Filter { get; } = new();
@@ -380,6 +402,7 @@ public class Stage4WindowsApplyTests
         public AppliedRulesStore Store { get; }
         public WindowsApplier Applier { get; }
         public int LegacyRemoved { get; private set; }
+        public bool LegacyFails { get; set; }
 
         public Task<ApplyOutcome> ApplyAsync(long version, bool confirm, string port = "22") =>
             Applier.ApplyAsync(

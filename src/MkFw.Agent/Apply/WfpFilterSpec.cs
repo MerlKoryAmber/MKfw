@@ -43,6 +43,7 @@ public static class WfpRuleSet
     public const string GroupName = "MKFW";
 
     public const int Icmp = 1;
+    public const int Igmp = 2;
     public const int Tcp = 6;
     public const int Udp = 17;
     public const int IcmpV6 = 58;
@@ -78,6 +79,7 @@ public static class WfpRuleSet
         yield return Service("DHCP", false, Udp, 68, 68, 67);
         yield return Service("DHCPv6", true, Udp, 546, 546, 547);
         yield return Service("ICMP: адресат недоступен", false, Icmp, 3, 3);
+        yield return new WfpFilterSpec { Name = "IGMP", Allow = true, Protocol = Igmp };
         yield return Service("ICMPv6: ошибки доставки", true, IcmpV6, 1, 4);
         yield return Service("ICMPv6: соседи и маршрутизаторы", true, IcmpV6, 130, 136);
     }

@@ -20,6 +20,8 @@
 
     <!-- Заглушки фиксированного вида: сервер подменяет в _StringData. Пустые Value в пул не попадают. -->
     <Property Id="TOKEN" Value="__MKFW_TOKEN__" Hidden="yes" Secure="yes" />
+    <!-- Сторож снимает новую версию, чтобы вернуть прежнюю: правила и файрвол трогать нельзя. -->
+    <Property Id="MKFW_ROLLBACK" Secure="yes" />
     <Property Id="SERVER" Value="__MKFW_SERVER__" Secure="yes" />
     <Property Id="CA_FINGERPRINT" Value="__MKFW_CA_FINGERPRINT__" Secure="yes" />
 
@@ -98,7 +100,7 @@
                   Return="ignore" />
 
     <InstallExecuteSequence>
-      <Custom Action="CleanupAgent" After="StopServices" Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="CleanupAgent" After="StopServices" Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND NOT MKFW_ROLLBACK" />
       <!-- Без свойств (обновление поверх) — CA не вызывается, конфиг и сертификат сохраняются. -->
       <Custom Action="ConfigureAgent" Before="StartServices" Condition="SERVER AND CA_FINGERPRINT AND TOKEN AND SERVER &lt;&gt; &quot;__MKFW_SERVER__&quot; AND NOT REMOVE" />
     </InstallExecuteSequence>
