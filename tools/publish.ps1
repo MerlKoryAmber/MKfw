@@ -83,6 +83,14 @@ function Publish-Agent {
     }
 
     Write-Sha256Sidecar $target
+
+    if ($Rid -eq "win-x64") {
+        Write-Host "selfcheck --offline на обрезанном $BinaryName"
+        & $target selfcheck --offline
+        if ($LASTEXITCODE -ne 0) {
+            throw "selfcheck --offline не прошёл (код $LASTEXITCODE): $target"
+        }
+    }
 }
 
 function Ensure-Nfpm {

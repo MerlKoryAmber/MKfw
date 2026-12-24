@@ -7,12 +7,6 @@ namespace MkFw.Agent.Apply;
 /// <summary>Применение через группу правил MKFW + «прозрачное» включение профилей.</summary>
 public sealed class WindowsFirewallApplier : IHostApplier
 {
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        PropertyNameCaseInsensitive = true,
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-    };
-
     private readonly IWindowsFirewall _fw;
     private readonly AppliedRulesStore _store;
     private readonly ILogger? _logger;
@@ -215,7 +209,7 @@ public sealed class WindowsFirewallApplier : IHostApplier
             ServerAddresses = server.Addresses.Select(a => a.ToString()).ToList(),
         };
         var winRules = WindowsRuleSetBuilder.Build(guard.AugmentedRules, ctx);
-        var rulesJson = JsonSerializer.Serialize(winRules, JsonOptions);
+        var rulesJson = AgentJson.SerializeApi(winRules);
         var pending = AppliedRulesStore.FromWindows(
             desired.Version, desired.Hash, rulesJson, profilesToRestore);
 
@@ -311,7 +305,7 @@ public sealed class WindowsFirewallApplier : IHostApplier
             return [];
         }
 
-        return JsonSerializer.Deserialize<List<WindowsFirewallRuleSpec>>(json, JsonOptions) ?? [];
+        return AgentJson.DeserializeApi<List<WindowsFirewallRuleSpec>>(json) ?? [];
     }
 
     private static async Task<bool> TryConfirmAsync(
@@ -322,10 +316,10 @@ public sealed class WindowsFirewallApplier : IHostApplier
         try
         {
             using var http = createConfirmClient();
-            using var response = await http.PostAsJsonAsync(
+            using var response = await AgentJson.PostApiAsync(
+                    http,
                     "api/agent/confirm",
                     new ConfirmRequest { Version = desired.Version, Hash = desired.Hash },
-                    JsonOptions,
                     ct)
                 .ConfigureAwait(false);
             return response.IsSuccessStatusCode;

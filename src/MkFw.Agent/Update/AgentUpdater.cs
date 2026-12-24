@@ -51,12 +51,6 @@ public sealed partial class AgentUpdater
     /// <summary>Запас на шаги отката (msiexec/rpm) сверх дедлайна сторожа и boot-grace.</summary>
     public static readonly TimeSpan GuardOutcomeAllowance = TimeSpan.FromMinutes(30);
 
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        PropertyNameCaseInsensitive = true,
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-    };
-
     private static readonly Regex Sha256Regex = new("^[0-9a-fA-F]{64}$", RegexOptions.CultureInvariant);
 
     private readonly AgentOptions _opts;

@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using MkFw.Contracts.Apply;
 
 namespace MkFw.Contracts.Agent;
@@ -17,11 +18,13 @@ public static class StateHashes
             .ThenBy(i => i.Address, StringComparer.Ordinal)
             .ToList();
 
+    [RequiresUnreferencedCode(StableJsonHash.ReflectionJson)]
     public static IReadOnlyList<ListeningPortDto> SortPorts(IEnumerable<ListeningPortDto>? ports) =>
         (ports ?? [])
             .OrderBy(p => StableJsonHash.CanonicalJson(p), StringComparer.Ordinal)
             .ToList();
 
+    [RequiresUnreferencedCode(StableJsonHash.ReflectionJson)]
     public static string PortsAndInterfaces(
         IEnumerable<ListeningPortDto>? ports,
         IEnumerable<HostInterfaceDto>? interfaces,

@@ -15,12 +15,6 @@ public sealed class Worker(
     ILogger<Worker> logger,
     IOptions<AgentOptions> options) : BackgroundService
 {
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        PropertyNameCaseInsensitive = true,
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-    };
-
     private int _pollIntervalSeconds = 300;
     private int _jitterPercent = 10;
     private bool _revokedLogged;
@@ -186,7 +180,7 @@ public sealed class Worker(
         {
             using var handler = AgentHttp.CreateHandler(opts, proofCert);
             using var http = CreateClient(opts, handler);
-            using var response = await http.PostAsJsonAsync("api/agent/enroll", enrollBody, JsonOptions, ct)
+            using var response = await AgentJson.PostApiAsync(http, "api/agent/enroll", enrollBody, ct)
                 .ConfigureAwait(false);
             var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
@@ -208,7 +202,7 @@ public sealed class Worker(
                     response.StatusCode);
             }
 
-            var enroll = JsonSerializer.Deserialize<EnrollResponse>(body, JsonOptions)
+            var enroll = AgentJson.DeserializeApi<EnrollResponse>(body)
                 ?? throw new InvalidOperationException("Пустой ответ enroll.");
 
             await AgentIdentity.WriteSecretAsync(keyPath, ecdsa.ExportPkcs8PrivateKeyPem(), ct).ConfigureAwait(false);
@@ -246,7 +240,7 @@ public sealed class Worker(
             PackageFormat = PackageFormatDetector.Current,
         };
 
-        using var response = await http.PostAsJsonAsync("api/agent/poll", pollBody, JsonOptions, ct)
+        using var response = await AgentJson.PostApiAsync(http, "api/agent/poll", pollBody, ct)
             .ConfigureAwait(false);
         var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
         if (response.StatusCode == HttpStatusCode.Forbidden)
@@ -262,7 +256,7 @@ public sealed class Worker(
                 response.StatusCode);
         }
 
-        var poll = JsonSerializer.Deserialize<PollResponse>(body, JsonOptions)
+        var poll = AgentJson.DeserializeApi<PollResponse>(body)
             ?? throw new InvalidOperationException("Пустой ответ poll.");
 
         _pollIntervalSeconds = Math.Max(30, poll.PollIntervalSeconds);
@@ -439,7 +433,17 @@ public sealed class Worker(
         }
 
         var desiredBody = await desiredResponse.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-        var desired = JsonSerializer.Deserialize<MkFw.Contracts.Apply.DesiredStateDto>(desiredBody, JsonOptions);
+        MkFw.Contracts.Apply.DesiredStateDto? desired;
+        try
+        {
+            desired = AgentJson.DeserializeApi<MkFw.Contracts.Apply.DesiredStateDto>(desiredBody);
+        }
+        catch (JsonException ex)
+        {
+            logger.LogError(ex, "desired JSON не разобран — правила не применяются.");
+            return;
+        }
+
         if (desired is null || desired.Version <= 0)
         {
             return;
@@ -469,7 +473,7 @@ public sealed class Worker(
             Status = outcome.Status,
             Error = outcome.ErrorRu,
         };
-        using var response = await http.PostAsJsonAsync("api/agent/apply-result", body, JsonOptions, ct)
+        using var response = await AgentJson.PostApiAsync(http, "api/agent/apply-result", body, ct)
             .ConfigureAwait(false);
         _ = response;
     }
@@ -507,10 +511,10 @@ public sealed class Worker(
         using var oldCert = AgentIdentity.LoadClientCert(dataDir);
         using var handler = AgentHttp.CreateHandler(opts, oldCert);
         using var http = CreateClient(opts, handler);
-        using var response = await http.PostAsJsonAsync(
+        using var response = await AgentJson.PostApiAsync(
+                http,
                 "api/agent/renew",
                 new RenewRequest { CsrPem = csrPem },
-                JsonOptions,
                 ct)
             .ConfigureAwait(false);
         var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
@@ -522,7 +526,7 @@ public sealed class Worker(
                 response.StatusCode);
         }
 
-        var renew = JsonSerializer.Deserialize<RenewResponse>(body, JsonOptions)
+        var renew = AgentJson.DeserializeApi<RenewResponse>(body)
             ?? throw new InvalidOperationException("Пустой ответ renew.");
 
         var keyPath = AgentPaths.KeyPath(dataDir);

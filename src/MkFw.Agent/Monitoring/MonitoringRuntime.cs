@@ -9,13 +9,6 @@ namespace MkFw.Agent.Monitoring;
 /// <summary>Снимок state (фоновый сбор) + сбор/отправка netstats. Ошибки не роняют опрос.</summary>
 public sealed class MonitoringRuntime : IDisposable
 {
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        PropertyNameCaseInsensitive = true,
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull,
-    };
-
     private readonly ILogger _logger;
     private readonly Func<ILogger?, FirewallSnapshot> _collectFirewall;
     private readonly Func<ILogger?, IReadOnlyList<ListeningPortDto>> _collectPorts;
@@ -128,7 +121,7 @@ public sealed class MonitoringRuntime : IDisposable
             var containerPorts = CollectContainerPorts();
             var firewall = WithMkFwTags(snap.Firewall, _dataDir);
             var rulesHash = StateHasher.RulesHash(firewall);
-            var portsHash = MkFw.Contracts.Agent.StateHashes.PortsAndInterfaces(ports, ifaces, containerPorts);
+            var portsHash = StateHasher.PortsAndInterfaces(ports, ifaces, containerPorts);
             var body = new AgentStateRequest
             {
                 Backend = snap.Backend,
@@ -201,7 +194,7 @@ public sealed class MonitoringRuntime : IDisposable
 
         try
         {
-            using var content = JsonContent.Create(body, options: JsonOptions);
+            using var content = AgentJson.JsonContentState(body);
             using var response = await http.PostAsync("api/agent/state", content, ct).ConfigureAwait(false);
             if (response.StatusCode == System.Net.HttpStatusCode.RequestEntityTooLarge)
             {
@@ -495,7 +488,7 @@ public sealed class MonitoringRuntime : IDisposable
             return await _uploadOverride(http, batch, ct).ConfigureAwait(false);
         }
 
-        using var response = await http.PostAsJsonAsync("api/agent/netstats", batch, JsonOptions, ct)
+        using var response = await AgentJson.PostStateAsync(http, "api/agent/netstats", batch, ct)
             .ConfigureAwait(false);
         var code = (int)response.StatusCode;
         if (response.IsSuccessStatusCode)

@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -8,6 +9,8 @@ namespace MkFw.Contracts.Agent;
 /// <summary>SHA-256 нормализованного JSON: ключи объектов по алфавиту, массивы как есть (сначала сортируйте снаружи).</summary>
 public static class StableJsonHash
 {
+    internal const string ReflectionJson = "JSON через рефлексию — только сервер; агент (обрезанный) хеширует через StateHasher.";
+
     private static readonly JsonSerializerOptions SerializeOptions = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -15,6 +18,7 @@ public static class StableJsonHash
         WriteIndented = false,
     };
 
+    [RequiresUnreferencedCode(ReflectionJson)]
     public static string Sha256Hex(object value)
     {
         ArgumentNullException.ThrowIfNull(value);
@@ -32,7 +36,22 @@ public static class StableJsonHash
         return Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
     }
 
+    /// <summary>Канонический JSON уже сериализованного узла (агент сериализует через source-gen).</summary>
+    public static string CanonicalJson(JsonNode raw)
+    {
+        ArgumentNullException.ThrowIfNull(raw);
+        return Canonicalize(raw).ToJsonString(SerializeOptions);
+    }
+
+    public static string Sha256HexOfCanonical(string canonical)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(canonical);
+        var bytes = Encoding.UTF8.GetBytes(canonical);
+        return Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+    }
+
     /// <summary>Канонический JSON элемента (для сортировки правил/портов).</summary>
+    [RequiresUnreferencedCode(ReflectionJson)]
     public static string CanonicalJson(object value)
     {
         ArgumentNullException.ThrowIfNull(value);

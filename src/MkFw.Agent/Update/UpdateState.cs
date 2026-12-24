@@ -92,13 +92,6 @@ public sealed class UpdateState
 /// <summary>Чтение/запись update-state.json: запись атомарная (tmp → flush → move).</summary>
 public static class UpdateStateStore
 {
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        PropertyNameCaseInsensitive = true,
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        WriteIndented = true,
-    };
-
     /// <summary>null — файла нет или он повреждён (повреждённый не считается состоянием).</summary>
     public static UpdateState? Read(string path)
     {
@@ -115,7 +108,7 @@ public static class UpdateStateStore
                 return null;
             }
 
-            return JsonSerializer.Deserialize<UpdateState>(json, JsonOptions);
+            return AgentJson.DeserializeStore<UpdateState>(json);
         }
         catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
         {
@@ -132,7 +125,7 @@ public static class UpdateStateStore
         }
 
         var tmp = path + ".tmp";
-        var json = JsonSerializer.Serialize(state, JsonOptions);
+        var json = AgentJson.SerializeStore(state);
         var options = new FileStreamOptions
         {
             Mode = FileMode.Create,

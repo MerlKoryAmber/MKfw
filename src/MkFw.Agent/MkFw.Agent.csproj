@@ -3,7 +3,28 @@
   <PropertyGroup>
     <UserSecretsId>dotnet-MkFw.Agent-0f5252bd-4950-4ba2-a735-782180eb375e</UserSecretsId>
     <OutputType>Exe</OutputType>
+    <EnableConfigurationBindingGenerator>true</EnableConfigurationBindingGenerator>
+    <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>
+    <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
+    <!-- Обрезка только на publish: обычная сборка и тесты идут без trim. -->
+    <PublishTrimmed>true</PublishTrimmed>
+    <TrimMode>partial</TrimMode>
+    <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
+    <TrimmerSingleWarn>true</TrimmerSingleWarn>
+    <SuppressTrimAnalysisWarnings>false</SuppressTrimAnalysisWarnings>
+    <!-- IL нашего кода (агент и MkFw.Contracts) — ошибка сборки. Чужие сборки дают по одному IL2104:
+         TraceEvent, FastSerialization, System.Management, CodeDom не обрезаются (TrimmerRootAssembly),
+         их работа проверяется командой selfcheck на опубликованном файле. -->
+    <WarningsAsErrors>$(WarningsAsErrors);IL2026;IL2035;IL2046;IL2055;IL2057;IL2062;IL2065;IL2067;IL2070;IL2072;IL2075;IL2080;IL2087;IL2090;IL2091;IL2092;IL2093;IL2094;IL2095;IL2096;IL2098;IL2099;IL2103;IL2106;IL2110;IL2111;IL3050</WarningsAsErrors>
+    <NoWarn>$(NoWarn);IL2104</NoWarn>
   </PropertyGroup>
+
+  <ItemGroup>
+    <TrimmerRootAssembly Include="Microsoft.Diagnostics.Tracing.TraceEvent" />
+    <TrimmerRootAssembly Include="Microsoft.Diagnostics.FastSerialization" />
+    <TrimmerRootAssembly Include="System.Management" />
+    <TrimmerRootAssembly Include="System.CodeDom" />
+  </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.16" />
@@ -17,5 +38,10 @@
   <ItemGroup>
     <ProjectReference Include="..\MkFw.Contracts\MkFw.Contracts.csproj" />
   </ItemGroup>
+
+  <!-- Два места внутри сборок Microsoft SDK не сворачивает в IL2104. Подавлены поимённо, не кодом целиком. -->
+  <PropertyGroup Condition="$(RuntimeIdentifier.StartsWith('win'))">
+    <_ExtraTrimmerArgs>$(_ExtraTrimmerArgs) --link-attributes "$(MSBuildThisFileDirectory)ILLink.Suppressions.xml"</_ExtraTrimmerArgs>
+  </PropertyGroup>
 
 </Project>

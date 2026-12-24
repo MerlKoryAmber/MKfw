@@ -1,5 +1,5 @@
 using System.Runtime.Versioning;
-using System.Text.Json;
+using MkFw.Agent.Apply;
 using MkFw.Contracts.Agent;
 
 namespace MkFw.Agent.Monitoring;
@@ -10,11 +10,14 @@ internal static class WindowsFirewallReader
     public static FirewallSnapshot Collect(ILogger? logger)
     {
         var rules = new List<FirewallRuleDto>();
-        var detail = new Dictionary<string, object?>();
         var gpoSources = LoadGpoSources(logger);
 
-        var t = Type.GetTypeFromProgID("HNetCfg.FwPolicy2");
-        if (t is null)
+        INetFwPolicy2 policy;
+        try
+        {
+            policy = NetFwCom.CreatePolicy();
+        }
+        catch (System.Runtime.InteropServices.COMException ex) when (ex.HResult == NetFwCom.ClassNotRegistered)
         {
             return new FirewallSnapshot("windows", new FirewallPayload
             {
@@ -23,93 +26,106 @@ internal static class WindowsFirewallReader
             });
         }
 
-        dynamic policy = Activator.CreateInstance(t)!;
+        WindowsFirewallDetail detail;
         try
         {
-            var localPolicyModifyState = (int)policy.LocalPolicyModifyState;
-            detail["localPolicyModifyState"] = localPolicyModifyState;
+            var localPolicyModifyState = policy.LocalPolicyModifyState;
             var allowLocal = ProbeAllowLocalFirewallRules(logger);
-            detail["allowLocalFirewallRules"] = allowLocal;
             var gpoBlocks = localPolicyModifyState != 0 || allowLocal == false;
-            detail["gpoBlocksLocalRules"] = gpoBlocks;
-            if (gpoBlocks)
-            {
-                detail["gpoBlockReasonRu"] =
-                    "Локальные правила файрвола запрещены групповой политикой домена";
-            }
-
-            var profiles = new Dictionary<string, object>();
+            var profiles = new Dictionary<string, WindowsProfileDetail>(StringComparer.Ordinal);
             foreach (var (name, bit) in new (string, int)[] { ("Domain", 1), ("Private", 2), ("Public", 4) })
             {
-                profiles[name] = new
+                profiles[name] = new WindowsProfileDetail
                 {
-                    enabled = (bool)policy.FirewallEnabled[bit],
-                    defaultInbound = ActionName((int)policy.DefaultInboundAction[bit]),
-                    defaultOutbound = ActionName((int)policy.DefaultOutboundAction[bit]),
+                    Enabled = policy.get_FirewallEnabled(bit),
+                    DefaultInbound = ActionName(policy.get_DefaultInboundAction(bit)),
+                    DefaultOutbound = ActionName(policy.get_DefaultOutboundAction(bit)),
                 };
             }
 
-            detail["profiles"] = profiles;
-
-            foreach (dynamic rule in policy.Rules)
+            detail = new WindowsFirewallDetail
             {
-                try
-                {
-                    string? id = null;
-                    try { id = (string)rule.Name; } catch { /* */ }
-                    var grouping = SafeStr(() => (string)rule.Grouping);
-                    var source = "Local";
-                    if (string.Equals(grouping, "MKFW", StringComparison.Ordinal))
-                    {
-                        source = "MkFw";
-                    }
-                    else if (id is not null && gpoSources.TryGetValue(id, out var src))
-                    {
-                        source = src;
-                    }
+                LocalPolicyModifyState = localPolicyModifyState,
+                AllowLocalFirewallRules = allowLocal,
+                GpoBlocksLocalRules = gpoBlocks,
+                GpoBlockReasonRu = gpoBlocks
+                    ? "Локальные правила файрвола запрещены групповой политикой домена"
+                    : null,
+                Profiles = profiles,
+            };
 
-                    rules.Add(new FirewallRuleDto
-                    {
-                        Name = SafeStr(() => (string)rule.Name),
-                        Group = grouping,
-                        Direction = DirectionName(SafeInt(() => (int)rule.Direction)),
-                        Action = ActionName(SafeInt(() => (int)rule.Action)),
-                        Enabled = SafeBool(() => (bool)rule.Enabled),
-                        Protocol = ProtocolName(SafeInt(() => (int)rule.Protocol)),
-                        LocalPorts = SafeStr(() => (string)rule.LocalPorts),
-                        RemotePorts = SafeStr(() => (string)rule.RemotePorts),
-                        LocalAddresses = SafeStr(() => (string)rule.LocalAddresses),
-                        RemoteAddresses = SafeStr(() => (string)rule.RemoteAddresses),
-                        Application = SafeStr(() => (string)rule.ApplicationName),
-                        Service = SafeStr(() => (string)rule.serviceName),
-                        Package = SafeStr(() => (string)rule.LocalAppPackageId),
-                        ProfileOrZone = ProfilesName(SafeInt(() => (int)rule.Profiles)),
-                        Source = source,
-                        Extra = SafeStr(() => (string)rule.Description),
-                    });
-                }
-                catch (Exception ex)
+            var collection = policy.Rules;
+            try
+            {
+                NetFwCom.ForEachRule(collection, rule =>
                 {
-                    logger?.LogDebug(ex, "Пропуск правила Windows");
-                }
+                    try
+                    {
+                        string? id = null;
+                        try { id = rule.Name; } catch { /* */ }
+                        var grouping = SafeStr(() => rule.Grouping);
+                        var source = "Local";
+                        if (string.Equals(grouping, "MKFW", StringComparison.Ordinal))
+                        {
+                            source = "MkFw";
+                        }
+                        else if (id is not null && gpoSources.TryGetValue(id, out var src))
+                        {
+                            source = src;
+                        }
+
+                        string? package = null;
+                        if (rule is INetFwRule3 rule3)
+                        {
+                            package = SafeStr(() => rule3.LocalAppPackageId);
+                        }
+
+                        rules.Add(new FirewallRuleDto
+                        {
+                            Name = SafeStr(() => rule.Name),
+                            Group = grouping,
+                            Direction = DirectionName(SafeInt(() => rule.Direction)),
+                            Action = ActionName(SafeInt(() => rule.Action)),
+                            Enabled = SafeBool(() => rule.Enabled),
+                            Protocol = ProtocolName(SafeInt(() => rule.Protocol)),
+                            LocalPorts = SafeStr(() => rule.LocalPorts),
+                            RemotePorts = SafeStr(() => rule.RemotePorts),
+                            LocalAddresses = SafeStr(() => rule.LocalAddresses),
+                            RemoteAddresses = SafeStr(() => rule.RemoteAddresses),
+                            Application = SafeStr(() => rule.ApplicationName),
+                            Service = SafeStr(() => rule.serviceName),
+                            Package = package,
+                            ProfileOrZone = ProfilesName(SafeInt(() => rule.Profiles)),
+                            Source = source,
+                            Extra = SafeStr(() => rule.Description),
+                        });
+                    }
+                    catch (Exception ex)
+                    {
+                        logger?.LogDebug(ex, "Пропуск правила Windows");
+                    }
+                });
+            }
+            finally
+            {
+                NetFwCom.Release(collection);
             }
         }
         finally
         {
-            try { System.Runtime.InteropServices.Marshal.FinalReleaseComObject(policy); }
-            catch { /* RCW не IDisposable */ }
+            NetFwCom.Release(policy);
         }
 
         return new FirewallSnapshot("windows", new FirewallPayload
         {
             Rules = rules,
-            DetailJson = JsonSerializer.Serialize(detail),
+            DetailJson = AgentJson.SerializeDetail(detail),
         });
     }
 
     /// <summary>null — не удалось прочитать; false — GPO запретил локальные правила.</summary>
     [SupportedOSPlatform("windows")]
-    private static bool? ProbeAllowLocalFirewallRules(ILogger? logger)
+    internal static bool? ProbeAllowLocalFirewallRules(ILogger? logger)
     {
         try
         {
@@ -150,7 +166,7 @@ internal static class WindowsFirewallReader
     }
 
     [SupportedOSPlatform("windows")]
-    private static Dictionary<string, string> LoadGpoSources(ILogger? logger)
+    internal static Dictionary<string, string> LoadGpoSources(ILogger? logger)
     {
         var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         try

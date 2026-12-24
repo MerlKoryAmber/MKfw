@@ -1,10 +1,9 @@
-using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using MkFw.Contracts.Apply;
 
 namespace MkFw.Agent.Apply;
 
-/// <summary>Реализация через HNetCfg.FwPolicy2 / FwRule.</summary>
+/// <summary>Реализация через HNetCfg.FwPolicy2 / FwRule (типизированный COM).</summary>
 [SupportedOSPlatform("windows")]
 public sealed class ComWindowsFirewall : IWindowsFirewall
 {
@@ -37,10 +36,10 @@ public sealed class ComWindowsFirewall : IWindowsFirewall
         GpoBlockReasonRu = null;
         try
         {
-            dynamic policy = CreatePolicy();
+            var policy = NetFwCom.CreatePolicy();
             try
             {
-                var state = (int)policy.LocalPolicyModifyState;
+                var state = policy.LocalPolicyModifyState;
                 if (state != ModifyStateOk)
                 {
                     LocalRulesBlockedByGpo = true;
@@ -51,7 +50,7 @@ public sealed class ComWindowsFirewall : IWindowsFirewall
             }
             finally
             {
-                Release(policy);
+                NetFwCom.Release(policy);
             }
 
             if (AnyProfileDisallowsLocalRules())
@@ -69,38 +68,38 @@ public sealed class ComWindowsFirewall : IWindowsFirewall
 
     public IReadOnlyList<WindowsProfileState> GetProfiles()
     {
-        dynamic policy = CreatePolicy();
+        var policy = NetFwCom.CreatePolicy();
         try
         {
             return ReadProfiles(policy);
         }
         finally
         {
-            Release(policy);
+            NetFwCom.Release(policy);
         }
     }
 
     public void SetProfiles(IReadOnlyList<WindowsProfileState> profiles)
     {
-        dynamic policy = CreatePolicy();
+        var policy = NetFwCom.CreatePolicy();
         try
         {
             foreach (var p in profiles)
             {
-                policy.FirewallEnabled[p.ProfileBit] = p.Enabled;
-                policy.DefaultInboundAction[p.ProfileBit] = ActionFromName(p.DefaultInbound);
-                policy.DefaultOutboundAction[p.ProfileBit] = ActionFromName(p.DefaultOutbound);
+                policy.set_FirewallEnabled(p.ProfileBit, p.Enabled);
+                policy.set_DefaultInboundAction(p.ProfileBit, ActionFromName(p.DefaultInbound));
+                policy.set_DefaultOutboundAction(p.ProfileBit, ActionFromName(p.DefaultOutbound));
             }
         }
         finally
         {
-            Release(policy);
+            NetFwCom.Release(policy);
         }
     }
 
     public void ApplyTransparentEnable(IReadOnlyList<WindowsProfileState> current)
     {
-        dynamic policy = CreatePolicy();
+        var policy = NetFwCom.CreatePolicy();
         try
         {
             foreach (var p in current)
@@ -110,15 +109,15 @@ public sealed class ComWindowsFirewall : IWindowsFirewall
                 // (иначе MK FW молча открыл бы исходящие, закрытые по умолчанию — ревью Claude 13.12).
                 if (!p.Enabled)
                 {
-                    policy.FirewallEnabled[p.ProfileBit] = true;
-                    policy.DefaultInboundAction[p.ProfileBit] = ActionAllow;
-                    policy.DefaultOutboundAction[p.ProfileBit] = ActionAllow;
+                    policy.set_FirewallEnabled(p.ProfileBit, true);
+                    policy.set_DefaultInboundAction(p.ProfileBit, ActionAllow);
+                    policy.set_DefaultOutboundAction(p.ProfileBit, ActionAllow);
                 }
             }
         }
         finally
         {
-            Release(policy);
+            NetFwCom.Release(policy);
         }
     }
 
@@ -130,138 +129,182 @@ public sealed class ComWindowsFirewall : IWindowsFirewall
 
     public IReadOnlyList<WindowsFirewallRuleSpec> ListMkFwRules()
     {
-        dynamic policy = CreatePolicy();
+        var policy = NetFwCom.CreatePolicy();
         try
         {
             var list = new List<WindowsFirewallRuleSpec>();
-            foreach (dynamic rule in policy.Rules)
+            var rules = policy.Rules;
+            try
             {
-                try
+                NetFwCom.ForEachRule(rules, rule =>
                 {
-                    string? grouping = null;
-                    try { grouping = (string)rule.Grouping; } catch { /* */ }
-                    if (!string.Equals(grouping, WindowsFirewallRuleSpec.GroupName, StringComparison.Ordinal))
+                    try
                     {
-                        continue;
-                    }
+                        string? grouping = null;
+                        try { grouping = rule.Grouping; } catch { /* */ }
+                        if (!string.Equals(grouping, WindowsFirewallRuleSpec.GroupName, StringComparison.Ordinal))
+                        {
+                            return;
+                        }
 
-                    list.Add(new WindowsFirewallRuleSpec
+                        list.Add(new WindowsFirewallRuleSpec
+                        {
+                            Name = SafeStr(() => rule.Name) ?? "",
+                            Description = SafeStr(() => rule.Description) ?? "",
+                            Action = rule.Action == ActionBlock ? "Block" : "Allow",
+                            Direction = rule.Direction == DirIn ? "In" : "Out",
+                            Protocol = ProtocolName(SafeInt(() => rule.Protocol)),
+                            LocalPorts = SafeStr(() => rule.LocalPorts),
+                            RemoteAddresses = SafeStr(() => rule.RemoteAddresses),
+                            Profiles = SafeInt(() => rule.Profiles),
+                            Enabled = SafeBool(() => rule.Enabled),
+                        });
+                    }
+                    catch
                     {
-                        Name = SafeStr(() => (string)rule.Name) ?? "",
-                        Description = SafeStr(() => (string)rule.Description) ?? "",
-                        Action = (int)rule.Action == ActionBlock ? "Block" : "Allow",
-                        Direction = (int)rule.Direction == DirIn ? "In" : "Out",
-                        Protocol = ProtocolName(SafeInt(() => (int)rule.Protocol)),
-                        LocalPorts = SafeStr(() => (string)rule.LocalPorts),
-                        RemoteAddresses = SafeStr(() => (string)rule.RemoteAddresses),
-                        Profiles = SafeInt(() => (int)rule.Profiles),
-                        Enabled = SafeBool(() => (bool)rule.Enabled),
-                    });
-                }
-                catch
-                {
-                    // skip broken COM rule
-                }
+                        // skip broken COM rule
+                    }
+                });
+            }
+            finally
+            {
+                NetFwCom.Release(rules);
             }
 
             return list;
         }
         finally
         {
-            Release(policy);
+            NetFwCom.Release(policy);
         }
     }
 
     public void ReplaceMkFwRules(IReadOnlyList<WindowsFirewallRuleSpec> rules)
     {
         RemoveMkFwRules();
-        dynamic policy = CreatePolicy();
+        var policy = NetFwCom.CreatePolicy();
         try
         {
-            foreach (var spec in rules)
+            var collection = policy.Rules;
+            try
             {
-                var ruleType = Type.GetTypeFromProgID("HNetCfg.FwRule")
-                               ?? throw new InvalidOperationException("HNetCfg.FwRule недоступен");
-                dynamic rule = Activator.CreateInstance(ruleType)!;
-                try
+                foreach (var spec in rules)
                 {
-                    rule.Name = spec.Name;
-                    rule.Description = spec.Description;
-                    rule.Grouping = WindowsFirewallRuleSpec.GroupName;
-                    rule.Direction = DirIn;
-                    rule.Action = string.Equals(spec.Action, "Block", StringComparison.OrdinalIgnoreCase)
-                        ? ActionBlock
-                        : ActionAllow;
-                    rule.Enabled = spec.Enabled;
-                    rule.Profiles = ProfilesAll;
-                    rule.Protocol = ProtocolCode(spec.Protocol);
-                    if (!string.IsNullOrWhiteSpace(spec.LocalPorts)
-                        && spec.Protocol is "TCP" or "UDP")
+                    var rule = NetFwCom.CreateRule();
+                    try
                     {
-                        rule.LocalPorts = spec.LocalPorts;
-                    }
+                        rule.Name = spec.Name;
+                        rule.Description = spec.Description;
+                        rule.Grouping = WindowsFirewallRuleSpec.GroupName;
+                        rule.Direction = DirIn;
+                        rule.Action = string.Equals(spec.Action, "Block", StringComparison.OrdinalIgnoreCase)
+                            ? ActionBlock
+                            : ActionAllow;
+                        rule.Enabled = spec.Enabled;
+                        rule.Profiles = ProfilesAll;
+                        rule.Protocol = ProtocolCode(spec.Protocol);
+                        if (!string.IsNullOrWhiteSpace(spec.LocalPorts)
+                            && spec.Protocol is "TCP" or "UDP")
+                        {
+                            rule.LocalPorts = spec.LocalPorts;
+                        }
 
-                    if (!string.IsNullOrWhiteSpace(spec.RemoteAddresses))
+                        if (!string.IsNullOrWhiteSpace(spec.RemoteAddresses))
+                        {
+                            rule.RemoteAddresses = spec.RemoteAddresses;
+                        }
+
+                        collection.Add(rule);
+                    }
+                    finally
                     {
-                        rule.RemoteAddresses = spec.RemoteAddresses;
+                        NetFwCom.Release(rule);
                     }
-
-                    policy.Rules.Add(rule);
                 }
-                finally
-                {
-                    Release(rule);
-                }
+            }
+            finally
+            {
+                NetFwCom.Release(collection);
             }
         }
         finally
         {
-            Release(policy);
+            NetFwCom.Release(policy);
         }
     }
 
     public void RemoveMkFwRules()
     {
-        dynamic policy = CreatePolicy();
+        var policy = NetFwCom.CreatePolicy();
         try
         {
             var names = new List<string>();
-            foreach (dynamic rule in policy.Rules)
+            var collection = policy.Rules;
+            try
             {
-                try
+                NetFwCom.ForEachRule(collection, rule =>
                 {
-                    string? grouping = null;
-                    try { grouping = (string)rule.Grouping; } catch { /* */ }
-                    if (string.Equals(grouping, WindowsFirewallRuleSpec.GroupName, StringComparison.Ordinal))
+                    try
                     {
-                        var name = SafeStr(() => (string)rule.Name);
-                        if (!string.IsNullOrWhiteSpace(name))
+                        string? grouping = null;
+                        try { grouping = rule.Grouping; } catch { /* */ }
+                        if (string.Equals(grouping, WindowsFirewallRuleSpec.GroupName, StringComparison.Ordinal))
                         {
-                            names.Add(name);
+                            var name = SafeStr(() => rule.Name);
+                            if (!string.IsNullOrWhiteSpace(name))
+                            {
+                                names.Add(name);
+                            }
                         }
                     }
-                }
-                catch
+                    catch
+                    {
+                        // skip
+                    }
+                });
+
+                foreach (var name in names)
                 {
-                    // skip
+                    try
+                    {
+                        collection.Remove(name);
+                    }
+                    catch
+                    {
+                        // уже удалено
+                    }
                 }
             }
-
-            foreach (var name in names)
+            finally
             {
-                try
-                {
-                    policy.Rules.Remove(name);
-                }
-                catch
-                {
-                    // уже удалено
-                }
+                NetFwCom.Release(collection);
             }
         }
         finally
         {
-            Release(policy);
+            NetFwCom.Release(policy);
+        }
+    }
+
+    /// <summary>Число правил файрвола (для selfcheck, только чтение).</summary>
+    public static int CountRules()
+    {
+        var policy = NetFwCom.CreatePolicy();
+        try
+        {
+            var rules = policy.Rules;
+            try
+            {
+                return rules.Count;
+            }
+            finally
+            {
+                NetFwCom.Release(rules);
+            }
+        }
+        finally
+        {
+            NetFwCom.Release(policy);
         }
     }
 
@@ -299,7 +342,7 @@ public sealed class ComWindowsFirewall : IWindowsFirewall
         return false;
     }
 
-    private static List<WindowsProfileState> ReadProfiles(dynamic policy)
+    private static List<WindowsProfileState> ReadProfiles(INetFwPolicy2 policy)
     {
         var list = new List<WindowsProfileState>();
         foreach (var (name, bit) in new (string, int)[]
@@ -313,26 +356,13 @@ public sealed class ComWindowsFirewall : IWindowsFirewall
             {
                 Name = name,
                 ProfileBit = bit,
-                Enabled = (bool)policy.FirewallEnabled[bit],
-                DefaultInbound = ActionName((int)policy.DefaultInboundAction[bit]),
-                DefaultOutbound = ActionName((int)policy.DefaultOutboundAction[bit]),
+                Enabled = policy.get_FirewallEnabled(bit),
+                DefaultInbound = ActionName(policy.get_DefaultInboundAction(bit)),
+                DefaultOutbound = ActionName(policy.get_DefaultOutboundAction(bit)),
             });
         }
 
         return list;
-    }
-
-    private static dynamic CreatePolicy()
-    {
-        var t = Type.GetTypeFromProgID("HNetCfg.FwPolicy2")
-                ?? throw new InvalidOperationException("HNetCfg.FwPolicy2 недоступен");
-        return Activator.CreateInstance(t)!;
-    }
-
-    private static void Release(object com)
-    {
-        try { Marshal.FinalReleaseComObject(com); }
-        catch { /* */ }
     }
 
     private static int ActionFromName(string name) =>

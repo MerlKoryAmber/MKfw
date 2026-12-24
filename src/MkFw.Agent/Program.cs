@@ -6,6 +6,11 @@ if (args.Length > 0 && string.Equals(args[0], "configure", StringComparison.Ordi
     return await ConfigureCommand.RunAsync(args.AsSpan(1).ToArray()).ConfigureAwait(false);
 }
 
+if (args.Length > 0 && string.Equals(args[0], "selfcheck", StringComparison.OrdinalIgnoreCase))
+{
+    return AgentSelfCheck.Run(args.AsSpan(1).ToArray());
+}
+
 var builder = Host.CreateApplicationBuilder(args);
 
 var configPath = AgentPaths.ResolveConfigPath();

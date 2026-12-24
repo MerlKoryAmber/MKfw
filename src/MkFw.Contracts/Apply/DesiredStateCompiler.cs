@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using MkFw.Contracts.Agent;
 
 namespace MkFw.Contracts.Apply;
@@ -9,6 +10,7 @@ namespace MkFw.Contracts.Apply;
 /// </summary>
 public static class DesiredStateCompiler
 {
+    [RequiresUnreferencedCode(StableJsonHash.ReflectionJson)]
     public static CompileResult Compile(CompileInput input)
     {
         ArgumentNullException.ThrowIfNull(input);

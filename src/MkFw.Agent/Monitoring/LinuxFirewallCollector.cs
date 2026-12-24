@@ -133,7 +133,7 @@ internal static class LinuxFirewallCollector
     internal static FirewallSnapshot CollectFirewalldViaCmd(ILogger? logger)
     {
         var rules = new List<FirewallRuleDto>();
-        var detail = new Dictionary<string, object?>();
+        var detail = new Dictionary<string, string?>();
         var calls = 0;
 
         var zonesOut = Run("firewall-cmd", ["--list-all-zones"], 30);
@@ -165,7 +165,7 @@ internal static class LinuxFirewallCollector
         return new FirewallSnapshot("firewalld", new FirewallPayload
         {
             Rules = rules,
-            DetailJson = JsonSerializer.Serialize(detail),
+            DetailJson = AgentJson.SerializeDetail(detail),
         });
     }
 

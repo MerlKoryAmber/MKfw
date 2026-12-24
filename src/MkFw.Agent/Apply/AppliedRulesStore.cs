@@ -1,4 +1,3 @@
-using System.Text.Json;
 using MkFw.Contracts.Apply;
 
 namespace MkFw.Agent.Apply;
@@ -6,12 +5,6 @@ namespace MkFw.Agent.Apply;
 /// <summary>Учёт подтверждённого nft-набора на диске агента. Атомарная запись + .bak.</summary>
 public sealed class AppliedRulesStore(string dataDir)
 {
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        WriteIndented = true,
-    };
-
     private string PathFile => System.IO.Path.Combine(dataDir, "applied-rules.json");
     private string BakFile => System.IO.Path.Combine(dataDir, "applied-rules.json.bak");
     private string TxFile => System.IO.Path.Combine(dataDir, "apply-tx.json");
@@ -68,7 +61,7 @@ public sealed class AppliedRulesStore(string dataDir)
             {
                 try
                 {
-                    var fromBak = JsonSerializer.Deserialize<Snapshot>(File.ReadAllText(BakFile), JsonOptions);
+                    var fromBak = AgentJson.DeserializeStore<Snapshot>(File.ReadAllText(BakFile));
                     if (fromBak is not null)
                     {
                         Normalize(fromBak);
@@ -86,7 +79,7 @@ public sealed class AppliedRulesStore(string dataDir)
 
         try
         {
-            var snap = JsonSerializer.Deserialize<Snapshot>(File.ReadAllText(PathFile), JsonOptions);
+            var snap = AgentJson.DeserializeStore<Snapshot>(File.ReadAllText(PathFile));
             if (snap is null)
             {
                 return TryBakOrCorrupted();
@@ -110,7 +103,7 @@ public sealed class AppliedRulesStore(string dataDir)
 
         try
         {
-            var fromBak = JsonSerializer.Deserialize<Snapshot>(File.ReadAllText(BakFile), JsonOptions);
+            var fromBak = AgentJson.DeserializeStore<Snapshot>(File.ReadAllText(BakFile));
             if (fromBak is null)
             {
                 return (LoadStatus.Corrupted, new Snapshot());
@@ -161,7 +154,7 @@ public sealed class AppliedRulesStore(string dataDir)
     public void Save(Snapshot snapshot)
     {
         Directory.CreateDirectory(dataDir);
-        var json = JsonSerializer.Serialize(snapshot, JsonOptions);
+        var json = AgentJson.SerializeStore(snapshot);
         var tmp = PathFile + ".tmp";
         File.WriteAllText(tmp, json);
         if (File.Exists(PathFile))
@@ -184,7 +177,7 @@ public sealed class AppliedRulesStore(string dataDir)
         if (!File.Exists(TxFile)) return null;
         try
         {
-            var tx = JsonSerializer.Deserialize<Transaction>(File.ReadAllText(TxFile), JsonOptions);
+            var tx = AgentJson.DeserializeStore<Transaction>(File.ReadAllText(TxFile));
             if (tx?.Previous is not null) Normalize(tx.Previous);
             if (tx?.Pending is not null) Normalize(tx.Pending);
             return tx;
@@ -198,7 +191,7 @@ public sealed class AppliedRulesStore(string dataDir)
     public void SaveTransaction(Transaction tx)
     {
         Directory.CreateDirectory(dataDir);
-        var json = JsonSerializer.Serialize(tx, JsonOptions);
+        var json = AgentJson.SerializeStore(tx);
         var tmp = TxFile + ".tmp";
         File.WriteAllText(tmp, json);
         File.Move(tmp, TxFile, overwrite: true);

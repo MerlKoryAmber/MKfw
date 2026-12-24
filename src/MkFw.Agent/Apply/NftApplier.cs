@@ -9,12 +9,6 @@ namespace MkFw.Agent.Apply;
 /// </summary>
 public sealed class NftApplier : IHostApplier
 {
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        PropertyNameCaseInsensitive = true,
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-    };
-
     private static readonly TimeSpan CmdTimeout = TimeSpan.FromSeconds(30);
 
     private readonly INftCmd _nft;
@@ -337,10 +331,10 @@ public sealed class NftApplier : IHostApplier
         try
         {
             using var http = createConfirmClient();
-            using var response = await http.PostAsJsonAsync(
+            using var response = await AgentJson.PostApiAsync(
+                    http,
                     "api/agent/confirm",
                     new ConfirmRequest { Version = desired.Version, Hash = desired.Hash },
-                    JsonOptions,
                     ct)
                 .ConfigureAwait(false);
             return response.IsSuccessStatusCode;

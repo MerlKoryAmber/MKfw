@@ -89,18 +89,16 @@ public static class ConfigureCommand
             }
 
             var serverUrl = "https://" + address;
-            var json = JsonSerializer.Serialize(
-                new Dictionary<string, object>
+            var json = AgentJson.SerializeConfig(new AgentConfigFile
+            {
+                MkFwAgent = new AgentConfigSection
                 {
-                    ["MkFwAgent"] = new Dictionary<string, string>
-                    {
-                        ["ServerUrl"] = serverUrl,
-                        ["TrustCaPath"] = AgentPaths.CaPath(dataDir),
-                        ["DataDir"] = dataDir,
-                        ["CaFingerprintSha256"] = fp,
-                    },
+                    ServerUrl = serverUrl,
+                    TrustCaPath = AgentPaths.CaPath(dataDir),
+                    DataDir = dataDir,
+                    CaFingerprintSha256 = fp,
                 },
-                new JsonSerializerOptions { WriteIndented = true });
+            });
 
             await File.WriteAllTextAsync(configPath, json + Environment.NewLine, new UTF8Encoding(false))
                 .ConfigureAwait(false);
