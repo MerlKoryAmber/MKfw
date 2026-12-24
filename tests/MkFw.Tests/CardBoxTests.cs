@@ -231,6 +231,30 @@ public sealed class CardBoxTests(MkFwWebApplicationFactory factory) : IClassFixt
         Assert.Equal(ApplyStatus.PendingClear, await StatusAsync());
         await AgentSaysAsync(nameof(ApplyResultStatus.Cleared), 2);
         Assert.Equal(ApplyStatus.Cleared, await StatusAsync());
+
+        // снятие удалило набор в другом контексте — включить снова в той же сессии
+        await apply.SetModeAsync(id, HostMode.Enforce, "admin", UserRole.Admin);
+        Assert.Equal(ApplyStatus.Pending, await StatusAsync());
+
+        async Task<DesiredStateDto> DesiredAsync()
+        {
+            await using var agent = factory.Services.CreateAsyncScope();
+            return (await agent.ServiceProvider.GetRequiredService<HostApplyService>().GetDesiredAsync(id))!;
+        }
+
+        // другая сессия применила другой набор, эта возвращает прежний: агент получает прежний, а не чужой
+        var mine = (await DesiredAsync()).Hash;
+        await using (var other = factory.Services.CreateAsyncScope())
+        {
+            var second = other.ServiceProvider.GetRequiredService<HostApplyService>();
+            await second.SetInboundDefaultAsync(id, InboundDefault.DenyEverywhere, "admin", UserRole.Admin);
+            await second.RequestApplyAsync(id, "admin", UserRole.Admin);
+        }
+
+        Assert.NotEqual(mine, (await DesiredAsync()).Hash);
+        await apply.SetInboundDefaultAsync(id, InboundDefault.AsIs, "admin", UserRole.Admin);
+        await apply.RequestApplyAsync(id, "admin", UserRole.Admin);
+        Assert.Equal(mine, (await DesiredAsync()).Hash);
     }
 
     private static HostGroupDraft Draft(OsFamily os, IReadOnlyList<Guid> hosts) =>

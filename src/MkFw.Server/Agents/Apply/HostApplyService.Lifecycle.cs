@@ -64,6 +64,12 @@ public sealed partial class HostApplyService
         host.ApplyError = null;
 
         var rulesJson = JsonSerializer.Serialize(compiled.Rules, JsonOptions);
+        // набор могли удалить или заменить в другой сессии: читать из базы, а не из памяти контекста
+        foreach (var stale in db.ChangeTracker.Entries<HostDesiredState>().Where(e => e.Entity.HostId == host.Id).ToList())
+        {
+            stale.State = EntityState.Detached;
+        }
+
         var existing = await db.HostDesiredStates.FirstOrDefaultAsync(d => d.HostId == host.Id, ct)
             .ConfigureAwait(false);
         if (existing is null)

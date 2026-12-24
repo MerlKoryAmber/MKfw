@@ -486,6 +486,7 @@ public sealed class Worker(
         var outcome = await applier.ApplyAsync(
                 desired, poll.Mode, opts.ServerUrl, dataDir, CreateConfirmClient, ct)
             .ConfigureAwait(false);
+        _startupOutcome = null; // итог отката при старте уже устарел
         await PostApplyResultAsync(http, outcome, ct).ConfigureAwait(false);
     }
 
