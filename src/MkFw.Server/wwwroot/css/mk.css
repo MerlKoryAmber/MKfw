@@ -275,6 +275,9 @@ button.row-open { font: inherit; color: inherit; text-align: left; background: n
   cursor: pointer;
 }
 
+/* подпись отдельным элементом — в одной строке с переключателем */
+.field-check input + label { display: inline; }
+
 .field-check input[type="checkbox"] {
   margin-top: 3px;
 }
@@ -395,6 +398,7 @@ button.row-open { font: inherit; color: inherit; text-align: left; background: n
 }
 
 /* Окно «Обновление агентов»: таблица без гориз. прокрутки на ~1280×800 */
+.agent-update-dialog { width: min(720px, 100%); }
 .agent-update-dialog .agent-update-hosts {
   overflow-x: hidden;
 }
