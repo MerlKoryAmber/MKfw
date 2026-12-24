@@ -152,6 +152,7 @@ public sealed class RolloutService(IServiceScopeFactory scopes, RolloutGate gate
         Guid? groupId = null,
         IReadOnlySet<Guid>? allowNoRollbackHosts = null,
         bool skipPermissionCheck = false,
+        IReadOnlySet<Guid>? onlyHosts = null,
         CancellationToken ct = default)
     {
         var id = await gate.RunAsync(
@@ -167,6 +168,7 @@ public sealed class RolloutService(IServiceScopeFactory scopes, RolloutGate gate
                             groupId,
                             allowNoRollbackHosts,
                             skipPermissionCheck,
+                            onlyHosts,
                             c)
                         .ConfigureAwait(false);
                 },

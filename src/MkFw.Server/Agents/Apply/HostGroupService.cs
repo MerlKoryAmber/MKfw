@@ -157,6 +157,47 @@ public sealed class HostGroupService(
             .ConfigureAwait(false);
     }
 
+    /// <summary>Добавить хосты вручную к уже имеющимся участникам группы.</summary>
+    public async Task<HostGroupAddResult> AddHostsAsync(
+        Guid id,
+        IReadOnlyList<Guid> hostIds,
+        string actorLogin,
+        UserRole actorRole,
+        CancellationToken ct = default)
+    {
+        await ActorGuard.RequirePermissionAsync(db, actorLogin, actorRole, PanelPermissions.GroupsEdit, ct).ConfigureAwait(false);
+        var g = await db.HostGroups.AsNoTracking()
+            .Include(x => x.Members)
+            .Include(x => x.Tags)
+            .FirstOrDefaultAsync(x => x.Id == id, ct)
+            .ConfigureAwait(false)
+            ?? throw new InvalidOperationException("Группа не найдена.");
+        if (g.OsFilter is not null && g.Members.Count == 0 && g.Tags.Count == 0)
+        {
+            // такая группа берёт все хосты своей ОС; первый ручной участник сузил бы её до него одного
+            throw new InvalidOperationException(
+                $"Группа «{g.Name}» собирает все хосты по ОС. Добавление вручную убрало бы из неё остальные — измените группу в её карточке.");
+        }
+
+        var wanted = hostIds.Distinct().ToList();
+        var hosts = await db.Hosts.AsNoTracking().Where(h => wanted.Contains(h.Id) && !h.IsRevoked)
+            .Select(h => new { h.Id, h.OsFamily }).ToListAsync(ct).ConfigureAwait(false);
+        var fit = hosts.Where(h => g.OsFilter is null || h.OsFamily == g.OsFilter).Select(h => h.Id).ToList();
+        var add = fit.Except(g.Members.Select(m => m.HostId)).ToList();
+        if (add.Count > 0)
+        {
+            var rows = add.Select(h => new HostGroupMember { HostGroupId = id, HostId = h }).ToList();
+            db.HostGroupMembers.AddRange(rows);
+            await db.SaveChangesAsync(ct).ConfigureAwait(false);
+            // контекст живёт всю вкладку: иначе повторное добавление того же хоста упало бы на отслеживании
+            rows.ForEach(r => db.Entry(r).State = EntityState.Detached);
+            await audit.WriteAsync(actorLogin, AuditActions.HostGroupUpdate, g.Name, after: $"добавлено хостов: {add.Count}", cancellationToken: ct)
+                .ConfigureAwait(false);
+        }
+
+        return new HostGroupAddResult(add.Count, fit.Count - add.Count, hosts.Count - fit.Count, wanted.Count - hosts.Count);
+    }
+
     public async Task DeleteAsync(Guid id, string actorLogin, UserRole actorRole, CancellationToken ct = default)
     {
         await ActorGuard.RequirePermissionAsync(db, actorLogin, actorRole, PanelPermissions.GroupsEdit, ct).ConfigureAwait(false);
@@ -256,6 +297,8 @@ public sealed record HostGroupDetail(
     HostMode? Mode, InboundDefault? InboundDefault, NetStatsOverride? NetStatsOverride, bool? HostRulesEnabled,
     IReadOnlyList<Guid> StaticHostIds, IReadOnlyList<string> Tags,
     IReadOnlyList<PolicyRef> Policies, IReadOnlyList<HostGroupMemberView> Members);
+
+public sealed record HostGroupAddResult(int Added, int AlreadyIn, int OtherOs, int Skipped);
 
 public sealed record HostGroupMemberView(Guid HostId, string Hostname, string ReasonsRu);
 

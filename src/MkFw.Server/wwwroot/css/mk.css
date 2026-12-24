@@ -533,6 +533,55 @@ button.row-open { font: inherit; color: inherit; text-align: left; background: n
   margin: 0 0 8px;
 }
 
+/* Большой бокс карточки (хост, группа, политика) поверх списка */
+.card-box {
+  display: flex;
+  flex-direction: column;
+  width: min(1280px, 100%);
+  height: 100%;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  outline: none;
+}
+.card-box-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  padding: 14px 20px;
+  border-bottom: 1px solid var(--border);
+}
+.card-box-head h2 { margin: 0; overflow-wrap: anywhere; }
+.card-box-nav { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.card-box-body { flex: 1; min-height: 0; overflow: auto; padding: 16px 20px 24px; }
+body:has(.card-box) { overflow: hidden; }
+.card-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 16px; }
+/* Форма внутри карточки вместо окна поверх окна */
+.card-form {
+  margin-top: 12px;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+}
+.card-form > div { max-width: 640px; }
+.card-form .modal-title { outline: none; scroll-margin-top: 12px; }
+.bulk-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+}
+.bulk-bar .input, .pager .input { width: auto; }
+.bulk-bar .form-error { flex-basis: 100%; margin: 0; }
+.pager { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
+
 .modal-message {
   margin: 0;
   color: var(--fg);

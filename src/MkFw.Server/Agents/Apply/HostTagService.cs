@@ -62,7 +62,8 @@ public sealed class HostTagService(MkFwDbContext db, IAuditService audit)
             .ConfigureAwait(false);
     }
 
-    public async Task AddBulkAsync(
+    /// <returns>Сколько хостов теперь с тегом (отозванные пропускаются).</returns>
+    public async Task<int> AddBulkAsync(
         IReadOnlyList<Guid> hostIds,
         string raw,
         string actorLogin,
@@ -75,6 +76,7 @@ public sealed class HostTagService(MkFwDbContext db, IAuditService audit)
             throw new ArgumentOutOfRangeException(null, err);
         }
 
+        var tagged = 0;
         foreach (var hostId in hostIds.Distinct())
         {
             if (!await db.Hosts.AnyAsync(h => h.Id == hostId && !h.IsRevoked, ct).ConfigureAwait(false))
@@ -82,6 +84,7 @@ public sealed class HostTagService(MkFwDbContext db, IAuditService audit)
                 continue;
             }
 
+            tagged++;
             if (await db.HostTags.AnyAsync(t => t.HostId == hostId && t.TagNormalized == proto.TagNormalized, ct)
                     .ConfigureAwait(false))
             {
@@ -99,6 +102,7 @@ public sealed class HostTagService(MkFwDbContext db, IAuditService audit)
         }
 
         await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        return tagged;
     }
 
     public async Task RemoveAsync(

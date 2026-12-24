@@ -21,8 +21,7 @@
     return;
 }
 
-<div class="panel-card">
-    <h2>Карточка — @Host.Hostname</h2>
+<div>
     @if (Host.ApprovalState == ApprovalState.Pending || Host.HasPendingReenroll)
     {
         <p class="form-error" style="margin-top:8px;">
@@ -61,7 +60,7 @@
             <a class="btn btn-secondary btn-sm" href="@($"/rollouts/{_activeRollout.RolloutId}")">Открыть выкатку</a>
         </p>
     }
-    <div class="tabs" style="display:flex;gap:8px;flex-wrap:wrap;margin:12px 0;">
+    <div class="card-tabs">
         @foreach (var t in Tabs)
         {
             <button type="button" class="btn btn-sm @(_tab == t.Key ? "btn-primary" : "btn-secondary")" @onclick="() => SwitchTab(t.Key)">@t.Label</button>
@@ -237,11 +236,11 @@
     }
     else if (_tab == "apply")
     {
-        <HostApplyTab Host="Host" IsAdmin="IsAdmin" Actor="@Actor" OnChanged="OnChanged" />
+        <HostApplyTab @key="Host.Id" Host="Host" IsAdmin="IsAdmin" Actor="@Actor" OnChanged="OnChanged" />
     }
     else if (_tab == "rules")
     {
-        <HostRulesTab State="@_state" Rules="@_rules" RawRules="@_rawRules" />
+        <HostRulesTab @key="Host.Id" State="@_state" Rules="@_rules" RawRules="@_rawRules" />
     }
     else if (_tab == "ports")
     {
@@ -284,7 +283,7 @@
         <p style="margin-bottom:12px;">
             <a class="btn btn-secondary btn-sm" href="@($"/map?host={Host.Id:D}")">Карта связей хоста</a>
         </p>
-        <ConnectionSummaryPanel HostId="@Host.Id" IsAdmin="@IsAdmin" Actor="@Actor" />
+        <ConnectionSummaryPanel @key="Host.Id" HostId="@Host.Id" IsAdmin="@IsAdmin" Actor="@Actor" />
     }
     else if (_tab == "netstats")
     {
@@ -405,6 +404,7 @@
     };
 
     private string _tab = "summary";
+    private Guid? _shownId;
     private HostState? _state;
     private List<FirewallRuleDto> _rules = [];
     private List<ListeningPortDto> _ports = [];
@@ -494,6 +494,16 @@
     protected override async Task OnParametersSetAsync()
     {
         if (Host is null) return;
+        if (_shownId != Host.Id)
+        {
+            // перелистнули на другой хост: вкладка остаётся, сообщения и черновики прежнего — нет
+            _shownId = Host.Id;
+            _copyHint = _updateError = _updateOk = _overrideError = _overrideOk = null;
+            _newTag = "";
+            _hostConns = null;
+            _audit = null;
+        }
+
         _override = Host.NetStatsOverride;
         _tagSuggest = (await HostTags.SuggestAsync(null)).ToList();
         _activeRollout = await RolloutSvc.GetActiveForHostAsync(Host.Id);

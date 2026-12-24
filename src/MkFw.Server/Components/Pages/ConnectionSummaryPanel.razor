@@ -132,8 +132,8 @@ else if (_data is not null)
 
 @if (_draftsVisible)
 {
-    <div class="modal-backdrop" @onclick="() => _draftsVisible = false">
-        <div class="modal-card modal-card-wide panel-card" @onclick:stopPropagation="true">
+    <div class="card-form">
+        <div>
             <h2 class="modal-title">Черновики правил из сводки</h2>
             <p class="field-hint">Ничего не применяется автоматически — только сохранение в карточку или политику.</p>
             <div class="field">
@@ -192,7 +192,7 @@ else if (_data is not null)
             }
             <div class="form-actions">
                 <button type="button" class="btn btn-primary" @onclick="SaveDraftsAsync">Сохранить</button>
-                <button type="button" class="btn btn-secondary" @onclick="() => _draftsVisible = false">Отмена</button>
+                <button type="button" class="btn btn-secondary" data-esc @onclick="() => _draftsVisible = false">Отмена</button>
             </div>
         </div>
     </div>

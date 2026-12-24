@@ -3,9 +3,9 @@
 
 @if (_visible)
 {
-    <div class="modal-backdrop" @onclick="Cancel">
-        <div class="modal-card modal-card-wide panel-card" @onclick:stopPropagation="true">
-            <h2 class="modal-title">@(_isEdit ? "Изменить правило" : "Новое правило")</h2>
+    <div class="card-form">
+        <div>
+            <h2 class="modal-title" tabindex="-1" @ref="_head">@(_isEdit ? "Изменить правило" : "Новое правило")</h2>
 
             <div class="field">
                 <label for="hr-dir">Направление</label>
@@ -86,7 +86,7 @@
             }
             <div class="form-actions">
                 <button type="button" class="btn btn-primary" @onclick="SaveAsync">Сохранить</button>
-                <button type="button" class="btn btn-secondary" @onclick="Cancel">Отмена</button>
+                <button type="button" class="btn btn-secondary" data-esc @onclick="Cancel">Отмена</button>
             </div>
         </div>
     </div>
@@ -95,6 +95,8 @@
 @code {
     [Parameter] public EventCallback Completed { get; set; }
 
+    private ElementReference _head;
+    private bool _focus;
     private bool _visible;
     private bool _isEdit;
     private string? _error;
@@ -167,6 +169,19 @@
         _serviceObjectId = "";
         _addressObjectId = "";
         _visible = true;
+        _focus = true;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!_focus || !_visible) return;
+        _focus = false;
+        try
+        {
+            await _head.FocusAsync(); // форма под таблицей — прокрутить к ней
+        }
+        catch (JSException) { /* форму уже закрыли */ }
+        catch (JSDisconnectedException) { /* вкладку закрыли */ }
     }
 
     public void SetError(string? error)

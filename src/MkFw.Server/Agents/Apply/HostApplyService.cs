@@ -147,18 +147,32 @@ public sealed partial class HostApplyService(
     {
         await ActorGuard.RequirePermissionAsync(db, actorLogin, actorRole, PanelPermissions.HostsEdit, ct).ConfigureAwait(false);
         var host = await RequireHostAsync(hostId, ct).ConfigureAwait(false);
-        if (host.Mode == mode && mode == HostMode.Enforce
+        // при наследовании Mode — лишь последнее явное значение: совпадение ещё не значит, что режим уже такой
+        if (!host.ModeInherited && host.Mode == mode && mode == HostMode.Enforce
             && host.ApplyStatus != ApplyStatus.PendingClear)
         {
             return;
         }
 
-        if (host.Mode == mode && mode == HostMode.MonitorOnly
+        if (!host.ModeInherited && host.Mode == mode && mode == HostMode.MonitorOnly
             && host.ApplyStatus is ApplyStatus.PendingClear or ApplyStatus.Cleared or ApplyStatus.None)
         {
             return;
         }
 
+        // Enforce — блок при GPO на Windows; до правки хоста: иначе следующий SaveChanges в этом же
+        // контексте молча сохранил бы отклонённый режим
+        if (mode == HostMode.Enforce)
+        {
+            var gpo = await GetWindowsGpoBlockAsync(hostId, ct).ConfigureAwait(false);
+            if (gpo.Blocked)
+            {
+                throw new InvalidOperationException(gpo.ReasonRu
+                    ?? "Локальные правила файрвола запрещены групповой политикой домена");
+            }
+        }
+
+        var (oldMode, oldInherited) = (host.Mode, host.ModeInherited);
         var before = AuditDisplay.ModeRu(host.Mode);
         host.ModeInherited = false;
         host.Mode = mode;
@@ -187,16 +201,17 @@ public sealed partial class HostApplyService(
             return;
         }
 
-        // Enforce — блок при GPO на Windows
-        var gpo = await GetWindowsGpoBlockAsync(hostId, ct).ConfigureAwait(false);
-        if (gpo.Blocked)
+        // Enforce — набор ставится снова (compile → Pending); режим сохраняется вместе с набором или никак
+        try
         {
-            throw new InvalidOperationException(gpo.ReasonRu
-                ?? "Локальные правила файрвола запрещены групповой политикой домена");
+            await RequestApplyCoreAsync(host, actorLogin, ct).ConfigureAwait(false);
+        }
+        catch (InvalidOperationException)
+        {
+            (host.Mode, host.ModeInherited) = (oldMode, oldInherited);
+            throw;
         }
 
-        // Enforce — набор ставится снова (compile → Pending)
-        await db.SaveChangesAsync(ct).ConfigureAwait(false);
         await audit.WriteAsync(
                 actorLogin,
                 AuditActions.HostModeChange,
@@ -205,8 +220,6 @@ public sealed partial class HostApplyService(
                 after: AuditDisplay.ModeRu(mode),
                 cancellationToken: ct)
             .ConfigureAwait(false);
-
-        await RequestApplyCoreAsync(host, actorLogin, ct).ConfigureAwait(false);
     }
 
     public async Task SetModeInheritedAsync(

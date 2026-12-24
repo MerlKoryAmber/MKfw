@@ -117,7 +117,7 @@
             </div>
             <div class="form-actions">
                 <button type="button" class="btn btn-primary" @onclick="SaveAsync">Сохранить</button>
-                <button type="button" class="btn btn-secondary" @onclick="() => _editVisible = false">Отмена</button>
+                <button type="button" class="btn btn-secondary" data-esc @onclick="() => _editVisible = false">Отмена</button>
             </div>
         </div>
     </div>
