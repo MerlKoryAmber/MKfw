@@ -141,8 +141,8 @@ public class AgentSlimTests
         var snap = AppliedRulesStore.FromNft(3, "hash-тест", "table inet mkfw {}");
         var json = AgentJson.SerializeStore(snap);
         Assert.Contains("\"nftRuleset\"", json, StringComparison.Ordinal);
-        var back = AgentJson.DeserializeStore<AppliedRulesStore.Snapshot>(State0138.Applied);
-        Assert.NotNull(back);
+        var back = AgentJson.DeserializeStore<AppliedRulesStore.Snapshot>(json);
+        Assert.Equal("table inet mkfw {}", back!.NftRuleset);
     }
 
     [Fact]

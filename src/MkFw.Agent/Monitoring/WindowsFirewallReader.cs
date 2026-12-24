@@ -140,14 +140,7 @@ internal static class WindowsFirewallReader
                 {
                     any = true;
                     var v = o["AllowLocalFirewallRules"];
-                    if (v is bool b)
-                    {
-                        if (!b) anyFalse = true;
-                    }
-                    else if (v is not null && bool.TryParse(v.ToString(), out var parsed) && !parsed)
-                    {
-                        anyFalse = true;
-                    }
+                    anyFalse |= GpoBoolean.IsDenied(v);
                 }
             }
 

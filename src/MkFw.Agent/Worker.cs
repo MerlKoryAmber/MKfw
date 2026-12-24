@@ -441,6 +441,12 @@ public sealed class Worker(
         catch (JsonException ex)
         {
             logger.LogError(ex, "desired JSON не разобран — правила не применяются.");
+            await PostApplyResultAsync(
+                    http,
+                    new Apply.ApplyOutcome(nameof(MkFw.Contracts.Apply.ApplyResultStatus.Rejected),
+                        "Агент не смог разобрать набор правил от сервера — правила не изменены.", poll.DesiredVersion),
+                    ct)
+                .ConfigureAwait(false);
             return;
         }
 

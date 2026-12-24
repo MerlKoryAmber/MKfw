@@ -10,7 +10,7 @@ public sealed class WindowsFirewallRuleSpec
 
     public required string Name { get; init; }
 
-    public string Grouping { get; init; } = GroupName;
+    public string Grouping { get; set; } = GroupName;
 
     public required string Description { get; init; }
 
@@ -18,7 +18,7 @@ public sealed class WindowsFirewallRuleSpec
     public required string Action { get; init; }
 
     /// <summary>In</summary>
-    public string Direction { get; init; } = "In";
+    public string Direction { get; set; } = "In";
 
     /// <summary>TCP / UDP / ICMPv4 / ICMPv6 / Any</summary>
     public required string Protocol { get; init; }
@@ -30,9 +30,9 @@ public sealed class WindowsFirewallRuleSpec
     public string? RemoteAddresses { get; init; }
 
     /// <summary>Все профили (Domain|Private|Public).</summary>
-    public int Profiles { get; init; } = unchecked((int)0x7FFFFFFF);
+    public int Profiles { get; set; } = unchecked((int)0x7FFFFFFF);
 
-    public bool Enabled { get; init; } = true;
+    public bool Enabled { get; set; } = true;
 }
 
 /// <summary>Состояние профиля Windows Firewall для отката «прозрачного» включения.</summary>

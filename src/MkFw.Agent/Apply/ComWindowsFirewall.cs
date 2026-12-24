@@ -1,3 +1,4 @@
+using MkFw.Agent.Monitoring;
 using System.Runtime.Versioning;
 using MkFw.Contracts.Apply;
 
@@ -320,14 +321,7 @@ public sealed class ComWindowsFirewall : IWindowsFirewall
                 using (o)
                 {
                     var v = o["AllowLocalFirewallRules"];
-                    if (v is bool b && !b)
-                    {
-                        return true;
-                    }
-
-                    if (v is not null
-                        && bool.TryParse(v.ToString(), out var parsed)
-                        && !parsed)
+                    if (GpoBoolean.IsDenied(v))
                     {
                         return true;
                     }

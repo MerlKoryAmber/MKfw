@@ -191,8 +191,11 @@ public static class AgentSelfCheck
             """;
         using var stream = new MemoryStream(Encoding.UTF8.GetBytes(json));
         var cfg = new ConfigurationBuilder().AddJsonStream(stream).Build();
-        var opts = new AgentOptions();
-        cfg.GetSection(AgentOptions.SectionName).Bind(opts);
+        // тем же путём, что Program.cs: Configure<T> + DI
+        var services = new ServiceCollection();
+        services.Configure<AgentOptions>(cfg.GetSection(AgentOptions.SectionName));
+        using var provider = services.BuildServiceProvider();
+        var opts = provider.GetRequiredService<Microsoft.Extensions.Options.IOptions<AgentOptions>>().Value;
         if (opts.ServerUrl != "https://example.local:8444"
             || opts.DataDir != "data"
             || opts.TrustCaPath != "ca.pem")
@@ -277,6 +280,12 @@ public static class AgentSelfCheck
             return Skip("etw", "не Windows");
         }
 
+        // права проверяем заранее: под администратором любой сбой — поломка, а не «нет прав»
+        if (!Environment.IsPrivilegedProcess)
+        {
+            return Skip("etw", "нужны права администратора");
+        }
+
         const string session = "MkFw-SelfCheck-ETW";
         Microsoft.Diagnostics.Tracing.Session.TraceEventSession? s = null;
         try
@@ -303,15 +312,6 @@ public static class AgentSelfCheck
             }
 
             return Ok("etw", "событий " + got);
-        }
-        catch (UnauthorizedAccessException ex)
-        {
-            return Skip("etw", "нет прав: " + ex.Message);
-        }
-        catch (Exception ex) when (ex.Message.Contains("Access", StringComparison.OrdinalIgnoreCase)
-                                   || ex.Message.Contains("отказано", StringComparison.OrdinalIgnoreCase))
-        {
-            return Skip("etw", "нет прав: " + ex.Message);
         }
         finally
         {
@@ -341,7 +341,8 @@ public static class AgentSelfCheck
                 : Skip("linux-firewalld", "firewalld не запущен или не установлен");
         }
 
-        return string.IsNullOrWhiteSpace(snap.Firewall.DetailJson) || !snap.Firewall.DetailJson.Contains("defaultZone", StringComparison.Ordinal)
+        var detail = snap.Firewall.DetailJson ?? "";
+        return !detail.Contains("\"defaultZone\":\"", StringComparison.Ordinal)
             ? Fail("linux-firewalld", "нет зон")
             : Ok("linux-firewalld", "правил " + (snap.Firewall.Rules?.Count ?? 0));
     }
