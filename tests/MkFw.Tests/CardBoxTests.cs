@@ -7,6 +7,7 @@ using MkFw.Server.Agents.Apply;
 using MkFw.Server.Auth;
 using MkFw.Server.Data;
 using MkFw.Server.Data.Entities;
+using MkFw.Server.Settings;
 using MkFw.Server.Users;
 
 namespace MkFw.Tests;
@@ -116,42 +117,79 @@ public sealed class CardBoxTests(MkFwWebApplicationFactory factory) : IClassFixt
         Assert.Empty((await groups.GetAsync(g.Id))!.StaticHostIds);
     }
 
+    /// <summary>Настройка «Входящие: как есть» на Windows: по умолчанию ничего, иначе предупреждение или отказ.</summary>
     [Fact]
-    public async Task Отклонённый_политикой_режим_не_сохраняется_следующим_хостом()
+    public async Task Windows_как_есть_ведёт_себя_по_настройке()
     {
-        var blocked = await AddHostAsync(OsFamily.Windows);
+        var win = await AddHostAsync(OsFamily.Windows);
         var next = await AddHostAsync(OsFamily.Linux);
         await using (var scope = factory.Services.CreateAsyncScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<MkFwDbContext>();
             db.HostStates.Add(new HostState
             {
-                HostId = blocked,
+                HostId = win,
                 Backend = "WindowsFirewall",
                 RulesHash = "",
-                PortsJson = "[]",
                 PortsHash = "",
+                PortsJson = """[{"protocol":"TCP","address":"0.0.0.0","port":445},{"protocol":"TCP","address":"127.0.0.1","port":5555}]""",
                 RulesJson = JsonSerializer.Serialize(
-                    new FirewallPayload { DetailJson = "{\"gpoBlocksLocalRules\":true}" },
+                    new FirewallPayload { DetailJson = """{"profiles":{"Domain":{"enabled":true},"Public":{"enabled":false}}}""" },
                     new JsonSerializerOptions(JsonSerializerDefaults.Web)),
             });
             await db.SaveChangesAsync();
         }
 
-        await using (var scope = factory.Services.CreateAsyncScope())
+        async Task SetAsync(string value)
         {
-            var apply = scope.ServiceProvider.GetRequiredService<HostApplyService>();
-            await Assert.ThrowsAsync<InvalidOperationException>(() =>
-                apply.SetModeAsync(blocked, HostMode.Enforce, "admin", UserRole.Admin));
-            await apply.SetModeAsync(next, HostMode.Enforce, "admin", UserRole.Admin);
+            await using var scope = factory.Services.CreateAsyncScope();
+            await scope.ServiceProvider.GetRequiredService<ISettingsService>()
+                .SetAsync(SettingRegistry.ApplyWindowsAsIsKey, value, "admin", UserRole.Admin);
         }
 
-        await using var check = factory.Services.CreateAsyncScope();
-        var hosts = check.ServiceProvider.GetRequiredService<MkFwDbContext>().Hosts.AsNoTracking();
-        Assert.Equal(HostMode.MonitorOnly, (await hosts.SingleAsync(h => h.Id == blocked)).Mode);
-        Assert.Equal(HostMode.Enforce, (await hosts.SingleAsync(h => h.Id == next)).Mode);
-    }
+        async Task<IReadOnlyList<string>> WarningsAsync()
+        {
+            await using var scope = factory.Services.CreateAsyncScope();
+            return (await scope.ServiceProvider.GetRequiredService<HostApplyService>().PreviewAsync(win)).Warnings;
+        }
 
+        // по умолчанию — только про включённый файрвол Windows
+        Assert.Contains("включён (Домен)", Assert.Single(await WarningsAsync()), StringComparison.Ordinal);
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => SetAsync("иначе"));
+        try
+        {
+            await SetAsync(WindowsAsIsBehavior.Warn);
+            var ports = (await WarningsAsync())[1];
+            Assert.Contains("TCP 445", ports, StringComparison.Ordinal);
+            Assert.DoesNotContain("5555", ports, StringComparison.Ordinal);
+
+            await SetAsync(WindowsAsIsBehavior.Require);
+            await using (var scope = factory.Services.CreateAsyncScope())
+            {
+                var apply = scope.ServiceProvider.GetRequiredService<HostApplyService>();
+                await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                    apply.SetModeAsync(win, HostMode.Enforce, "admin", UserRole.Admin));
+                // отказ одному хосту не сохраняется вместе со следующим; Linux настройка не касается
+                await apply.SetModeAsync(next, HostMode.Enforce, "admin", UserRole.Admin);
+            }
+
+            await using (var check = factory.Services.CreateAsyncScope())
+            {
+                var hosts = check.ServiceProvider.GetRequiredService<MkFwDbContext>().Hosts.AsNoTracking();
+                Assert.Equal(HostMode.MonitorOnly, (await hosts.SingleAsync(h => h.Id == win)).Mode);
+                Assert.Equal(HostMode.Enforce, (await hosts.SingleAsync(h => h.Id == next)).Mode);
+            }
+
+            await using var ok = factory.Services.CreateAsyncScope();
+            var again = ok.ServiceProvider.GetRequiredService<HostApplyService>();
+            await again.SetInboundDefaultAsync(win, InboundDefault.DenyEverywhere, "admin", UserRole.Admin);
+            await again.SetModeAsync(win, HostMode.Enforce, "admin", UserRole.Admin);
+        }
+        finally
+        {
+            await SetAsync(WindowsAsIsBehavior.None);
+        }
+    }
     private static HostGroupDraft Draft(OsFamily os, IReadOnlyList<Guid> hosts) =>
         new("box-" + Guid.NewGuid().ToString("N")[..8], null, 0, os, null, null, null, null, hosts, []);
 

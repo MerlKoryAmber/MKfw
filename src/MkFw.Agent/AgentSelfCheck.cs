@@ -33,6 +33,7 @@ public static class AgentSelfCheck
             if (OperatingSystem.IsWindows())
             {
                 results.Add(RunOne("com-firewall", CheckWindowsCom));
+                results.Add(RunOne("wfp", CheckWfp));
                 results.Add(RunOne("wmi-profile", CheckWmiProfile));
                 results.Add(RunOne("wmi-rule", CheckWmiRule));
                 results.Add(RunOne("ports", CheckWindowsPorts));
@@ -44,6 +45,7 @@ public static class AgentSelfCheck
             else if (OperatingSystem.IsLinux())
             {
                 results.Add(Skip("com-firewall", "пункт только для Windows"));
+                results.Add(Skip("wfp", "пункт только для Windows"));
                 results.Add(Skip("wmi-profile", "пункт только для Windows"));
                 results.Add(Skip("wmi-rule", "пункт только для Windows"));
                 results.Add(Skip("ports", "пункт только для Windows"));
@@ -213,13 +215,14 @@ public static class AgentSelfCheck
             return Skip("com-firewall", "не Windows");
         }
 
-        // те же вызовы, что в работе: профили и полный снимок правил
-        var profiles = new ComWindowsFirewall().GetProfiles();
-        var rules = WindowsFirewallReader.Collect(null).Firewall.Rules ?? [];
-        var total = ComWindowsFirewall.CountRules();
-        if (profiles.Count != 3 || total <= 0 || rules.Count != total)
+        // те же вызовы, что в работе: полный снимок с профилями
+        var payload = WindowsFirewallReader.Collect(null).Firewall;
+        var rules = (payload.Rules ?? []).Where(r => r.ProfileOrZone != WindowsFirewallReader.WfpZone).ToList();
+        var total = LegacyWindowsRules.CountAll();
+        var profiles = payload.DetailJson?.Split("\"defaultInbound\"").Length - 1;
+        if (profiles != 3 || total <= 0 || rules.Count != total)
         {
-            return Fail("com-firewall", "профилей " + profiles.Count + ", прочитано правил " + rules.Count + " из " + total);
+            return Fail("com-firewall", "профилей " + profiles + ", прочитано правил " + rules.Count + " из " + total);
         }
 
         var named = rules.Count(r => !string.IsNullOrWhiteSpace(r.Name));
@@ -228,6 +231,24 @@ public static class AgentSelfCheck
         return named == 0 || ports == 0 || known == 0
             ? Fail("com-firewall", "поля правил не читаются: имён " + named + ", портов " + ports + ", действий " + known)
             : Ok("com-firewall", "профилей 3, правил " + total + ", с именем " + named + ", с портами " + ports);
+    }
+
+    private static CheckResult CheckWfp()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return Skip("wfp", "не Windows");
+        }
+
+        if (!Environment.IsPrivilegedProcess)
+        {
+            return Skip("wfp", "нужны права администратора");
+        }
+
+        var all = WfpPacketFilter.CountAll();
+        return all > 0
+            ? Ok("wfp", "фильтров " + all + ", своих " + new WfpPacketFilter().List().Count)
+            : Fail("wfp", "фильтров 0");
     }
 
     private static CheckResult CheckWmiProfile()

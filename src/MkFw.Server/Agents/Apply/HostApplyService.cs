@@ -160,18 +160,6 @@ public sealed partial class HostApplyService(
             return;
         }
 
-        // Enforce — блок при GPO на Windows; до правки хоста: иначе следующий SaveChanges в этом же
-        // контексте молча сохранил бы отклонённый режим
-        if (mode == HostMode.Enforce)
-        {
-            var gpo = await GetWindowsGpoBlockAsync(hostId, ct).ConfigureAwait(false);
-            if (gpo.Blocked)
-            {
-                throw new InvalidOperationException(gpo.ReasonRu
-                    ?? "Локальные правила файрвола запрещены групповой политикой домена");
-            }
-        }
-
         var (oldMode, oldInherited) = (host.Mode, host.ModeInherited);
         var before = AuditDisplay.ModeRu(host.Mode);
         host.ModeInherited = false;

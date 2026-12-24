@@ -28,13 +28,6 @@ public sealed partial class HostApplyService
             throw new InvalidOperationException("Сначала включите режим «Применять».");
         }
 
-        var gpo = await GetWindowsGpoBlockAsync(hostId, ct).ConfigureAwait(false);
-        if (gpo.Blocked)
-        {
-            throw new InvalidOperationException(gpo.ReasonRu
-                ?? "Локальные правила файрвола запрещены групповой политикой домена");
-        }
-
         return await RequestApplyCoreAsync(host, actorLogin, ct, auditAfterFactory).ConfigureAwait(false);
     }
 
@@ -45,6 +38,16 @@ public sealed partial class HostApplyService
         Func<long, string>? auditAfterFactory = null)
     {
         var cfg = await effective.ResolveAsync(host, ct).ConfigureAwait(false);
+        if (host.OsFamily == OsFamily.Windows
+            && cfg.InboundDefault == InboundDefault.AsIs
+            && await settings.GetStringAsync(SettingRegistry.ApplyWindowsAsIsKey, ct).ConfigureAwait(false)
+            == WindowsAsIsBehavior.Require)
+        {
+            throw new InvalidOperationException(
+                "Для Windows выберите «Входящие по умолчанию»: запретить из своей подсети или отовсюду. " +
+                "Вариант «Как есть» запрещён в «Настройки → Применение».");
+        }
+
         var own = await GetOwnSubnetsAsync(host.Id, ct).ConfigureAwait(false);
         var input = await BuildCompileInputAsync(host, cfg, own, ct).ConfigureAwait(false);
         var compiled = DesiredStateCompiler.Compile(input);

@@ -47,10 +47,10 @@
                 </tbody>
             </table>
         </div>
-        @if (FirewalldWarnings.Count > 0)
+        @if (Warnings.Count > 0)
         {
             <div style="margin-top:12px;">
-                @foreach (var w in FirewalldWarnings)
+                @foreach (var w in Warnings)
                 {
                     <p class="form-error">@w</p>
                 }
@@ -81,61 +81,13 @@
                 </table>
             </div>
         }
-        @if (IsWindows && ProfilesNow.Count > 0)
+        @if (IsWindows)
         {
-            <h4 style="margin-top:12px;">Профили Windows</h4>
-            <div class="table-wrap">
-                <table class="data-table">
-                    <thead>
-                        <tr>
-                            <th>Профиль</th>
-                            <th>Сейчас</th>
-                            <th>Станет</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                    @for (var i = 0; i < ProfilesNow.Count; i++)
-                    {
-                        var now = ProfilesNow[i];
-                        var after = i < ProfilesAfter.Count ? ProfilesAfter[i] : now;
-                        <tr>
-                            <td>@ProfileRu(now.Name)</td>
-                            <td>@ProfileStateRu(now)</td>
-                            <td>@ProfileStateRu(after)</td>
-                        </tr>
-                    }
-                    </tbody>
-                </table>
-            </div>
-        }
-        @if (IsWindows && WindowsRules.Count > 0)
-        {
-            <h4 style="margin-top:12px;">Правила Windows</h4>
-            <div class="table-wrap">
-                <table class="data-table">
-                    <thead>
-                        <tr>
-                            <th>Имя</th>
-                            <th>Действие</th>
-                            <th>Протокол</th>
-                            <th>Порты</th>
-                            <th>Адреса</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                    @foreach (var wr in WindowsRules)
-                    {
-                        <tr>
-                            <td>@wr.Name</td>
-                            <td>@(wr.Action == "Block" ? "Запретить" : "Разрешить")</td>
-                            <td>@wr.Protocol</td>
-                            <td>@(wr.LocalPorts ?? "—")</td>
-                            <td>@(string.IsNullOrWhiteSpace(wr.RemoteAddresses) || wr.RemoteAddresses == "*" ? "любой" : wr.RemoteAddresses)</td>
-                        </tr>
-                    }
-                    </tbody>
-                </table>
-            </div>
+            <p class="field-hint">Правила действуют сверху вниз: срабатывает первое подошедшее. Всегда разрешены сервер управления, соединения хоста с самим собой, получение адреса по DHCP, служебные ICMP и поиск соседей IPv6.</p>
+            @if (Profiles.Count > 0)
+            {
+                <p class="field-hint">Файрвол Windows: @string.Join(", ", Profiles.Select(p => $"{p.NameRu} — {(p.Enabled ? "включён" : "выключен")}")).</p>
+            }
         }
         @if (!IsWindows && !string.IsNullOrWhiteSpace(NftText))
         {
@@ -150,11 +102,9 @@
 @code {
     [Parameter] public CompileResult? Preview { get; set; }
     [Parameter] public EffectiveHostConfig? Effective { get; set; }
-    [Parameter] public IReadOnlyList<string> FirewalldWarnings { get; set; } = [];
+    [Parameter] public IReadOnlyList<string> Warnings { get; set; } = [];
     [Parameter] public IReadOnlyList<ContainerPortPreview> ContainerPorts { get; set; } = [];
-    [Parameter] public IReadOnlyList<WindowsProfilePreview> ProfilesNow { get; set; } = [];
-    [Parameter] public IReadOnlyList<WindowsProfilePreview> ProfilesAfter { get; set; } = [];
-    [Parameter] public IReadOnlyList<WindowsFirewallRuleSpec> WindowsRules { get; set; } = [];
+    [Parameter] public IReadOnlyList<WindowsProfilePreview> Profiles { get; set; } = [];
     [Parameter] public string? NftText { get; set; }
     [Parameter] public bool IsWindows { get; set; }
 
@@ -223,20 +173,4 @@
         "inbound-default" => "Входящие по умолчанию",
         _ => kind,
     };
-
-    private static string ProfileRu(string name) => name switch
-    {
-        "Domain" => "Домен",
-        "Private" => "Частный",
-        "Public" => "Общий",
-        _ => name,
-    };
-
-    private static string ProfileStateRu(WindowsProfilePreview p)
-    {
-        var on = p.Enabled ? "вкл" : "выкл";
-        var inn = string.Equals(p.DefaultInbound, "Block", StringComparison.OrdinalIgnoreCase) ? "вход запрещён" : "вход разрешён";
-        var outb = string.Equals(p.DefaultOutbound, "Block", StringComparison.OrdinalIgnoreCase) ? "выход запрещён" : "выход разрешён";
-        return $"{on}, {inn}, {outb}";
-    }
 }

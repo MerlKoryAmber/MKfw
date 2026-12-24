@@ -36,6 +36,7 @@ public static class SettingRegistry
     public const string ApplyManagementAddressesKey = "apply.management_addresses";
     public const string ApplyManagementPortsKey = "apply.management_ports";
     public const string ApplyManagementPortsWindowsKey = "apply.management_ports_windows";
+    public const string ApplyWindowsAsIsKey = "apply.windows_as_is";
     public const string ApplyConfirmWindowSecondsKey = "apply.confirm_window_seconds";
     public const string RolloutBatchSizeKey = "rollout.batch_size";
     public const string RolloutHostTimeoutSecondsKey = "rollout.host_timeout_seconds";
@@ -592,6 +593,25 @@ public static class SettingRegistry
         DefaultValue = ApplyManagementPortsWindowsDefault,
     };
 
+    public static readonly SettingDefinition ApplyWindowsAsIs = new()
+    {
+        Key = ApplyWindowsAsIsKey,
+        GroupKey = "apply",
+        GroupNameRu = "Применение",
+        GroupOrder = 40,
+        Order = 27,
+        DisplayNameRu = "Windows: если выбрано «Входящие: как есть»",
+        DescriptionRu = "Агент выключает файрвол Windows, поэтому при «Как есть» открыто всё, что не запрещено правилами. Предупреждение и список портов показываются в карточке хоста; «Не применять» не даёт отправить такой набор.",
+        ValueType = SettingValueType.String,
+        DefaultValue = Agents.Apply.WindowsAsIsBehavior.None,
+        Choices =
+        [
+            new(Agents.Apply.WindowsAsIsBehavior.None, "Ничего не делать"),
+            new(Agents.Apply.WindowsAsIsBehavior.Warn, "Предупреждать и показывать открытые порты"),
+            new(Agents.Apply.WindowsAsIsBehavior.Require, "Не применять, пока не выбран запрет входящих"),
+        ],
+    };
+
     public static readonly SettingDefinition ApplyConfirmWindowSeconds = new()
     {
         Key = ApplyConfirmWindowSecondsKey,
@@ -923,6 +943,7 @@ public static class SettingRegistry
             [ApplyManagementAddresses.Key] = ApplyManagementAddresses,
             [ApplyManagementPorts.Key] = ApplyManagementPorts,
             [ApplyManagementPortsWindows.Key] = ApplyManagementPortsWindows,
+            [ApplyWindowsAsIs.Key] = ApplyWindowsAsIs,
             [ApplyConfirmWindowSeconds.Key] = ApplyConfirmWindowSeconds,
             [RolloutBatchSize.Key] = RolloutBatchSize,
             [RolloutHostTimeoutSeconds.Key] = RolloutHostTimeoutSeconds,

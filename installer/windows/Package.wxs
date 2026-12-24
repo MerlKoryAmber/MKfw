@@ -89,7 +89,16 @@
                   HideTarget="yes"
                   Return="check" />
 
+    <!-- Удаление агента (не обновление): вернуть файрвол Windows, снять свои фильтры. Сбой не держит удаление. -->
+    <CustomAction Id="CleanupAgent"
+                  FileRef="AgentExeFile"
+                  ExeCommand="cleanup"
+                  Execute="deferred"
+                  Impersonate="no"
+                  Return="ignore" />
+
     <InstallExecuteSequence>
+      <Custom Action="CleanupAgent" After="StopServices" Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
       <!-- Без свойств (обновление поверх) — CA не вызывается, конфиг и сертификат сохраняются. -->
       <Custom Action="ConfigureAgent" Before="StartServices" Condition="SERVER AND CA_FINGERPRINT AND TOKEN AND SERVER &lt;&gt; &quot;__MKFW_SERVER__&quot; AND NOT REMOVE" />
     </InstallExecuteSequence>

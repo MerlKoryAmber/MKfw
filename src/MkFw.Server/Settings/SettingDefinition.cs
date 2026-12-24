@@ -1,5 +1,7 @@
 namespace MkFw.Server.Settings;
 
+public sealed record SettingChoice(string Value, string NameRu);
+
 public sealed class SettingDefinition
 {
     public required string Key { get; init; }
@@ -25,6 +27,9 @@ public sealed class SettingDefinition
     public double? Max { get; init; }
 
     public required string DefaultValue { get; init; }
+
+    /// <summary>Фиксированный выбор: в панели — список, другое значение не принимается.</summary>
+    public IReadOnlyList<SettingChoice> Choices { get; init; } = [];
 
     /// <summary>Не показывать в общем цикле Settings.razor (кастомный UI, напр. таблица сопоставления).</summary>
     public bool CustomUi { get; init; }

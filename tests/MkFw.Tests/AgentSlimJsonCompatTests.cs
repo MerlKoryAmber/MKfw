@@ -143,8 +143,8 @@ public class AgentSlimJsonCompatTests
         try
         {
             File.WriteAllText(Path.Combine(dir, "applied-rules.json"), "{ это не json");
-            var fw = new FakeWin();
-            var applier = new WindowsFirewallApplier(fw, new AppliedRulesStore(dir));
+            var fw = new Stage4WindowsApplyTests.FakeFilter();
+            var applier = new WindowsApplier(fw, null!, new AppliedRulesStore(dir), () => { });
             var outcome = await applier.ApplyAsync(
                 AgentHashBaselines.SampleDesired(),
                 "Enforce",
@@ -153,7 +153,7 @@ public class AgentSlimJsonCompatTests
                 () => new HttpClient { BaseAddress = new Uri("https://10.0.0.5:8444/") });
             Assert.Equal(nameof(ApplyResultStatus.Rejected), outcome.Status);
             Assert.Contains("повреждено", outcome.ErrorRu, StringComparison.Ordinal);
-            Assert.Equal(0, fw.ReplaceCalls);
+            Assert.Empty(fw.Installed);
         }
         finally
         {
@@ -190,26 +190,10 @@ public class AgentSlimJsonCompatTests
         CompiledFirewallRule v => AgentJson.SerializeApi(v),
         ApplyResultRequest v => AgentJson.SerializeApi(v),
         ConfirmRequest v => AgentJson.SerializeApi(v),
-        WindowsFirewallRuleSpec v => AgentJson.SerializeApi(v),
-        List<WindowsFirewallRuleSpec> v => AgentJson.SerializeApi(v),
-        WindowsProfileState v => AgentJson.SerializeApi(v),
+        WfpFilterSpec v => AgentJson.SerializeApi(v),
         _ => throw new InvalidOperationException("нет сериализации: " + sample.GetType().FullName),
     };
 
     private static string SerializeState(AgentStateRequest v) =>
         JsonSerializer.Serialize(v, AgentJson.TypeInfo<AgentStateRequest>(AgentJson.State));
-
-    private sealed class FakeWin : IWindowsFirewall
-    {
-        public bool LocalRulesBlockedByGpo => false;
-        public string? GpoBlockReasonRu => null;
-        public int ReplaceCalls { get; private set; }
-        public IReadOnlyList<WindowsProfileState> GetProfiles() => [];
-        public void SetProfiles(IReadOnlyList<WindowsProfileState> profiles) { }
-        public void ApplyTransparentEnable(IReadOnlyList<WindowsProfileState> current) { }
-        public IReadOnlyList<WindowsFirewallRuleSpec> ListMkFwRules() => [];
-        public void ReplaceMkFwRules(IReadOnlyList<WindowsFirewallRuleSpec> rules) => ReplaceCalls++;
-        public void RemoveMkFwRules() { }
-        public bool AnyProfileDefaultInboundBlock() => false;
-    }
 }

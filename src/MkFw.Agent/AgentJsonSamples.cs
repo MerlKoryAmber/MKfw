@@ -145,33 +145,17 @@ public static class AgentJsonSamples
         yield return AgentHashBaselines.SampleDesired().Rules[0];
         yield return new ApplyResultRequest { Version = 1, Status = "Applied", Error = null, AppliedHash = "h" };
         yield return new ConfirmRequest { Version = 1, Hash = "h" };
-        yield return new WindowsFirewallRuleSpec
+        yield return new WfpFilterSpec
         {
-            Name = "MKFW-1",
-            Description = "кириллица",
-            Action = "Block",
-            Protocol = "TCP",
-            LocalPorts = "22",
-            RemoteAddresses = "10.0.0.0/8",
-        };
-        yield return new List<WindowsFirewallRuleSpec>
-        {
-            new()
-            {
-                Name = "MKFW-1",
-                Description = "d",
-                Action = "Allow",
-                Protocol = "TCP",
-                LocalPorts = "80",
-            },
-        };
-        yield return new WindowsProfileState
-        {
-            Name = "Public",
-            ProfileBit = 4,
-            Enabled = true,
-            DefaultInbound = "Allow",
-            DefaultOutbound = "Allow",
+            Name = "MKFW 001 кириллица",
+            Allow = true,
+            V6 = true,
+            Protocol = 6,
+            PortFrom = 8000,
+            PortTo = 8100,
+            RemotePort = 53,
+            Remote = "fd00::/8",
+            Loopback = true,
         };
         yield return AppliedRulesStore.FromNft(3, "hash-тест", "table inet mkfw {}");
         yield return new AppliedRulesStore.Transaction

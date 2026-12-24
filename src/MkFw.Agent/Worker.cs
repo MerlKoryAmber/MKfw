@@ -24,6 +24,8 @@ public sealed class Worker(
     private AgentUpdater? _updater;
     /// <summary>1 — идёт подготовка/скачивание обновления (опрос и apply не блокируются).</summary>
     private int _updateBusy;
+    /// <summary>Последнее отправленное «правила не действуют»: повторяем серверу только перемены.</summary>
+    private string? _reportedBroken;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -63,9 +65,8 @@ public sealed class Worker(
             }
             else if (OperatingSystem.IsWindows())
             {
-                var applier = new Apply.WindowsFirewallApplier(
-                    new Apply.ComWindowsFirewall(), store, logger);
-                applier.EnsureAppliedAtStartup();
+                _ = CreateWindowsApplier(store, dataDir).EnsureApplied();
+                TurnOffWindowsFirewall(dataDir);
             }
         }
         catch (Exception ex)
@@ -392,7 +393,7 @@ public sealed class Worker(
         }
         else if (OperatingSystem.IsWindows())
         {
-            applier = new Apply.WindowsFirewallApplier(new Apply.ComWindowsFirewall(), store, logger);
+            applier = CreateWindowsApplier(store, dataDir);
         }
 
         if (applier is null)
@@ -412,6 +413,14 @@ public sealed class Worker(
             var cleared = applier.ClearAll();
             await PostApplyResultAsync(http, cleared, ct).ConfigureAwait(false);
             return;
+        }
+
+        if (applier is Apply.WindowsApplier windows && windows.EnsureApplied() is { } state
+            && state.ErrorRu != _reportedBroken)
+        {
+            // правила перестали действовать или снова действуют — «Применено» в панели не должно врать
+            await PostApplyResultAsync(http, state, ct).ConfigureAwait(false);
+            _reportedBroken = state.ErrorRu;
         }
 
         if (poll.DesiredVersion <= 0
@@ -466,6 +475,24 @@ public sealed class Worker(
                 desired, poll.Mode, opts.ServerUrl, dataDir, CreateConfirmClient, ct)
             .ConfigureAwait(false);
         await PostApplyResultAsync(http, outcome, ct).ConfigureAwait(false);
+    }
+
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private Apply.WindowsApplier CreateWindowsApplier(Apply.AppliedRulesStore store, string dataDir) =>
+        new(new Apply.WfpPacketFilter(), new Apply.WindowsFirewallPolicy(dataDir), store, Apply.LegacyWindowsRules.Remove, logger);
+
+    /// <summary>Сразу при установке и при каждом старте (решение владельца 25.12.2026, ADR-0008).</summary>
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private void TurnOffWindowsFirewall(string dataDir)
+    {
+        try
+        {
+            new Apply.WindowsFirewallPolicy(dataDir).TurnOff();
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Файрвол Windows не выключен локальной политикой");
+        }
     }
 
     private static async Task PostApplyResultAsync(

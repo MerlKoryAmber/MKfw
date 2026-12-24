@@ -1,5 +1,3 @@
-using MkFw.Contracts.Apply;
-
 namespace MkFw.Agent.Apply;
 
 /// <summary>Учёт подтверждённого nft-набора на диске агента. Атомарная запись + .bak.</summary>
@@ -17,11 +15,11 @@ public sealed class AppliedRulesStore(string dataDir)
         /// <summary>Подтверждённый текст nft (ADR-0005).</summary>
         public string? NftRuleset { get; set; }
 
-        /// <summary>JSON правил Windows (группа MKFW).</summary>
-        public string? WindowsRulesJson { get; set; }
+        /// <summary>Фильтры WFP в порядке срабатывания (ADR-0008).</summary>
+        public List<WfpFilterSpec> WindowsFilters { get; set; } = [];
 
-        /// <summary>Состояние профилей до «прозрачного» включения (для отката).</summary>
-        public List<WindowsProfileState> WindowsProfiles { get; set; } = [];
+        /// <summary>Устарело (правила файрвола Windows до 0.16.0) — только чтобы узнать старый набор и снять его.</summary>
+        public string? WindowsRulesJson { get; set; }
 
         /// <summary>Устарело (rich rules r1–4) — для одноразовой уборки.</summary>
         public List<string> ZoneRichRules { get; set; } = [];
@@ -123,7 +121,7 @@ public sealed class AppliedRulesStore(string dataDir)
         snap.ZoneRichRules ??= [];
         snap.ForwardRichRules ??= [];
         snap.PolicyRichRules ??= [];
-        snap.WindowsProfiles ??= [];
+        snap.WindowsFilters ??= [];
     }
 
     /// <summary>Есть наследие rich rules / mkfw-forward.</summary>
@@ -255,23 +253,16 @@ public sealed class AppliedRulesStore(string dataDir)
             ForwardRichRules = [],
             PolicyRichRules = [],
             ForwardPolicyPresent = false,
-            WindowsProfiles = [],
         };
 
     public static Snapshot FromWindows(
         long version,
         string hash,
-        string windowsRulesJson,
-        IReadOnlyList<WindowsProfileState> profiles) =>
+        List<WfpFilterSpec> filters) =>
         new()
         {
             Version = version,
             Hash = hash,
-            WindowsRulesJson = windowsRulesJson,
-            WindowsProfiles = profiles.ToList(),
-            ZoneRichRules = [],
-            ForwardRichRules = [],
-            PolicyRichRules = [],
-            ForwardPolicyPresent = false,
+            WindowsFilters = filters,
         };
 }

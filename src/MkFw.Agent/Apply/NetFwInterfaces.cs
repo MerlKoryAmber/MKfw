@@ -14,10 +14,8 @@ namespace MkFw.Agent.Apply;
 public static class NetFwCom
 {
     public static readonly Guid ClsidPolicy2 = new("E2B3C97F-6AE1-41AC-817A-F6F92166D7DD");
-    public static readonly Guid ClsidRule = new("2C5BC43E-3369-4C33-AB0C-BE9469677AF4");
 
     private static readonly Guid IidPolicy2 = new("98325047-C671-4174-8D81-DEFCD3F03186");
-    private static readonly Guid IidRule = new("AF230D27-BABA-4E42-ACED-F524F22CFCE2");
     private const uint ClsctxInprocServer = 1;
 
     /// <summary>REGDB_E_CLASSNOTREG: компонента файрвола на этой Windows нет.</summary>
@@ -26,10 +24,6 @@ public static class NetFwCom
     [SupportedOSPlatform("windows")]
     public static INetFwPolicy2 CreatePolicy() =>
         Create<INetFwPolicy2>(ClsidPolicy2, IidPolicy2, "HNetCfg.FwPolicy2");
-
-    [SupportedOSPlatform("windows")]
-    public static INetFwRule CreateRule() =>
-        Create<INetFwRule>(ClsidRule, IidRule, "HNetCfg.FwRule");
 
     [SupportedOSPlatform("windows")]
     private static T Create<T>(Guid clsid, Guid iid, string name)

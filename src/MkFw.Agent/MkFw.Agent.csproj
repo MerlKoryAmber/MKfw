@@ -5,6 +5,7 @@
     <OutputType>Exe</OutputType>
     <EnableConfigurationBindingGenerator>true</EnableConfigurationBindingGenerator>
     <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
     <!-- Обрезка только на publish: обычная сборка и тесты идут без trim. -->
     <PublishTrimmed>true</PublishTrimmed>

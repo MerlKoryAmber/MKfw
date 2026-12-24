@@ -1,387 +1,242 @@
 using System.Net;
-using System.Net.Http;
-using System.Text.Json;
+using MkFw.Agent;
 using MkFw.Agent.Apply;
 using MkFw.Contracts.Apply;
 using MkFw.Server.Agents.Monitoring;
 
 namespace MkFw.Tests;
 
+/// <summary>Windows: набор ставится в WFP сверху вниз (ADR-0008).</summary>
 public class Stage4WindowsApplyTests
 {
-    private static readonly JsonSerializerOptions JsonOptions = new()
+    private const string Server = "10.0.0.10";
+
+    /// <summary>В файрволе Windows это открывало 22 всем: запрет вырезал порт для любых адресов.</summary>
+    [Fact]
+    public void Разрешение_одному_адресу_не_открывает_порт_остальным()
     {
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        PropertyNameCaseInsensitive = true,
-    };
+        var set = Filters(InboundDefaultKind.DenyEverywhere,
+            Rule(RuleAction.Allow, "22", "10.0.0.7"), Rule(RuleAction.Allow, "22", "192.0.2.4"));
+
+        Assert.True(Passes(set, WfpRuleSet.Tcp, 22, "10.0.0.7"));
+        Assert.True(Passes(set, WfpRuleSet.Tcp, 22, "192.0.2.4"));
+        Assert.False(Passes(set, WfpRuleSet.Tcp, 22, "10.0.0.8"));
+        Assert.False(Passes(set, WfpRuleSet.Tcp, 22, "198.51.100.1"));
+        Assert.False(Passes(set, WfpRuleSet.Tcp, 22, "2001:db8::1"));
+        Assert.False(Passes(set, WfpRuleSet.Tcp, 445, "10.0.0.7"));
+    }
 
     [Fact]
-    public void Builder_deny_subnet_plus_allows_emits_tcp_complement_udp_all_icmp()
+    public void Действует_верхнее_правило()
     {
-        var compiled = DesiredStateCompiler.Compile(new CompileInput
+        var allowFirst = Filters(InboundDefaultKind.AsIs,
+            Rule(RuleAction.Allow, "443", "10.0.0.7"), Rule(RuleAction.Deny, "443", "10.0.0.0/24"));
+        Assert.True(Passes(allowFirst, WfpRuleSet.Tcp, 443, "10.0.0.7"));
+        Assert.False(Passes(allowFirst, WfpRuleSet.Tcp, 443, "10.0.0.8"));
+        Assert.True(Passes(allowFirst, WfpRuleSet.Tcp, 443, "10.0.1.8"));
+
+        var denyFirst = Filters(InboundDefaultKind.AsIs,
+            Rule(RuleAction.Deny, "443", "10.0.0.0/24"), Rule(RuleAction.Allow, "443", "10.0.0.7"));
+        Assert.False(Passes(denyFirst, WfpRuleSet.Tcp, 443, "10.0.0.7"));
+    }
+
+    [Fact]
+    public void Запрет_своей_подсети_не_трогает_другие()
+    {
+        var set = Filters(InboundDefaultKind.DenyOwnSubnet, Rule(RuleAction.Allow, "8000-8100", "10.0.0.0/24"));
+        Assert.True(Passes(set, WfpRuleSet.Tcp, 8050, "10.0.0.8"));
+        Assert.False(Passes(set, WfpRuleSet.Tcp, 8101, "10.0.0.8"));
+        Assert.False(Passes(set, WfpRuleSet.Udp, 8050, "10.0.0.8"));
+        Assert.True(Passes(set, WfpRuleSet.Tcp, 445, "172.16.5.5"));
+    }
+
+    /// <summary>Вшитая защита: сервер управления проходит при любом наборе, даже если его запретили явно.</summary>
+    [Fact]
+    public void Сервер_управления_доступен_всегда()
+    {
+        var set = Filters(InboundDefaultKind.DenyEverywhere,
+            Rule(RuleAction.Deny, "8444", Server), Rule(RuleAction.Deny, "1-65535", null));
+        Assert.StartsWith("MKFW 001 Сервер управления", set[0].Name, StringComparison.Ordinal);
+        Assert.Equal(Server, set[0].Remote);
+        foreach (var port in new[] { 1, 22, 8444, 65535 })
         {
-            InboundDefault = InboundDefaultKind.DenyOwnSubnet,
-            HostRules =
-            [
-                new HostRuleDraft
-                {
-                    Order = 0,
-                    Direction = RuleDirection.In,
-                    Action = RuleAction.Allow,
-                    Protocol = RuleProtocol.Tcp,
-                    Ports = "22",
-                    RemoteAddresses = "10.0.0.0/24",
-                    Enabled = true,
-                },
-                new HostRuleDraft
-                {
-                    Order = 1,
-                    Direction = RuleDirection.In,
-                    Action = RuleAction.Allow,
-                    Protocol = RuleProtocol.Tcp,
-                    Ports = "3389",
-                    RemoteAddresses = "10.0.0.0/24",
-                    Enabled = true,
-                },
-                new HostRuleDraft
-                {
-                    Order = 2,
-                    Direction = RuleDirection.In,
-                    Action = RuleAction.Allow,
-                    Protocol = RuleProtocol.Tcp,
-                    Ports = "65010",
-                    RemoteAddresses = "10.0.0.0/24",
-                    Enabled = true,
-                },
-            ],
-            ManagementAddresses = ["10.0.0.5/32"],
-            ManagementPorts = ["22", "3389", "5985", "5986"],
-            OwnSubnets = ["10.0.0.0/24"],
-        });
-        Assert.True(compiled.Ok, compiled.ErrorRu);
-
-        var server = new ServerAccessGuard.ServerEndpoint([IPAddress.Parse("10.0.0.10")], 8444, false);
-        var guard = ServerAccessGuard.EnsureServerAccess(compiled.Rules, server);
-        Assert.True(guard.Ok, guard.ErrorRu);
-
-        var rules = WindowsRuleSetBuilder.Build(guard.AugmentedRules, new WindowsBuildContext
-        {
-            ServerAddresses = ["10.0.0.10"],
-        });
-
-        var tcp = rules.Where(r => r.Protocol == "TCP" && r.Action == "Block").ToList();
-        Assert.NotEmpty(tcp);
-        Assert.Contains(tcp, r => r.LocalPorts == "1-21,23-3388,3390-65009,65011-65535"
-                                  || (r.LocalPorts?.Contains("1-21", StringComparison.Ordinal) == true
-                                      && r.LocalPorts.Contains("65011-65535", StringComparison.Ordinal)));
-
-        // точная строка по ТЗ (management ports тоже вырезаны: 5985/5986)
-        var expectedTcp = PortSet.All();
-        expectedTcp.ExceptWith(PortSet.FromTokens(["22", "3389", "65010", "5985", "5986"]));
-        Assert.Contains(tcp, r => r.LocalPorts == expectedTcp.ToRangesString());
-
-        var udp = rules.Where(r => r.Protocol == "UDP" && r.Action == "Block").ToList();
-        Assert.NotEmpty(udp);
-        // порты управления — только TCP; UDP без UDP-разрешений = 1-65535
-        Assert.Contains(udp, r => r.LocalPorts == "1-65535");
-
-        Assert.Contains(rules, r => r.Protocol == "ICMPv4" && r.Action == "Block");
-
-        // сервер вырезан из адресов запрета
-        foreach (var r in rules.Where(x => x.Action == "Block"))
-        {
-            Assert.DoesNotContain("10.0.0.10", r.RemoteAddresses ?? "", StringComparison.Ordinal);
-            Assert.False(string.Equals(r.RemoteAddresses, "10.0.0.0/24", StringComparison.Ordinal),
-                "должен быть диапазон без сервера, не целый /24");
+            Assert.True(Passes(set, WfpRuleSet.Tcp, port, Server));
+            Assert.True(Passes(set, WfpRuleSet.Udp, port, Server));
         }
     }
 
     [Fact]
-    public void Builder_partial_allow_splits_deny_by_address()
+    public void Запрет_отовсюду_не_отрезает_хост_от_сети()
     {
-        var deny = new CompiledFirewallRule
+        var set = Filters(InboundDefaultKind.DenyEverywhere);
+        Assert.True(Passes(set, WfpRuleSet.Tcp, 5432, "127.0.0.1", loopback: true));
+        Assert.True(Passes(set, WfpRuleSet.Tcp, 5432, "::1", loopback: true));
+        Assert.True(Passes(set, WfpRuleSet.Udp, 68, "10.0.0.1", remotePort: 67));
+        Assert.True(Passes(set, WfpRuleSet.Udp, 546, "fe80::1", remotePort: 547));
+        Assert.True(Passes(set, WfpRuleSet.IcmpV6, 135, "fe80::1"));
+        Assert.True(Passes(set, WfpRuleSet.IcmpV6, 134, "fe80::1"));
+
+        Assert.False(Passes(set, WfpRuleSet.Udp, 68, "10.0.0.1", remotePort: 5000));
+        Assert.False(Passes(set, WfpRuleSet.Icmp, 8, "10.0.0.1"));
+        Assert.False(Passes(set, WfpRuleSet.IcmpV6, 128, "fe80::1"));
+    }
+
+    [Fact]
+    public void Набор_без_сервера_и_непонятное_правило_отклоняются()
+    {
+        Assert.Throws<InvalidOperationException>(() => WfpRuleSet.Build([]));
+        Assert.Throws<InvalidOperationException>(() => WfpRuleSet.Build(Compile(InboundDefaultKind.DenyEverywhere)));
+
+        CompiledFirewallRule Odd(string kind, int priority, string action, string proto) => new()
         {
-            Kind = "inbound-default",
-            Priority = -50,
-            Direction = "In",
-            Action = "Deny",
-            Protocol = "Any",
-            RemoteAddress = "10.0.0.0/24",
-            Family = "ipv4",
+            Kind = kind, Priority = priority, Direction = "In", Action = action, Protocol = proto, Family = "ipv4",
         };
-        var allow = new CompiledFirewallRule
-        {
-            Kind = "host",
-            Priority = -1000,
-            Direction = "In",
-            Action = "Allow",
-            Protocol = "Tcp",
-            Port = "443",
-            RemoteAddress = "10.0.0.50/32",
-            Family = "ipv4",
-        };
-
-        var rules = WindowsRuleSetBuilder.Build([deny, allow]);
-        var blocks = rules.Where(r => r.Action == "Block" && r.Protocol == "TCP").ToList();
-        Assert.True(blocks.Count >= 2, "ожидался split: регион allow и остаток");
-        Assert.Contains(blocks, b => b.LocalPorts?.Contains("443", StringComparison.Ordinal) != true
-                                     || b.RemoteAddresses?.Contains("10.0.0.50", StringComparison.Ordinal) == true);
+        var server = Odd("server", ApplyConstants.PriorityServer, "Allow", "Any");
+        Assert.Throws<InvalidOperationException>(() => WfpRuleSet.Build([server, Odd("host", -5, "Block", "Tcp")]));
+        Assert.Throws<InvalidOperationException>(() => WfpRuleSet.Build([server, Odd("host", -5, "Deny", "Sctp")]));
     }
 
     [Fact]
-    public void Builder_splits_when_over_1000_addresses()
+    public void Ключ_фильтра_меняется_с_местом_и_содержимым()
     {
-        // разреженные /32 (шаг 2) — не сливаются в один диапазон
-        var addrs = IpRangeSet.Empty(System.Net.Sockets.AddressFamily.InterNetwork);
-        for (var i = 0; i < 1005; i++)
-        {
-            var host = i * 2;
-            var a = (host / 256) % 256;
-            var b = host % 256;
-            Assert.True(IpRangeSet.TryFromCidr($"10.2.{a}.{b}/32", out var one, out _));
-            addrs.UnionWith(one);
-        }
-
-        var chunks = addrs.ToWindowsAddressChunks(1000);
-        Assert.True(chunks.Count >= 2, $"ожидалось ≥2 чанка, получено {chunks.Count}, ranges={addrs.RangeCount}");
-        Assert.All(chunks, c => Assert.True(c.Split(',').Length <= 1000));
+        var a = new WfpFilterSpec { Name = "x", Allow = true, Protocol = 6, PortFrom = 22, PortTo = 22 };
+        var b = new WfpFilterSpec { Name = "x", Allow = false, Protocol = 6, PortFrom = 22, PortTo = 22 };
+        Assert.Equal(a.Key(1), AgentJson.DeserializeApi<WfpFilterSpec>(AgentJson.SerializeApi(a))!.Key(1));
+        Assert.NotEqual(a.Key(1), a.Key(2));
+        Assert.NotEqual(a.Key(1), b.Key(1));
     }
 
     [Fact]
-    public void Guard_carves_server_from_deny_set()
+    public async Task Применение_ставит_набор_и_выключает_файрвол_Windows()
     {
-        var compiled = DesiredStateCompiler.Compile(new CompileInput
-        {
-            InboundDefault = InboundDefaultKind.DenyEverywhere,
-            HostRules = [],
-            ManagementAddresses = ["10.0.0.5/32"],
-            ManagementPorts = ["22", "3389"],
-            OwnSubnets = [],
-        });
-        Assert.True(compiled.Ok, compiled.ErrorRu);
-        var server = new ServerAccessGuard.ServerEndpoint([IPAddress.Parse("10.0.0.10")], 8444, false);
-        var guard = ServerAccessGuard.EnsureServerAccess(compiled.Rules, server);
-        Assert.True(guard.Ok, guard.ErrorRu);
-        Assert.Contains(guard.AugmentedRules, r => r.Kind == "server");
-
-        var win = WindowsRuleSetBuilder.Build(guard.AugmentedRules, new WindowsBuildContext
-        {
-            ServerAddresses = ["10.0.0.10"],
-        });
-        Assert.DoesNotContain(win, r => (r.RemoteAddresses ?? "").Contains("10.0.0.10", StringComparison.Ordinal));
+        using var t = new Rig();
+        var outcome = await t.ApplyAsync(1, confirm: true);
+        Assert.Equal(nameof(ApplyResultStatus.Applied), outcome.Status);
+        Assert.NotEmpty(t.Filter.Installed);
+        Assert.Equal(1, t.Policy.OffCalls);
+        Assert.Equal(1, t.LegacyRemoved);
+        Assert.Equal(t.Filter.Installed.Count, t.Store.Load().WindowsFilters.Count);
     }
 
     [Fact]
-    public void Guard_disabled_path_would_include_server_in_raw_deny()
+    public async Task Нет_подтверждения_возвращается_прежний_набор()
     {
-        // без Guard/builder carve сервер остаётся в «сыром» deny everywhere
-        var compiled = DesiredStateCompiler.Compile(new CompileInput
-        {
-            InboundDefault = InboundDefaultKind.DenyEverywhere,
-            HostRules = [],
-            ManagementAddresses = ["10.0.0.5/32"],
-            ManagementPorts = ["22"],
-            OwnSubnets = [],
-        });
-        Assert.True(compiled.Ok, compiled.ErrorRu);
-        var raw = WindowsRuleSetBuilder.Build(compiled.Rules); // без server carve
-        Assert.Contains(raw, r => r.Action == "Block" && (r.RemoteAddresses == "*" || r.RemoteAddresses is null));
-    }
+        using var t = new Rig();
+        Assert.Equal(nameof(ApplyResultStatus.RolledBack), (await t.ApplyAsync(1, confirm: false)).Status);
+        Assert.Empty(t.Filter.Installed);
 
-    /// <summary>Ревью Claude 13.12: первое применение без подтверждения — файрвол снова выключен.</summary>
-    [Fact]
-    public async Task First_apply_rollback_restores_disabled_profiles()
-    {
-        var dir = TempDir();
-        try
-        {
-            var fw = new FakeWindowsFirewall();
-            var applier = new WindowsFirewallApplier(fw, new AppliedRulesStore(dir));
-            var outcome = await applier.ApplyAsync(
-                SampleDesired(1, "abc"), "Enforce", "https://10.0.0.5:8444/", dir,
-                () => new HttpClient(new ConfirmHandler(false)) { BaseAddress = new Uri("https://10.0.0.5:8444/") });
-
-            Assert.Equal(nameof(ApplyResultStatus.RolledBack), outcome.Status);
-            Assert.Empty(fw.MkFwRules);
-            Assert.All(fw.Profiles, p => Assert.False(p.Enabled));
-        }
-        finally
-        {
-            TryDelete(dir);
-        }
-    }
-
-    /// <summary>Включённый профиль с исходящими «Запретить» MK FW не трогает.</summary>
-    [Fact]
-    public async Task Enabled_profile_defaults_are_not_changed()
-    {
-        var dir = TempDir();
-        try
-        {
-            var fw = new FakeWindowsFirewall();
-            foreach (var p in fw.Profiles) { p.Enabled = true; p.DefaultInbound = "Allow"; p.DefaultOutbound = "Block"; }
-            var applier = new WindowsFirewallApplier(fw, new AppliedRulesStore(dir));
-            var outcome = await applier.ApplyAsync(
-                SampleDesired(1, "abc"), "Enforce", "https://10.0.0.5:8444/", dir,
-                () => new HttpClient(new ConfirmHandler(true)) { BaseAddress = new Uri("https://10.0.0.5:8444/") });
-
-            Assert.Equal(nameof(ApplyResultStatus.Applied), outcome.Status);
-            Assert.All(fw.Profiles, p => Assert.Equal("Block", p.DefaultOutbound));
-        }
-        finally
-        {
-            TryDelete(dir);
-        }
+        await t.ApplyAsync(1, confirm: true);
+        var first = t.Filter.Installed.Keys.ToHashSet();
+        Assert.Equal(nameof(ApplyResultStatus.RolledBack), (await t.ApplyAsync(2, confirm: false, port: "443")).Status);
+        Assert.Equal(first, t.Filter.Installed.Keys.ToHashSet());
+        Assert.Equal(1, t.Store.Load().Version);
+        Assert.Null(t.Store.LoadTransaction());
     }
 
     [Fact]
-    public async Task Applier_commit_confirmed_and_rollback()
+    public async Task Служба_BFE_не_работает_это_отказ_а_не_Применено()
     {
-        var dir = TempDir();
-        try
-        {
-            var fw = new FakeWindowsFirewall();
-            var store = new AppliedRulesStore(dir);
-            var applier = new WindowsFirewallApplier(fw, store);
+        using var t = new Rig();
+        t.Filter.Broken = true;
+        var outcome = await t.ApplyAsync(1, confirm: true);
+        Assert.Equal(nameof(ApplyResultStatus.Rejected), outcome.Status);
+        Assert.Contains("BFE", outcome.ErrorRu, StringComparison.Ordinal);
+        Assert.Equal(0, t.Store.Load().Version);
+    }
 
-            var desired = SampleDesired(1, "abc");
-            var outcome = await applier.ApplyAsync(
-                desired, "Enforce", "https://10.0.0.5:8444/", dir,
-                () => new HttpClient(new ConfirmHandler(true)) { BaseAddress = new Uri("https://10.0.0.5:8444/") });
-            Assert.Equal(nameof(ApplyResultStatus.Applied), outcome.Status);
-            Assert.NotEmpty(fw.MkFwRules);
-            Assert.True(fw.TransparentEnableCalls >= 1);
-
-            fw.ForeignRules.Add(new WindowsFirewallRuleSpec
-            {
-                Name = "foreign",
-                Description = "чужое",
-                Action = "Allow",
-                Protocol = "TCP",
-                Grouping = "Other",
-            });
-
-            var outcome2 = await applier.ApplyAsync(
-                SampleDesired(2, "def"), "Enforce", "https://10.0.0.5:8444/", dir,
-                () => new HttpClient(new ConfirmHandler(false)) { BaseAddress = new Uri("https://10.0.0.5:8444/") });
-            Assert.Equal(nameof(ApplyResultStatus.RolledBack), outcome2.Status);
-            Assert.Contains(fw.ForeignRules, r => r.Name == "foreign");
-            Assert.DoesNotContain(fw.ForeignRules, r => r.Grouping == "MKFW");
-        }
-        finally
-        {
-            TryDelete(dir);
-        }
+    /// <summary>Запись «прошла», но в системе набора нет — это не «Применено».</summary>
+    [Fact]
+    public async Task Набор_не_встал_это_отказ()
+    {
+        using var t = new Rig();
+        t.Filter.LosesOne = true;
+        var outcome = await t.ApplyAsync(1, confirm: true);
+        Assert.Equal(nameof(ApplyResultStatus.Rejected), outcome.Status);
+        Assert.Equal(0, t.Store.Load().Version);
     }
 
     [Fact]
-    public void Applier_recover_unconfirmed_tx_rolls_back_profiles()
+    public async Task Сбой_политики_файрвола_не_отменяет_подтверждённый_набор()
     {
-        var dir = TempDir();
-        try
-        {
-            var fw = new FakeWindowsFirewall();
-            var store = new AppliedRulesStore(dir);
-            var previousProfiles = new List<WindowsProfileState>
-            {
-                new()
-                {
-                    Name = "Domain",
-                    ProfileBit = 1,
-                    Enabled = false,
-                    DefaultInbound = "Allow",
-                    DefaultOutbound = "Allow",
-                },
-            };
-            var previous = AppliedRulesStore.FromWindows(1, "old", "[]", previousProfiles);
-            store.Save(previous);
-            store.SaveTransaction(new AppliedRulesStore.Transaction
-            {
-                Version = 2,
-                Hash = "new",
-                Previous = previous,
-                Pending = AppliedRulesStore.FromWindows(2, "new", "[]", previousProfiles),
-                StartedAtUtc = DateTimeOffset.UtcNow,
-                Confirmed = false,
-            });
-
-            var applier = new WindowsFirewallApplier(fw, store);
-            var outcome = applier.RecoverIncompleteTransaction();
-            Assert.NotNull(outcome);
-            Assert.Equal(nameof(ApplyResultStatus.RolledBack), outcome!.Status);
-            Assert.True(fw.SetProfilesCalls >= 1 || fw.RemoveCalls >= 1);
-        }
-        finally
-        {
-            TryDelete(dir);
-        }
+        using var t = new Rig();
+        t.Policy.Fails = true;
+        Assert.Equal(nameof(ApplyResultStatus.Applied), (await t.ApplyAsync(1, confirm: true)).Status);
+        Assert.NotEmpty(t.Filter.Installed);
     }
 
     [Fact]
-    public void Applier_monitor_only_clear_restores_profiles()
+    public async Task Снятые_фильтры_возвращаются_а_сбой_сообщается()
     {
-        var dir = TempDir();
-        try
-        {
-            var fw = new FakeWindowsFirewall();
-            var store = new AppliedRulesStore(dir);
-            var profiles = new List<WindowsProfileState>
-            {
-                new()
-                {
-                    Name = "Private",
-                    ProfileBit = 2,
-                    Enabled = false,
-                    DefaultInbound = "Allow",
-                    DefaultOutbound = "Allow",
-                },
-            };
-            store.Save(AppliedRulesStore.FromWindows(3, "h", "[]", profiles));
-            fw.MkFwRules.Add(new WindowsFirewallRuleSpec
-            {
-                Name = "MKFW test 1",
-                Description = "t",
-                Action = "Block",
-                Protocol = "TCP",
-                LocalPorts = "1-65535",
-            });
+        using var t = new Rig();
+        Assert.Null(t.Applier.EnsureApplied());
+        await t.ApplyAsync(1, confirm: true);
+        var count = t.Filter.Installed.Count;
+        t.Filter.Installed.Remove(t.Filter.Installed.Keys.First());
 
-            var applier = new WindowsFirewallApplier(fw, store);
-            var outcome = applier.ClearAll();
-            Assert.Equal(nameof(ApplyResultStatus.Cleared), outcome.Status);
-            Assert.Empty(fw.MkFwRules);
-            Assert.True(fw.SetProfilesCalls >= 1);
-            Assert.Equal(AppliedRulesStore.LoadStatus.Missing, store.TryLoad().Status);
-        }
-        finally
-        {
-            TryDelete(dir);
-        }
+        Assert.Equal(nameof(ApplyResultStatus.Applied), t.Applier.EnsureApplied()!.Status);
+        Assert.Equal(count, t.Filter.Installed.Count);
+
+        t.Filter.Broken = true;
+        var broken = t.Applier.EnsureApplied()!;
+        Assert.Equal(nameof(ApplyResultStatus.Rejected), broken.Status);
+        Assert.Equal(1, broken.Version);
     }
 
     [Fact]
-    public async Task Applier_gpo_rejects()
+    public async Task Перезапуск_до_подтверждения_откатывает_и_повторяет_при_сбое()
     {
-        var dir = TempDir();
-        try
-        {
-            var fw = new FakeWindowsFirewall
-            {
-                LocalRulesBlockedByGpo = true,
-                GpoBlockReasonRu = "Локальные правила файрвола запрещены групповой политикой домена",
-            };
-            var applier = new WindowsFirewallApplier(fw, new AppliedRulesStore(dir));
-            var outcome = await applier.ApplyAsync(
-                SampleDesired(1, "h"), "Enforce", "https://10.0.0.5:8444/", dir,
-                () => new HttpClient(new ConfirmHandler(true)) { BaseAddress = new Uri("https://10.0.0.5:8444/") });
-            Assert.Equal(nameof(ApplyResultStatus.Rejected), outcome.Status);
-            Assert.Contains("групповой политикой", outcome.ErrorRu!, StringComparison.OrdinalIgnoreCase);
-            Assert.Empty(fw.MkFwRules);
-        }
-        finally
-        {
-            TryDelete(dir);
-        }
+        using var t = new Rig();
+        await t.ApplyAsync(1, confirm: true);
+        var first = t.Store.Load();
+        var pending = AppliedRulesStore.FromWindows(2, "h2", Filters(InboundDefaultKind.DenyEverywhere));
+        t.Filter.Replace(pending.WindowsFilters);
+        t.Store.SaveTransaction(new AppliedRulesStore.Transaction { Version = 2, Hash = "h2", Previous = first, Pending = pending });
+
+        t.Filter.Broken = true;
+        Assert.Equal(nameof(ApplyResultStatus.Rejected), t.Applier.RecoverIncompleteTransaction()!.Status);
+        Assert.NotNull(t.Store.LoadTransaction());
+
+        t.Filter.Broken = false;
+        Assert.Equal(nameof(ApplyResultStatus.RolledBack), t.Applier.RecoverIncompleteTransaction()!.Status);
+        Assert.Null(t.Store.LoadTransaction());
+        Assert.Equal(first.WindowsFilters.Select((f, i) => f.Key(i)).ToHashSet(), t.Filter.Installed.Keys.ToHashSet());
+    }
+
+    [Fact]
+    public async Task Только_наблюдение_снимает_всё_своё()
+    {
+        using var t = new Rig();
+        await t.ApplyAsync(1, confirm: true);
+        Assert.Equal(nameof(ApplyResultStatus.Cleared), t.Applier.ClearAll().Status);
+        Assert.Empty(t.Filter.Installed);
+        Assert.Equal(AppliedRulesStore.LoadStatus.Missing, t.Store.TryLoad().Status);
+    }
+
+    [Fact]
+    public void Набор_старого_вида_снимается_и_панель_об_этом_узнаёт()
+    {
+        using var t = new Rig();
+        t.Store.Save(new AppliedRulesStore.Snapshot { Version = 5, Hash = "old", WindowsRulesJson = "[]" });
+        var outcome = t.Applier.RecoverIncompleteTransaction()!;
+        Assert.Equal(nameof(ApplyResultStatus.Rejected), outcome.Status);
+        Assert.Equal(5, outcome.Version);
+        Assert.Contains("Применить", outcome.ErrorRu, StringComparison.Ordinal);
+        Assert.Equal(1, t.LegacyRemoved);
+        Assert.Null(t.Applier.RecoverIncompleteTransaction());
+    }
+
+    [Fact]
+    public void Удаление_агента_сбой_шага_не_останавливает_остальные()
+    {
+        var done = new List<string>();
+        using var log = new StringWriter();
+        var code = CleanupCommand.RunSteps(
+            log,
+            ("первый", () => throw new InvalidOperationException("нет")),
+            ("второй", () => done.Add("2")));
+        Assert.Equal(1, code);
+        Assert.Equal(["2"], done);
+        Assert.Contains("FAIL первый: нет", log.ToString(), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -424,52 +279,6 @@ public class Stage4WindowsApplyTests
     }
 
     [Fact]
-    public void Builder_mgmt_tcp_ports_do_not_open_udp()
-    {
-        var compiled = DesiredStateCompiler.Compile(new CompileInput
-        {
-            InboundDefault = InboundDefaultKind.DenyEverywhere,
-            HostRules = [],
-            ManagementAddresses = ["10.0.0.5/32"],
-            ManagementPorts = ["22", "3389"],
-            OwnSubnets = [],
-        });
-        Assert.True(compiled.Ok, compiled.ErrorRu);
-
-        var rules = WindowsRuleSetBuilder.Build(compiled.Rules);
-        var udp = rules.Where(r => r.Protocol == "UDP" && r.Action == "Block").ToList();
-        Assert.NotEmpty(udp);
-        Assert.All(udp, r => Assert.Equal("1-65535", r.LocalPorts));
-
-        var expectedTcp = PortSet.All();
-        expectedTcp.ExceptWith(PortSet.FromTokens(["22", "3389"]));
-        var tcp = rules.Where(r => r.Protocol == "TCP" && r.Action == "Block").ToList();
-        Assert.Contains(tcp, r => r.LocalPorts == expectedTcp.ToRangesString());
-    }
-
-    [Fact]
-    public void RangeMath_tcp_mgmt_carve_leaves_udp_full()
-    {
-        var deny = new CompiledFirewallRule
-        {
-            Kind = "inbound-default",
-            Priority = -50,
-            Direction = "In",
-            Action = "Deny",
-            Protocol = "Any",
-            Family = "ipv4",
-        };
-        var addrs = IpRangeSet.Any(System.Net.Sockets.AddressFamily.InterNetwork);
-        var mgmt = PortSet.FromTokens(["22", "3389"]);
-        var tcp = RangeMath.BuildTcpBlockPorts(deny, [], mgmt, true, new Dictionary<string, IpRangeSet>(), "ipv4", addrs);
-        var udp = RangeMath.BuildUdpBlockPorts(deny, []);
-        Assert.False(tcp.Contains(22));
-        Assert.False(tcp.Contains(3389));
-        Assert.Equal(65535, udp.Count);
-        Assert.Equal("1-65535", udp.ToRangesString());
-    }
-
-    [Fact]
     public void Uwp_package_display_name_humanizes_without_ms_resource()
     {
         const string raw =
@@ -503,124 +312,138 @@ public class Stage4WindowsApplyTests
         Assert.False(FirewallRuleFilters.IsAppPackageRule(plain));
     }
 
-    private static DesiredStateDto SampleDesired(long version, string hash)
+    private static HostRuleDraft Rule(RuleAction action, string ports, string? remote) => new()
+    {
+        Direction = RuleDirection.In, Action = action, Protocol = RuleProtocol.Tcp, Ports = ports, RemoteAddresses = remote,
+    };
+
+    private static IReadOnlyList<CompiledFirewallRule> Compile(InboundDefaultKind inbound, params HostRuleDraft[] rules)
     {
         var compiled = DesiredStateCompiler.Compile(new CompileInput
         {
-            InboundDefault = InboundDefaultKind.DenyOwnSubnet,
-            HostRules =
-            [
-                new HostRuleDraft
-                {
-                    Order = 0,
-                    Direction = RuleDirection.In,
-                    Action = RuleAction.Allow,
-                    Protocol = RuleProtocol.Tcp,
-                    Ports = "22",
-                    RemoteAddresses = "10.0.0.0/24",
-                    Enabled = true,
-                },
-            ],
+            InboundDefault = inbound,
+            HostRules = rules.Select((r, i) => new HostRuleDraft
+            {
+                Order = i, Direction = r.Direction, Action = r.Action, Protocol = r.Protocol, Ports = r.Ports,
+                RemoteAddresses = r.RemoteAddresses,
+            }).ToList(),
             ManagementAddresses = ["10.0.0.5/32"],
-            ManagementPorts = ["22", "3389"],
+            ManagementPorts = ["3389"],
             OwnSubnets = ["10.0.0.0/24"],
         });
         Assert.True(compiled.Ok, compiled.ErrorRu);
-        return new DesiredStateDto
+        return compiled.Rules;
+    }
+
+    private static List<WfpFilterSpec> Filters(InboundDefaultKind inbound, params HostRuleDraft[] rules)
+    {
+        var guard = ServerAccessGuard.EnsureServerAccess(
+            Compile(inbound, rules), new ServerAccessGuard.ServerEndpoint([IPAddress.Parse(Server)], 8444, false));
+        Assert.True(guard.Ok, guard.ErrorRu);
+        return WfpRuleSet.Build(guard.AugmentedRules);
+    }
+
+    /// <summary>То же, что делает WFP: первый подошедший фильтр, иначе пропустить.</summary>
+    private static bool Passes(
+        IReadOnlyList<WfpFilterSpec> set, int proto, int port, string remote, int remotePort = 50000, bool loopback = false)
+    {
+        var ip = IPAddress.Parse(remote);
+        var v6 = ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6;
+        foreach (var f in set)
         {
-            SchemaVersion = 2,
-            Version = version,
-            Hash = hash,
-            ConfirmWindowSeconds = 30,
-            Rules = compiled.Rules,
-        };
+            if (f.V6 == v6
+                && (!f.Loopback || loopback)
+                && (f.Protocol is null || f.Protocol == proto)
+                && (f.PortFrom is null || (port >= f.PortFrom && port <= f.PortTo))
+                && (f.RemotePort is null || f.RemotePort == remotePort)
+                && (f.Remote is null || (f.Remote.Contains('/') ? IPNetwork.Parse(f.Remote).Contains(ip) : IPAddress.Parse(f.Remote).Equals(ip))))
+            {
+                return f.Allow;
+            }
+        }
+
+        return true;
     }
 
-    private static string TempDir()
+    private sealed class Rig : IDisposable
     {
-        var d = Path.Combine(Path.GetTempPath(), "mkfw-stage4-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(d);
-        return d;
-    }
+        private readonly string _dir = Directory.CreateTempSubdirectory("mkfw-wfp-").FullName;
 
-    private static void TryDelete(string dir)
-    {
-        try { Directory.Delete(dir, true); } catch { /* */ }
+        public Rig()
+        {
+            Store = new AppliedRulesStore(_dir);
+            Applier = new WindowsApplier(Filter, Policy, Store, () => LegacyRemoved++);
+        }
+
+        public FakeFilter Filter { get; } = new();
+        public FakePolicy Policy { get; } = new();
+        public AppliedRulesStore Store { get; }
+        public WindowsApplier Applier { get; }
+        public int LegacyRemoved { get; private set; }
+
+        public Task<ApplyOutcome> ApplyAsync(long version, bool confirm, string port = "22") =>
+            Applier.ApplyAsync(
+                new DesiredStateDto
+                {
+                    Version = version, Hash = "h" + version, ConfirmWindowSeconds = 30,
+                    Rules = Compile(InboundDefaultKind.DenyOwnSubnet, Rule(RuleAction.Allow, port, "10.0.0.0/24")),
+                },
+                "Enforce", $"https://{Server}:8444/", _dir,
+                () => new HttpClient(new ConfirmHandler(confirm)) { BaseAddress = new Uri($"https://{Server}:8444/") });
+
+        public void Dispose()
+        {
+            try { Directory.Delete(_dir, true); } catch (IOException) { /* временный каталог */ }
+        }
     }
 
     private sealed class ConfirmHandler(bool ok) : HttpMessageHandler
     {
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) =>
             Task.FromResult(new HttpResponseMessage(ok ? HttpStatusCode.OK : HttpStatusCode.RequestTimeout));
     }
 
-    private sealed class FakeWindowsFirewall : IWindowsFirewall
+    private sealed class FakePolicy : IWindowsFirewallPolicy
     {
-        public bool LocalRulesBlockedByGpo { get; set; }
-        public string? GpoBlockReasonRu { get; set; }
-        public List<WindowsFirewallRuleSpec> MkFwRules { get; } = [];
-        public List<WindowsFirewallRuleSpec> ForeignRules { get; } = [];
-        public List<WindowsProfileState> Profiles { get; set; } =
-        [
-            new()
-            {
-                Name = "Domain", ProfileBit = 1, Enabled = false,
-                DefaultInbound = "Allow", DefaultOutbound = "Allow",
-            },
-            new()
-            {
-                Name = "Private", ProfileBit = 2, Enabled = false,
-                DefaultInbound = "Allow", DefaultOutbound = "Allow",
-            },
-            new()
-            {
-                Name = "Public", ProfileBit = 4, Enabled = false,
-                DefaultInbound = "Allow", DefaultOutbound = "Allow",
-            },
-        ];
+        public int OffCalls { get; private set; }
+        public bool Fails { get; set; }
 
-        public int TransparentEnableCalls { get; private set; }
-        public int SetProfilesCalls { get; private set; }
-        public int RemoveCalls { get; private set; }
-
-        public IReadOnlyList<WindowsProfileState> GetProfiles() => Profiles;
-
-        public void SetProfiles(IReadOnlyList<WindowsProfileState> profiles)
+        public void TurnOff()
         {
-            SetProfilesCalls++;
-            Profiles = profiles.ToList();
+            OffCalls++;
+            if (Fails) throw new InvalidOperationException("нет доступа к политике");
         }
 
-        public void ApplyTransparentEnable(IReadOnlyList<WindowsProfileState> current)
+        public void Restore() { }
+    }
+
+    internal sealed class FakeFilter : IPacketFilter
+    {
+        public Dictionary<Guid, WfpFilterSpec> Installed { get; private set; } = [];
+        public bool Broken { get; set; }
+        public bool LosesOne { get; set; }
+
+        public IReadOnlyDictionary<Guid, WfpFilterSpec> List()
         {
-            TransparentEnableCalls++;
-            foreach (var p in Profiles)
-            {
-                // как ComWindowsFirewall: только выключенный профиль
-                if (!p.Enabled)
-                {
-                    p.Enabled = true;
-                    p.DefaultInbound = "Allow";
-                    p.DefaultOutbound = "Allow";
-                }
-            }
+            Check();
+            return Installed;
         }
 
-        public IReadOnlyList<WindowsFirewallRuleSpec> ListMkFwRules() => MkFwRules.ToList();
-
-        public void ReplaceMkFwRules(IReadOnlyList<WindowsFirewallRuleSpec> rules)
+        public void Replace(IReadOnlyList<WfpFilterSpec> filters)
         {
-            MkFwRules.Clear();
-            MkFwRules.AddRange(rules);
+            Check();
+            Installed = filters.Select((f, i) => (f, i)).Skip(LosesOne ? 1 : 0).ToDictionary(x => x.f.Key(x.i), x => x.f);
         }
 
-        public void RemoveMkFwRules()
+        public void Clear()
         {
-            RemoveCalls++;
-            MkFwRules.Clear();
+            Check();
+            Installed = [];
         }
 
-        public bool AnyProfileDefaultInboundBlock() =>
-            Profiles.Any(p => string.Equals(p.DefaultInbound, "Block", StringComparison.OrdinalIgnoreCase));
+        private void Check()
+        {
+            if (Broken) throw new WfpException(0x6D9, "служба BFE не работает");
+        }
     }
 }

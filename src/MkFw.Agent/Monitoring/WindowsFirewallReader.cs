@@ -6,10 +6,14 @@ namespace MkFw.Agent.Monitoring;
 
 internal static class WindowsFirewallReader
 {
+    /// <summary>«Зона» своих фильтров WFP в снимке.</summary>
+    public const string WfpZone = "WFP";
+
     [SupportedOSPlatform("windows")]
     public static FirewallSnapshot Collect(ILogger? logger)
     {
         var rules = new List<FirewallRuleDto>();
+        AddOwnFilters(rules, logger);
         var gpoSources = LoadGpoSources(logger);
 
         INetFwPolicy2 policy;
@@ -22,7 +26,7 @@ internal static class WindowsFirewallReader
             return new FirewallSnapshot("windows", new FirewallPayload
             {
                 RawText = "HNetCfg.FwPolicy2 недоступен",
-                Rules = [],
+                Rules = rules,
             });
         }
 
@@ -65,7 +69,7 @@ internal static class WindowsFirewallReader
                         try { id = rule.Name; } catch { /* */ }
                         var grouping = SafeStr(() => rule.Grouping);
                         var source = "Local";
-                        if (string.Equals(grouping, "MKFW", StringComparison.Ordinal))
+                        if (string.Equals(grouping, WfpRuleSet.GroupName, StringComparison.Ordinal))
                         {
                             source = "MkFw";
                         }
@@ -121,6 +125,42 @@ internal static class WindowsFirewallReader
             Rules = rules,
             DetailJson = AgentJson.SerializeDetail(detail),
         });
+    }
+
+    /// <summary>Свои фильтры — такими, какими они стоят в системе.</summary>
+    [SupportedOSPlatform("windows")]
+    private static void AddOwnFilters(List<FirewallRuleDto> rules, ILogger? logger)
+    {
+        try
+        {
+            rules.AddRange(new WfpPacketFilter().List().Values
+                .OrderBy(f => f.Name, StringComparer.Ordinal)
+                .Select(Describe));
+        }
+        catch (Exception ex)
+        {
+            logger?.LogDebug(ex, "Фильтры WFP не прочитаны");
+        }
+    }
+
+    internal static FirewallRuleDto Describe(WfpFilterSpec f)
+    {
+        var from = f.PortFrom?.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var to = f.PortTo?.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        return new FirewallRuleDto
+        {
+            Name = f.Name,
+            Group = WfpRuleSet.GroupName,
+            Direction = "In",
+            Action = f.Allow ? "Allow" : "Block",
+            Enabled = true,
+            Protocol = ProtocolName(f.Protocol ?? 256),
+            LocalPorts = f.Protocol is WfpRuleSet.Tcp or WfpRuleSet.Udp ? from == to ? from : from + "-" + to : null,
+            RemotePorts = f.RemotePort?.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            RemoteAddresses = f.Loopback ? "сам хост" : f.Remote ?? (f.V6 ? "::/0" : "0.0.0.0/0"),
+            ProfileOrZone = WfpZone,
+            Source = "MkFw",
+        };
     }
 
     /// <summary>null — не удалось прочитать; false — GPO запретил локальные правила.</summary>

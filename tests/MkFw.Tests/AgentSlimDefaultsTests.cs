@@ -11,13 +11,6 @@ public class AgentSlimDefaultsTests
     [Fact]
     public void Поле_не_пришло_остаётся_значение_по_умолчанию()
     {
-        var spec = AgentJson.DeserializeApi<List<WindowsFirewallRuleSpec>>(
-            """[{"name":"MKFW-1","description":"d","action":"Block","protocol":"TCP"}]""")![0];
-        Assert.True(spec.Enabled);
-        Assert.Equal("In", spec.Direction);
-        Assert.Equal(WindowsFirewallRuleSpec.GroupName, spec.Grouping);
-        Assert.Equal(0x7FFFFFFF, spec.Profiles);
-
         var desired = AgentJson.DeserializeApi<DesiredStateDto>("""{"version":1,"hash":"h","rules":[]}""")!;
         Assert.Equal(2, desired.SchemaVersion);
     }
