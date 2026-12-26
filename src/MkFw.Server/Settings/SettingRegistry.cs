@@ -38,6 +38,9 @@ public static class SettingRegistry
     public const string ApplyManagementPortsWindowsKey = "apply.management_ports_windows";
     public const string ApplyWindowsAsIsKey = "apply.windows_as_is";
     public const string ApplyConfirmWindowSecondsKey = "apply.confirm_window_seconds";
+    public const string DriftActionKey = "drift.action";
+    public const string DriftOfflineActionKey = "drift.offline_action";
+    public const string DriftCheckSecondsKey = "drift.check_seconds";
     public const string RolloutBatchSizeKey = "rollout.batch_size";
     public const string RolloutHostTimeoutSecondsKey = "rollout.host_timeout_seconds";
 
@@ -628,6 +631,59 @@ public static class SettingRegistry
         DefaultValue = ApplyConfirmWindowSecondsDefault.ToString(),
     };
 
+    public static readonly SettingDefinition DriftAction = new()
+    {
+        Key = DriftActionKey,
+        GroupKey = "apply",
+        GroupNameRu = "Применение",
+        GroupOrder = 40,
+        Order = 32,
+        DisplayNameRu = "Если правила на хосте сняли или изменили",
+        DescriptionRu = "Правила MK FW могут убрать прямо на хосте, мимо панели. Можно задать иначе для группы и для хоста. После перезапуска агента или перезагрузки хоста правила встают в любом случае.",
+        ValueType = SettingValueType.String,
+        DefaultValue = nameof(Data.Entities.DriftAction.Mark),
+        Choices =
+        [
+            new(nameof(Data.Entities.DriftAction.Mark), "Только отметить в панели"),
+            new(nameof(Data.Entities.DriftAction.Restore), "Возвращать сразу"),
+        ],
+    };
+
+    public static readonly SettingDefinition DriftOfflineAction = new()
+    {
+        Key = DriftOfflineActionKey,
+        GroupKey = "apply",
+        GroupNameRu = "Применение",
+        GroupOrder = 40,
+        Order = 33,
+        DisplayNameRu = "То же, пока нет связи с сервером",
+        DescriptionRu = "Агент проверяет правила и без связи: действует по последним полученным настройкам, а о случившемся сообщит, когда связь вернётся.",
+        ValueType = SettingValueType.String,
+        DefaultValue = nameof(Data.Entities.DriftOfflineAction.Same),
+        Choices =
+        [
+            new(nameof(Data.Entities.DriftOfflineAction.Same), "Как при связи"),
+            new(nameof(Data.Entities.DriftOfflineAction.Mark), "Только запомнить и сообщить"),
+            new(nameof(Data.Entities.DriftOfflineAction.Restore), "Возвращать сразу"),
+        ],
+    };
+
+    public static readonly SettingDefinition DriftCheckSeconds = new()
+    {
+        Key = DriftCheckSecondsKey,
+        GroupKey = "apply",
+        GroupNameRu = "Применение",
+        GroupOrder = 40,
+        Order = 34,
+        DisplayNameRu = "Проверять правила на хосте каждые",
+        DescriptionRu = "Как часто агент сверяет стоящие правила с применёнными. В панель изменение попадёт со следующим опросом агента.",
+        ValueType = SettingValueType.Integer,
+        UnitRu = "с",
+        Min = 30,
+        Max = 3600,
+        DefaultValue = "60",
+    };
+
     public static readonly SettingDefinition RolloutBatchSize = new()
     {
         Key = RolloutBatchSizeKey,
@@ -945,6 +1001,9 @@ public static class SettingRegistry
             [ApplyManagementPortsWindows.Key] = ApplyManagementPortsWindows,
             [ApplyWindowsAsIs.Key] = ApplyWindowsAsIs,
             [ApplyConfirmWindowSeconds.Key] = ApplyConfirmWindowSeconds,
+            [DriftAction.Key] = DriftAction,
+            [DriftOfflineAction.Key] = DriftOfflineAction,
+            [DriftCheckSeconds.Key] = DriftCheckSeconds,
             [RolloutBatchSize.Key] = RolloutBatchSize,
             [RolloutHostTimeoutSeconds.Key] = RolloutHostTimeoutSeconds,
             [PolicyHostRulesEnabled.Key] = PolicyHostRulesEnabled,

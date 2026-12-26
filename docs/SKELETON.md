@@ -1,6 +1,6 @@
 # SKELETON — структурная карта MK FW
 
-Актуально: 14.12.2026 МСК · стадия: **0.13.8 — самообновление агента в main**, ждёт приёмки.
+Актуально: 26.12.2026 МСК · стадия: **0.17.2 — расхождения правил** (ветка `feature/rule-drift`), ждёт приёмки.
 Читать перед задачей, обновлять перед push (§6, `push-docs.mdc`). Код прав — скелет чинить.
 
 ## Файлы и роли
@@ -15,7 +15,7 @@
 | `tools/publish.ps1` | Агенты → **MSI/RPM/DEB** (+ `.sha256` без BOM) → `server-linux-x64/agents/{rid,packages}/` + `installer/linux/` + `tools/nfpm`; штамп ProductCode шаблона через `tools/StampMsiTemplate.cs`; **`wix msi validate` после штампа**, кроме ICE61 — сбой; агент с обрезкой + `selfcheck --offline` (ADR-0007) |
 | `tools/.cache/` | Кэш nFPM (вне git) |
 | `global.json` | SDK 10.0.405, `rollForward: latestFeature` |
-| `Directory.Build.props` | `net10.0`, Nullable, анализаторы, **Version 0.13.8** |
+| `Directory.Build.props` | `net10.0`, Nullable, анализаторы, **Version 0.17.2** |
 | `dotnet-tools.json` | `dotnet-ef` 10.0.16, **`wix` 5.0.2** |
 | `MkFw.sln` | Решение: Contracts / Server / Agent / Tests |
 | `src/MkFw.Contracts` | DTO агента + **`Apply/`** (компилятор, CIDR/порты, **`NftRulesetBuilder`**) |
@@ -46,7 +46,7 @@
 | `scripts/uninstall.sh` | Снятие сервера |
 | `PLAN_MK_FW_RU.md` | План продукта |
 | `docs/handoff/CURRENT.md` | Срез, хвосты, кто что делает |
-| `docs/PANEL_GUIDE.md` | Руководство по панели (вкл. применение) |
+| `docs/PANEL_GUIDE.md`, `docs/img/guide/*.png` | Руководство по панели со снимками экрана; меняется вид страницы — переснять |
 | `docs/adr/README.md` | Реестр ADR |
 | `docs/cursor/TASK-cursor-*.md` | ТЗ для Cursor |
 | `docs/agent_reports/<задача>/REPORT.md` | Отчёты агентов |
@@ -70,6 +70,7 @@
 | GET | `/api/agent/desired` | 8444 | да | Замороженный набор **только при** `ApplyStatus=Pending`, иначе 204 |
 | POST | `/api/agent/confirm` | 8444 | да | Подтверждение сразу после runtime (новый TCP); отозванный → 403 |
 | POST | `/api/agent/apply-result` | 8444 | да | Итог: Applied / Rejected / RolledBack / **Cleared**; stale — журнал; отозванный → 403 |
+| POST | `/api/agent/drift` | 8444 | да | Состояние правил на хосте (Ok / Drift / NoSet / Error), отличия, накопленные события, выполненное «Вернуть» |
 | GET | `/api/agent/update/{version}/{format}` | 8444 | да (Approved) | Пакет агента (msi/rpm/deb) из релизов; SHA/размер; отозванный/Pending → 403 |
 | POST | `/api/agent/update-result` | 8444 | да | Итог самообновления: Started / Installed / RolledBack / Failed |
 
@@ -77,7 +78,7 @@
 
 **Применение Linux (этап 3, ADR-0005):** таблица **`inet mkfw`** (`nft -f`, атомарно); цепочки `input` (filter−10) и `prerouting` (dstnat−10, порты контейнеров до DNAT). **Только входящие.** Commit-confirmed: apply → confirm → store; откат = прежний скрипт или `delete table`. **`--reload` запрещён.** Наследие rich/`mkfw-forward` — одноразовая уборка без reload. Enforce требует `nft`, не firewalld. Старт агента восстанавливает подтверждённую таблицу. Метка MK FW — по комментарию `mkfw:…`. MonitorOnly → `delete table inet mkfw`. Чтение firewalld: D-Bus (`backend` необязателен), запасной путь — 2× `firewall-cmd --list-all-*`.
 
-**Применение Windows (ADR-0008):** `WfpRuleSet.Build` раскладывает набор в фильтры WFP по порядку: сервер управления → служебные разрешения → остальное; вес фильтра = место, ключ = хеш места и содержимого. `WindowsApplier`: транзакция → запись → чтение обратно → подтверждение связи → «Применено»; `EnsureApplied` на старте и при опросе возвращает снятые фильтры. Без разрешения серверу набор отклоняется. «Входящие: как есть» — `apply.windows_as_is` (none/warn/require). Порты управления Windows — `apply.management_ports_windows` (22, 3389, 5985, 5986).
+**Применение Windows (ADR-0008):** `WfpRuleSet.Build` раскладывает набор в фильтры WFP по порядку: сервер управления → служебные разрешения → остальное; вес фильтра = место, ключ = хеш места и содержимого. `WindowsApplier`: транзакция → запись → чтение обратно → подтверждение связи → «Применено»; `EnsureApplied` на старте возвращает снятые фильтры, дальше — по настройке расхождений (ADR-0009). Без разрешения серверу набор отклоняется. «Входящие: как есть» — `apply.windows_as_is` (none/warn/require). Порты управления Windows — `apply.management_ports_windows` (22, 3389, 5985, 5986).
 
 ## Модель данных
 
@@ -138,6 +139,10 @@ SQLite `DataDir/mkfw.db`, WAL. Миграции: … `AddEnrollmentApplicationSt
 - [x] новый порт/юнит/путь установки → README + handoff (перед push)
 
 **Политики и группы (этап 5a):** сущности `HostGroup` (Order — приоритет; членство: статически ∪ теги ∪ ОС; переопределения Mode / InboundDefault / NetStats / HostRulesEnabled, null = не задано), `HostTag`, `NetObject` (Addresses / Service), `Policy` + `PolicyRule` (объекты или значения) + `PolicyAssignment` (политика ↔ группа). Итоговый набор хоста = правила политик его групп (по порядку групп) + правила карточки (если включены: хост → верхняя группа → `policy.host_rules_enabled`). Переопределения: хост → верхняя группа с заданным значением → общие настройки; «входящие по умолчанию» — хост → группа → самое строгое из политик → «как есть». Выкатка — «Выкатить на N хостов…» в карточке политики (этап 5c, ниже). Страницы `/policies`, `/groups`, `/objects`; вкладка карточки хоста «Сводка для правил».
+
+**Расхождения правил (ADR-0009):** контракты `Agent/DriftContracts.cs`. Агент `Apply/`: `DriftMonitor` (таймер сверки, «Вернуть», поведение без связи), `DriftCheck` (сравнение), `NftTableState` (снимок таблицы Linux), `DriftStore` (настройки и события на диске). Сервер `Agents/Apply/`: `HostApplyService.Drift.cs` (приём отчёта, «Вернуть»), `HostRuleStatusService` (колонка «Правила», счётчики главной). Поля `Host.Drift*`, `Host.RestoreRequestId`, `HostGroup.DriftAction` / `DriftOfflineAction`, миграция `RuleDrift`. Настройки `drift.action` (Mark), `drift.offline_action` (Same), `drift.check_seconds` (60). Панель: `HostDriftSection.razor` (состояние), `HostDriftSettings.razor` (настройки хоста).
+
+**Порядок правил:** `HostRuleDraft.Order` меньше нуля — не задан: новое правило в конец, при правке номер прежний. Действует сверху вниз: порты управления → политики по порядку групп → карточка хоста → «Входящие по умолчанию».
 
 **Строки списков:** `wwwroot/js/rows.js` — щелчок по `tr.row-link` нажимает `.row-open`; ячейка со своими кнопками — `td.row-own`; сторож `PanelLinksTests`.
 

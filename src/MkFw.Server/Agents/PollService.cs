@@ -199,6 +199,14 @@ public sealed class PollService(
         }
 
         var cfg = await effective.ResolveAsync(host, cancellationToken).ConfigureAwait(false);
+        if (cfg.Mode != HostMode.Enforce && host.RestoreRequestId is not null)
+        {
+            // режим сменили (в том числе группой) — старое «Вернуть» не должно сработать потом
+            await db.Hosts.Where(h => h.Id == host.Id)
+                .ExecuteUpdateAsync(s => s.SetProperty(h => h.RestoreRequestId, (Guid?)null), cancellationToken)
+                .ConfigureAwait(false);
+        }
+
         var netEnabled = cfg.NetStatsEnabled;
         var batchInterval = await settings
             .GetIntAsync(SettingRegistry.NetStatsBatchIntervalMinutesKey, cancellationToken)
@@ -233,6 +241,13 @@ public sealed class PollService(
             AwaitingApproval = false,
             ApprovalLogIntervalMinutes = 0,
             AgentUpdate = agentUpdate,
+            // при «Только наблюдение» агент сам ничего не ставит
+            DriftAction = (cfg.Mode == HostMode.Enforce ? cfg.DriftAction : DriftAction.Mark).ToString(),
+            DriftOfflineAction = (cfg.Mode == HostMode.Enforce ? cfg.DriftOfflineAction : DriftOfflineAction.Same).ToString(),
+            DriftCheckSeconds = await settings
+                .GetIntAsync(SettingRegistry.DriftCheckSecondsKey, cancellationToken)
+                .ConfigureAwait(false),
+            RestoreRequestId = cfg.Mode == HostMode.Enforce ? host.RestoreRequestId : null,
         };
     }
 

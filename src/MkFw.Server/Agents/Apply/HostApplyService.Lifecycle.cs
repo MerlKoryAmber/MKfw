@@ -62,6 +62,7 @@ public sealed partial class HostApplyService
         host.DesiredHash = compiled.Hash;
         host.ApplyStatus = ApplyStatus.Pending;
         host.ApplyError = null;
+        host.RestoreRequestId = null; // новый набор заменит прежний целиком
 
         var rulesJson = JsonSerializer.Serialize(compiled.Rules, JsonOptions);
         // набор могли удалить или заменить в другой сессии: читать из базы, а не из памяти контекста
@@ -209,6 +210,7 @@ public sealed partial class HostApplyService
             host.DesiredVersion = 0;
             host.DesiredHash = null;
             host.AppliedVersion = 0;
+            ResetDrift(host, DriftState.None);
             var frozen = await db.HostDesiredStates.FirstOrDefaultAsync(d => d.HostId == hostId, ct)
                 .ConfigureAwait(false);
             if (frozen is not null)
@@ -250,6 +252,10 @@ public sealed partial class HostApplyService
             host.AppliedVersion = request.Version;
             host.ApplyStatus = ApplyStatus.Applied;
             host.ApplyError = null;
+            if (oldStatus != ApplyStatus.Applied)
+            {
+                ResetDrift(host, DriftState.Ok);
+            }
         }
         else if (string.Equals(status, nameof(ApplyResultStatus.Rejected), StringComparison.OrdinalIgnoreCase))
         {

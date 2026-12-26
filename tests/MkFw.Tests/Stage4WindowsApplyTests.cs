@@ -1,6 +1,7 @@
 using System.Net;
 using MkFw.Agent;
 using MkFw.Agent.Apply;
+using MkFw.Contracts.Agent;
 using MkFw.Contracts.Apply;
 using MkFw.Server.Agents.Monitoring;
 
@@ -166,22 +167,33 @@ public class Stage4WindowsApplyTests
     }
 
     [Fact]
-    public async Task Снятые_фильтры_возвращаются_а_сбой_сообщается()
+    public async Task Сверка_видит_снятое_и_лишнее_а_возврат_ставит_набор_целиком()
     {
         using var t = new Rig();
-        Assert.Null(t.Applier.EnsureApplied());
+        Assert.Equal(DriftStates.NoSet, t.Applier.Check()!.State);
         await t.ApplyAsync(1, confirm: true);
-        var count = t.Filter.Installed.Count;
-        t.Filter.Installed.Remove(t.Filter.Installed.Keys.First());
+        Assert.Equal(DriftStates.Ok, t.Applier.Check()!.State);
+        var first = t.Filter.Installed.Keys.ToHashSet();
+        t.Filter.Installed.Remove(first.First());
+        t.Filter.Installed[Guid.NewGuid()] = new WfpFilterSpec { Name = "чужое", Allow = true };
 
-        Assert.Equal(nameof(ApplyResultStatus.Applied), t.Applier.EnsureApplied()!.Status);
-        Assert.Equal(count, t.Filter.Installed.Count);
+        var drift = t.Applier.Check()!;
+        Assert.Equal((DriftStates.Drift, 1, 1), (drift.State, drift.Missing.Count, drift.Extra.Count));
+        Assert.Equal(first.Count, t.Filter.Installed.Count); // сверка ничего не меняет
+
+        // набор без текущего адреса сервера управления не ставится
+        var refused = t.Applier.RestoreConfirmed(Endpoint("10.0.0.99"))!;
+        Assert.Equal(nameof(ApplyResultStatus.Rejected), refused.Status);
+        Assert.Equal(DriftStates.Drift, t.Applier.Check()!.State);
+
+        Assert.Equal(nameof(ApplyResultStatus.Applied), t.Applier.RestoreConfirmed(Endpoint(Server))!.Status);
+        Assert.Equal(first, t.Filter.Installed.Keys.ToHashSet());
 
         t.Filter.Broken = true;
-        var broken = t.Applier.EnsureApplied()!;
-        Assert.Equal(nameof(ApplyResultStatus.Rejected), broken.Status);
-        Assert.Equal(1, broken.Version);
+        Assert.Contains("BFE", t.Applier.Check()!.Error, StringComparison.Ordinal);
     }
+
+    private static ServerAccessGuard.ServerEndpoint Endpoint(string ip) => new([IPAddress.Parse(ip)], 8444, false);
 
     [Fact]
     public async Task Перезапуск_до_подтверждения_откатывает_и_повторяет_при_сбое()
@@ -226,7 +238,7 @@ public class Stage4WindowsApplyTests
         t.Filter.Broken = false;
         t.LegacyFails = true;
         Assert.Equal(nameof(ApplyResultStatus.Cleared), t.Applier.ClearAll().Status);
-        Assert.Null(t.Applier.EnsureApplied());
+        t.Applier.RestoreAtStartup();
         Assert.Empty(t.Filter.Installed);
     }
 

@@ -56,6 +56,10 @@ public static class AgentJsonSamples
             ClearRules = false,
             AwaitingApproval = false,
             ApprovalLogIntervalMinutes = 15,
+            DriftAction = DriftActions.Restore,
+            DriftOfflineAction = DriftActions.Same,
+            DriftCheckSeconds = 60,
+            RestoreRequestId = Guid.Parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"),
             AgentUpdate = new AgentUpdateDto
             {
                 RequestId = Guid.Parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"),
@@ -166,6 +170,42 @@ public static class AgentJsonSamples
             Pending = AppliedRulesStore.FromNft(3, "h", "table2"),
             StartedAtUtc = DateTimeOffset.Parse("2026-12-14T01:00:00Z"),
             Confirmed = false,
+        };
+        var driftEvent = new DriftMemory.Event
+        {
+            Key = "Removed|ab|True|",
+            Kind = DriftEventKinds.Removed,
+            FirstAtUtc = DateTimeOffset.Parse("2026-12-26T11:20:00Z"),
+            LastAtUtc = DateTimeOffset.Parse("2026-12-26T11:25:00Z"),
+            Count = 5,
+            Offline = true,
+            Missing = 22,
+            Extra = 1,
+            Detail = "Таблица inet mkfw удалена с хоста.",
+        };
+        yield return driftEvent.ToDto();
+        yield return new DriftReportRequest
+        {
+            Version = 3,
+            State = DriftStates.Drift,
+            SinceUtc = driftEvent.FirstAtUtc,
+            Missing = [new FirewallRuleDto { Name = "mkfw/input", Direction = "In", Action = "Allow", Enabled = true, Source = "MkFw" }],
+            MissingCount = 22,
+            ExtraCount = 1,
+            Note = "Изменён порядок правил.",
+            Error = "сбой",
+            RestoreRequestId = Guid.Parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"),
+            Events = [driftEvent.ToDto()],
+        };
+        yield return new DriftMemory
+        {
+            Action = DriftActions.Restore,
+            BootId = "boot",
+            State = DriftStates.Drift,
+            Fingerprint = "ab",
+            SinceUtc = driftEvent.FirstAtUtc,
+            Events = [driftEvent],
+            Sent = new() { ["k"] = driftEvent.LastAtUtc },
         };
         yield return new UpdateState
         {

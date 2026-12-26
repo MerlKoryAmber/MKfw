@@ -11,6 +11,10 @@ namespace MkFw.Agent.Apply;
 /// </summary>
 public static class ServerAccessGuard
 {
+    /// <summary>Сервер переехал, а стоявший набор разрешает прежний адрес.</summary>
+    public const string StaleSetError =
+        "В наборе нет доступа к текущему адресу сервера управления — он не возвращён. Нажмите «Применить» в панели.";
+
     public sealed record ServerEndpoint(IReadOnlyList<IPAddress> Addresses, int Port, bool ServerIsHostname);
 
     public sealed record GuardResult(

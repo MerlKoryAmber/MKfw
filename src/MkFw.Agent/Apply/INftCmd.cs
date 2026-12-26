@@ -9,8 +9,11 @@ public interface INftCmd
     /// <summary><c>nft -f -</c> со stdin = скрипт.</summary>
     (int ExitCode, string Stdout, string Stderr) ApplyFile(string nftScript, TimeSpan timeout);
 
-    /// <summary><c>nft -j list table inet mkfw</c>; пусто если таблицы нет.</summary>
+    /// <summary><c>nft -j list table inet mkfw</c>; пусто — таблицы нет, сбой чтения — исключение.</summary>
     string ListMkFwTableJson(TimeSpan timeout);
+
+    /// <summary>Строка версии nft: от неё зависит вид печати таблицы.</summary>
+    string Version() => string.Empty;
 
     /// <summary><c>nft delete table inet mkfw</c>; отсутствие таблицы — ок.</summary>
     (int ExitCode, string Stdout, string Stderr) DeleteMkFwTable(TimeSpan timeout);
@@ -37,6 +40,17 @@ public sealed class ProcessNftCmd : INftCmd
         return code == 0 && !string.IsNullOrWhiteSpace(stdout);
     }
 
+    public string Version()
+    {
+        if (!Monitoring.AllowedAgentCommands.IsAllowed("nft", ["--version"]))
+        {
+            return string.Empty;
+        }
+
+        var (code, stdout, _) = Monitoring.ProcessRunner.Run("nft", ["--version"], TimeSpan.FromSeconds(5));
+        return code == 0 ? stdout.Trim() : string.Empty;
+    }
+
     public (int ExitCode, string Stdout, string Stderr) ApplyFile(string nftScript, TimeSpan timeout)
     {
         if (!Monitoring.AllowedAgentCommands.IsAllowed("nft", ["-f", "-"]))
@@ -52,7 +66,7 @@ public sealed class ProcessNftCmd : INftCmd
         string[] args = ["-j", "list", "table", "inet", "mkfw"];
         if (!Monitoring.AllowedAgentCommands.IsAllowed("nft", args))
         {
-            return string.Empty;
+            throw new InvalidOperationException("Команда nft list table вне белого списка.");
         }
 
         var (code, stdout, stderr) = Monitoring.ProcessRunner.Run("nft", args, timeout);
@@ -66,7 +80,7 @@ public sealed class ProcessNftCmd : INftCmd
                 return string.Empty;
             }
 
-            return string.Empty;
+            throw new NftCmdException(string.IsNullOrWhiteSpace(stderr) ? $"код {code}" : stderr.Trim());
         }
 
         return stdout;

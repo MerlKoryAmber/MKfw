@@ -23,6 +23,14 @@ public sealed class EffectiveHostConfig
 
     public required string HostRulesEnabledSourceRu { get; init; }
 
+    public required DriftAction DriftAction { get; init; }
+
+    public required string DriftActionSourceRu { get; init; }
+
+    public required DriftOfflineAction DriftOfflineAction { get; init; }
+
+    public required string DriftOfflineActionSourceRu { get; init; }
+
     public required IReadOnlyList<HostGroupMembershipInfo> Groups { get; init; }
 
     public required IReadOnlyList<EffectiveRule> Rules { get; init; }

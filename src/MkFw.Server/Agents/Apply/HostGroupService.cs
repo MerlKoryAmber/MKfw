@@ -76,7 +76,8 @@ public sealed class HostGroupService(
             g.Tags.Select(t => t.TagDisplay).ToList(),
             g.PolicyAssignments.Where(a => a.Policy is not null)
                 .Select(a => new PolicyRef(a.PolicyId, a.Policy!.Name, a.Enabled)).ToList(),
-            members.OrderBy(x => x.Hostname, StringComparer.OrdinalIgnoreCase).ToList());
+            members.OrderBy(x => x.Hostname, StringComparer.OrdinalIgnoreCase).ToList(),
+            g.DriftAction, g.DriftOfflineAction);
     }
 
     public async Task<HostGroup> CreateAsync(
@@ -104,6 +105,8 @@ public sealed class HostGroupService(
             InboundDefault = draft.InboundDefault,
             NetStatsOverride = NormalizeNetStats(draft.NetStatsOverride),
             HostRulesEnabled = draft.HostRulesEnabled,
+            DriftAction = draft.DriftAction,
+            DriftOfflineAction = draft.DriftOfflineAction,
             CreatedAtUtc = DateTimeOffset.UtcNow,
             CreatedBy = actorLogin.Trim(),
         };
@@ -145,6 +148,8 @@ public sealed class HostGroupService(
         g.InboundDefault = draft.InboundDefault;
         g.NetStatsOverride = NormalizeNetStats(draft.NetStatsOverride);
         g.HostRulesEnabled = draft.HostRulesEnabled;
+        g.DriftAction = draft.DriftAction;
+        g.DriftOfflineAction = draft.DriftOfflineAction;
         g.UpdatedAtUtc = DateTimeOffset.UtcNow;
         g.UpdatedBy = actorLogin.Trim();
         db.HostGroupMembers.RemoveRange(g.Members);
@@ -287,7 +292,9 @@ public sealed record HostGroupDraft(
     NetStatsOverride? NetStatsOverride,
     bool? HostRulesEnabled,
     IReadOnlyList<Guid> StaticHostIds,
-    IReadOnlyList<string> Tags);
+    IReadOnlyList<string> Tags,
+    DriftAction? DriftAction = null,
+    DriftOfflineAction? DriftOfflineAction = null);
 
 public sealed record HostGroupListItem(
     Guid Id, string Name, string? Description, int Order, int HostCount, int PolicyCount);
@@ -296,7 +303,8 @@ public sealed record HostGroupDetail(
     Guid Id, string Name, string? Description, int Order, OsFamily? OsFilter,
     HostMode? Mode, InboundDefault? InboundDefault, NetStatsOverride? NetStatsOverride, bool? HostRulesEnabled,
     IReadOnlyList<Guid> StaticHostIds, IReadOnlyList<string> Tags,
-    IReadOnlyList<PolicyRef> Policies, IReadOnlyList<HostGroupMemberView> Members);
+    IReadOnlyList<PolicyRef> Policies, IReadOnlyList<HostGroupMemberView> Members,
+    DriftAction? DriftAction = null, DriftOfflineAction? DriftOfflineAction = null);
 
 public sealed record HostGroupAddResult(int Added, int AlreadyIn, int OtherOs, int Skipped);
 

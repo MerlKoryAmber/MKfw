@@ -40,6 +40,9 @@ public static class AuditActions
     public const string HostApplyClearRequested = "host.apply_clear_requested";
     public const string HostApplyResult = "host.apply_result";
     public const string HostApplyResultStale = "host.apply_result_stale";
+    public const string HostDriftEvent = "host.drift_event";
+    public const string HostDriftRestoreRequested = "host.drift_restore_requested";
+    public const string HostDriftActionChange = "host.drift_action_change";
     public const string HostUpdateResult = "host.update_result";
     public const string HostUpdateAllowNoRollback = "host.update_allow_no_rollback";
     public const string AgentAutoUpdateStart = "agent.auto_update_start";
@@ -107,6 +110,9 @@ public static class AuditActions
             [HostApplyClearRequested] = "Запрошено снятие правил MK FW",
             [HostApplyResult] = "Итог применения на агенте",
             [HostApplyResultStale] = "Итог применения (устаревшая версия)",
+            [HostDriftEvent] = "Правила на хосте",
+            [HostDriftRestoreRequested] = "Запрошен возврат правил на хост",
+            [HostDriftActionChange] = "Поведение при расхождении правил",
             [HostUpdateResult] = "Итог обновления агента",
             [HostUpdateAllowNoRollback] = "Обновление агента без отката",
             [AgentAutoUpdateStart] = "Автозапуск выкатки обновления агентов",

@@ -90,7 +90,7 @@ public sealed partial class HostApplyService(
             .ConfigureAwait(false)
             ?? throw new InvalidOperationException("Правило не найдено.");
         var before = AuditDisplay.HostRuleRu(rule);
-        rule.Order = draft.Order;
+        rule.Order = draft.Order >= 0 ? draft.Order : rule.Order;
         rule.Direction = MapDir(draft.Direction);
         rule.Action = MapAct(draft.Action);
         rule.Protocol = MapProto(draft.Protocol);
@@ -284,14 +284,19 @@ public sealed partial class HostApplyService(
         var state = await db.HostStates.AsNoTracking()
             .FirstOrDefaultAsync(s => s.HostId == hostId, ct)
             .ConfigureAwait(false);
-        if (state is null || string.IsNullOrWhiteSpace(state.InterfacesJson))
+        return ParseOwnSubnets(state?.InterfacesJson);
+    }
+
+    internal static IReadOnlyList<string> ParseOwnSubnets(string? interfacesJson)
+    {
+        if (string.IsNullOrWhiteSpace(interfacesJson))
         {
             return [];
         }
 
         try
         {
-            var ifaces = JsonSerializer.Deserialize<List<HostInterfaceDto>>(state.InterfacesJson, JsonOptions) ?? [];
+            var ifaces = JsonSerializer.Deserialize<List<HostInterfaceDto>>(interfacesJson, JsonOptions) ?? [];
             var raw = ifaces
                 .Where(i => !ContainerBridgeNames.IsContainerBridge(i.Name))
                 .Select(i => $"{i.Address}/{i.PrefixLength}")

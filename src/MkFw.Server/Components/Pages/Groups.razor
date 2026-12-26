@@ -137,6 +137,23 @@
                     <option value="false">Не учитывать</option>
                 </select>
             </div>
+            <div class="field">
+                <label for="g-drift">Если правила на хосте сняли или изменили</label>
+                <select id="g-drift" class="input" @bind="_drift">
+                    <option value="">Не задано</option>
+                    <option value="@nameof(DriftAction.Mark)">Только отметить в панели</option>
+                    <option value="@nameof(DriftAction.Restore)">Возвращать сразу</option>
+                </select>
+            </div>
+            <div class="field">
+                <label for="g-drift-offline">То же, пока нет связи с сервером</label>
+                <select id="g-drift-offline" class="input" @bind="_driftOffline">
+                    <option value="">Не задано</option>
+                    <option value="@nameof(DriftOfflineAction.Same)">Как при связи</option>
+                    <option value="@nameof(DriftOfflineAction.Mark)">Только запомнить и сообщить</option>
+                    <option value="@nameof(DriftOfflineAction.Restore)">Возвращать сразу</option>
+                </select>
+            </div>
             <div class="form-actions">
                 <button type="button" class="btn btn-primary" @onclick="SaveAsync">Сохранить</button>
                 <button type="button" class="btn btn-danger" @onclick="AskDeleteAsync">Удалить</button>
@@ -201,6 +218,8 @@
     private string _inbound = "";
     private string _net = "";
     private string _hostRules = "";
+    private string _drift = "";
+    private string _driftOffline = "";
     private ConfirmDialog? _confirm;
 
     protected override async Task OnInitializedAsync()
@@ -261,7 +280,7 @@
             : _confirm.ShowAsync("Изменения не сохранены. Уйти без сохранения?", go, title: "Несохранённые изменения", confirmText: "Уйти");
 
     private string Fields() =>
-        string.Join('\n', _name, _desc, _os, _tags, _mode, _inbound, _net, _hostRules, string.Join(',', _staticIds.Order()));
+        string.Join('\n', _name, _desc, _os, _tags, _mode, _inbound, _net, _hostRules, _drift, _driftOffline, string.Join(',', _staticIds.Order()));
 
 
     private async Task OpenAsync(Guid id)
@@ -278,6 +297,8 @@
         _net = _detail.NetStatsOverride is NetStatsOverride.Enabled or NetStatsOverride.Disabled
             ? _detail.NetStatsOverride.Value.ToString() : "";
         _hostRules = _detail.HostRulesEnabled is null ? "" : (_detail.HostRulesEnabled.Value ? "true" : "false");
+        _drift = _detail.DriftAction?.ToString() ?? "";
+        _driftOffline = _detail.DriftOfflineAction?.ToString() ?? "";
         _clean = Fields();
     }
 
@@ -309,7 +330,9 @@
             bool? hostRules = _hostRules switch { "true" => true, "false" => false, _ => null };
             var tags = _tags.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
             await GroupSvc.UpdateAsync(_detail.Id, new HostGroupDraft(
-                _name, _desc, _detail.Order, os, mode, inbound, net, hostRules, _staticIds.ToList(), tags),
+                _name, _desc, _detail.Order, os, mode, inbound, net, hostRules, _staticIds.ToList(), tags,
+                Enum.TryParse<DriftAction>(_drift, out var drift) ? drift : null,
+                Enum.TryParse<DriftOfflineAction>(_driftOffline, out var driftOffline) ? driftOffline : null),
                 _actor, UserRole.Admin);
             _ok = "Сохранено.";
             _error = null;

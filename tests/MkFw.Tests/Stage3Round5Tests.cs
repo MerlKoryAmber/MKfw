@@ -157,7 +157,7 @@ public class Stage3Round5Tests
             var store = new AppliedRulesStore(dir);
             store.Save(AppliedRulesStore.FromNft(3, "h", "table inet mkfw\ndelete table inet mkfw\ntable inet mkfw { }\n"));
             var applier = new NftApplier(fake, store, new FakeFirewallCmd());
-            applier.RestoreConfirmedAtStartup();
+            applier.RestoreAtStartup();
             Assert.Contains(fake.ApplyScripts, s => s.Contains("table inet mkfw", StringComparison.Ordinal));
 
             fake.ApplyScripts.Clear();

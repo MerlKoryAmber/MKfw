@@ -28,6 +28,12 @@ public sealed class HostGroup
     /// </summary>
     public bool? HostRulesEnabled { get; set; }
 
+    /// <summary>null = не задано.</summary>
+    public DriftAction? DriftAction { get; set; }
+
+    /// <summary>null = не задано.</summary>
+    public DriftOfflineAction? DriftOfflineAction { get; set; }
+
     public DateTimeOffset CreatedAtUtc { get; set; }
 
     public string CreatedBy { get; set; } = string.Empty;

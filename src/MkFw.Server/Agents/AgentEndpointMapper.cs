@@ -296,6 +296,43 @@ public static class AgentEndpointMapper
             }
         });
 
+        group.MapPost("/drift", async (
+            HttpContext http,
+            HostApplyService apply,
+            CancellationToken ct) =>
+        {
+            if (!TryGetMtls(http, out var hostId, out _))
+            {
+                return Results.Unauthorized();
+            }
+
+            DriftReportRequest? body;
+            try
+            {
+                body = await JsonSerializer.DeserializeAsync<DriftReportRequest>(http.Request.Body, JsonOptions, ct)
+                    .ConfigureAwait(false);
+            }
+            catch (JsonException)
+            {
+                return Results.BadRequest(new { error = "Некорректный JSON." });
+            }
+
+            if (body is null)
+            {
+                return Results.BadRequest(new { error = "Пустое тело." });
+            }
+
+            try
+            {
+                await apply.AcceptDriftAsync(hostId, body, ct).ConfigureAwait(false);
+                return Results.Ok();
+            }
+            catch (AgentProtocolException ex)
+            {
+                return AgentError(ex);
+            }
+        });
+
         group.MapPost("/update-result", async (
             HttpContext http,
             AgentUpdateResultService updates,

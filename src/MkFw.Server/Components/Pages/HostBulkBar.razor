@@ -12,6 +12,7 @@
         <option value="group">Добавить в группу</option>
         <option value="tag">Добавить тег</option>
         <option value="mode">Сменить режим</option>
+        <option value="restore">Вернуть правила</option>
         @if (CanUpdateAgents) { <option value="update">Обновить агента</option> }
     </select>
     @if (_action == "group")
@@ -110,6 +111,9 @@
                 };
                 await _confirm.ShowAsync(text, () => GuardAsync(() => SetModeAsync(ids)), title: "Смена режима", confirmText: "Продолжить");
                 break;
+            case "restore":
+                await GuardAsync(() => RestoreAsync(ids));
+                break;
             case "update":
                 await OnUpdateAgents.InvokeAsync();
                 break;
@@ -137,6 +141,25 @@
 
         if (failed.Count > 0) _error = "Не сменён режим: " + string.Join("; ", failed);
         return $"Режим сменён, хостов: {ids.Count - failed.Count}.";
+    }
+
+    private async Task<string> RestoreAsync(List<Guid> ids)
+    {
+        var skipped = new List<string>();
+        foreach (var id in ids)
+        {
+            try
+            {
+                await Apply.RequestRestoreAsync(id, Actor, ActorRole);
+            }
+            catch (Exception ex)
+            {
+                skipped.Add($"{Names.GetValueOrDefault(id, id.ToString("D"))}: {ex.Message}");
+            }
+        }
+
+        if (skipped.Count > 0) _error = "Пропущены: " + string.Join("; ", skipped);
+        return $"Возврат запрошен, хостов: {ids.Count - skipped.Count}.";
     }
 
     private async Task GuardAsync(Func<Task<string>> action)

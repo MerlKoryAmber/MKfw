@@ -172,6 +172,25 @@ public static partial class AuditDisplay
         return err is null ? status : $"{status}: {err}";
     }
 
+    public static string DriftEventRu(Contracts.Agent.DriftEventDto e, DateTimeOffset first, DateTimeOffset last)
+    {
+        static string Msk(DateTimeOffset at) => at.ToOffset(TimeSpan.FromHours(3))
+            .ToString("dd.MM.yyyy HH:mm", System.Globalization.CultureInfo.InvariantCulture);
+
+        var what = e.Kind switch
+        {
+            Contracts.Agent.DriftEventKinds.Removed => "Правила сняты или изменены на хосте"
+                + (e.Missing > 0 ? $", не хватает: {e.Missing}" : "") + (e.Extra > 0 ? $", лишних: {e.Extra}" : ""),
+            Contracts.Agent.DriftEventKinds.Restored => "Правила возвращены агентом",
+            Contracts.Agent.DriftEventKinds.RestoreFailed => "Вернуть правила не удалось",
+            Contracts.Agent.DriftEventKinds.Resolved => "Правила снова на месте, вернул не агент",
+            _ => "Событие с правилами",
+        };
+        var detail = string.IsNullOrWhiteSpace(e.Detail) ? "" : ": " + Agents.Apply.DriftText.Clip(e.Detail.Trim(), 1000).TrimEnd('.');
+        var when = e.Count > 1 ? $"{Msk(first)} – {Msk(last)} МСК, раз: {e.Count}" : $"{Msk(first)} МСК";
+        return $"{what}{detail}. {when}{(e.Offline ? ", без связи с сервером" : "")}";
+    }
+
     public static string ApplyRequestedRu(long version, int ruleCount) =>
         $"Запрошено применение версии {version}: правил {ruleCount}";
 

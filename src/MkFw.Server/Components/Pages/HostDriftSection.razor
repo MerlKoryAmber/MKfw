@@ -1,0 +1,95 @@
+@using MkFw.Server.Agents
+@using MkFw.Server.Agents.Apply
+@using MkFw.Server.Data.Entities
+@using MkFw.Server.Users
+@inject HostApplyService Apply
+@inject HostRuleStatusService Status
+
+@* в «Только наблюдение» правил нет — и говорить не о чем *@
+@if (_status is not { } s || s.TextRu == HostRuleStatus.NoRules)
+{
+    return;
+}
+
+<div class="field">
+    <span class="label">Правила на хосте</span>
+    <p class="@(s.Drift || s.Failed ? "form-error" : null)">@s.TextFor(Host.Status, Host.LastSeenAtUtc)</p>
+    @if (s.NotApplied)
+    {
+        <p class="field-hint">@s.NotAppliedHintRu</p>
+    }
+    @if (s.Details?.Error is { Length: > 0 } error)
+    {
+        <p class="form-error">@error</p>
+    }
+    @if (s.Drift)
+    {
+        <p>
+            На хосте стоит не то, что применила панель@(s.DriftSinceUtc is { } at ? $", с {Msk(at)}" : "").
+            @s.Details?.Note
+        </p>
+        @if (s.Details is { } d)
+        {
+            @RuleList("Не хватает правил", d.MissingCount, d.Missing)
+            @RuleList("Лишние правила", d.ExtraCount, d.Extra)
+        }
+        <div class="form-actions" style="margin-top:8px;">
+            <button type="button" class="btn btn-primary btn-sm" disabled="@s.RestoreRequested" @onclick="RestoreAsync">Вернуть</button>
+        </div>
+        <p class="field-hint">
+            @(s.RestoreRequested
+                ? "Возврат запрошен: агент выполнит его на следующем опросе."
+                : "«Вернуть» ставит последний применённый набор. Новые правки из панели он не содержит — для них «Применить».")
+        </p>
+    }
+    @if (!string.IsNullOrEmpty(_error)) { <p class="form-error">@_error</p> }
+    @if (!string.IsNullOrEmpty(_ok)) { <p class="form-ok">@_ok</p> }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public HostListItem Host { get; set; } = null!;
+    [Parameter] public string Actor { get; set; } = "";
+    [Parameter] public EventCallback OnChanged { get; set; }
+
+    private HostRuleStatus? _status;
+    private string? _error;
+    private string? _ok;
+
+    protected override Task OnParametersSetAsync() => LoadAsync();
+
+    private async Task LoadAsync() => _status = await Status.GetAsync(Host.Id);
+
+    private Task RestoreAsync() => GuardAsync(
+        () => Apply.RequestRestoreAsync(Host.Id, Actor, UserRole.Admin), "Возврат запрошен.");
+
+    private async Task GuardAsync(Func<Task> action, string ok)
+    {
+        try
+        {
+            await action();
+            (_ok, _error) = (ok, null);
+        }
+        catch (Exception ex)
+        {
+            (_ok, _error) = (null, ex.Message);
+        }
+
+        await LoadAsync();
+        await OnChanged.InvokeAsync();
+    }
+
+    private static string Msk(DateTimeOffset at) =>
+        at.ToOffset(TimeSpan.FromHours(3)).ToString("dd.MM.yyyy HH:mm", System.Globalization.CultureInfo.InvariantCulture) + " МСК";
+
+    private static RenderFragment RuleList(string title, int count, IReadOnlyList<string> rules) => __builder =>
+    {
+        if (count == 0) return;
+        <details open="@(count <= 10)">
+            <summary>@title: @count</summary>
+            <ul>
+                @foreach (var r in rules) { <li>@r</li> }
+                @if (count > rules.Count) { <li class="muted">и ещё @(count - rules.Count)</li> }
+            </ul>
+        </details>
+    };
+}

@@ -76,6 +76,9 @@ public class AgentSlimJsonCompatTests
                     };
                     Assert.Equal(JsonSerializer.Serialize(v, oldUpd), AgentJson.SerializeStore(v));
                     break;
+                case DriftMemory v:
+                    Assert.Equal(JsonSerializer.Serialize(v, OldStore), AgentJson.SerializeStore(v));
+                    break;
                 case RulesHashInput v:
                     Assert.Equal(
                         JsonSerializer.Serialize(v, new JsonSerializerOptions
@@ -191,6 +194,8 @@ public class AgentSlimJsonCompatTests
         ApplyResultRequest v => AgentJson.SerializeApi(v),
         ConfirmRequest v => AgentJson.SerializeApi(v),
         WfpFilterSpec v => AgentJson.SerializeApi(v),
+        DriftReportRequest v => AgentJson.SerializeApi(v),
+        DriftEventDto v => AgentJson.SerializeApi(v),
         _ => throw new InvalidOperationException("нет сериализации: " + sample.GetType().FullName),
     };
 

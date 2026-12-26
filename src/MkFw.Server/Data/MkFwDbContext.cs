@@ -100,6 +100,13 @@ public sealed class MkFwDbContext(DbContextOptions<MkFwDbContext> options) : DbC
         host.Property(x => x.DesiredHash).HasMaxLength(64);
         host.Property(x => x.ApplyStatus).HasConversion<string>().HasMaxLength(32);
         host.Property(x => x.ApplyError).HasMaxLength(1024);
+        host.Property(x => x.DriftAction).HasConversion<string>().HasMaxLength(32);
+        host.Property(x => x.DriftOfflineAction).HasConversion<string>().HasMaxLength(32);
+        host.Property(x => x.DriftState).HasConversion<string>().HasMaxLength(32).HasDefaultValue(DriftState.None);
+        host.Property(x => x.DriftSinceUtc)
+            .HasConversion(
+                v => v.HasValue ? v.Value.UtcTicks : (long?)null,
+                v => v.HasValue ? new DateTimeOffset(v.Value, TimeSpan.Zero) : null);
         host.Property(x => x.Comment).HasMaxLength(512);
         host.Property(x => x.RevokedBy).HasMaxLength(128);
         host.Property(x => x.EnrolledAtUtc)
@@ -298,6 +305,8 @@ public sealed class MkFwDbContext(DbContextOptions<MkFwDbContext> options) : DbC
         hostGroup.Property(x => x.Mode).HasConversion<string>().HasMaxLength(32);
         hostGroup.Property(x => x.InboundDefault).HasConversion<string>().HasMaxLength(32);
         hostGroup.Property(x => x.NetStatsOverride).HasConversion<string>().HasMaxLength(32);
+        hostGroup.Property(x => x.DriftAction).HasConversion<string>().HasMaxLength(32);
+        hostGroup.Property(x => x.DriftOfflineAction).HasConversion<string>().HasMaxLength(32);
         hostGroup.Property(x => x.CreatedBy).HasMaxLength(128).IsRequired();
         hostGroup.Property(x => x.UpdatedBy).HasMaxLength(128);
         hostGroup.Property(x => x.CreatedAtUtc)
