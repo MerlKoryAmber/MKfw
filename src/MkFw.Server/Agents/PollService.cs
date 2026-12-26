@@ -233,6 +233,13 @@ public sealed class PollService(
             AwaitingApproval = false,
             ApprovalLogIntervalMinutes = 0,
             AgentUpdate = agentUpdate,
+            // при «Только наблюдение» агент сам ничего не ставит
+            DriftAction = (cfg.Mode == HostMode.Enforce ? cfg.DriftAction : DriftAction.Mark).ToString(),
+            DriftOfflineAction = (cfg.Mode == HostMode.Enforce ? cfg.DriftOfflineAction : DriftOfflineAction.Same).ToString(),
+            DriftCheckSeconds = await settings
+                .GetIntAsync(SettingRegistry.DriftCheckSecondsKey, cancellationToken)
+                .ConfigureAwait(false),
+            RestoreRequestId = cfg.Mode == HostMode.Enforce ? host.RestoreRequestId : null,
         };
     }
 

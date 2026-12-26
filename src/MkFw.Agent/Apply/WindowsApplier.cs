@@ -1,3 +1,4 @@
+using MkFw.Contracts.Agent;
 using MkFw.Contracts.Apply;
 
 namespace MkFw.Agent.Apply;
@@ -47,11 +48,7 @@ public sealed class WindowsApplier(
         }
     }
 
-    /// <summary>
-    /// Стоит ли подтверждённый набор; снятые фильтры возвращаются.
-    /// null — набора нет, проверять нечего.
-    /// </summary>
-    public ApplyOutcome? EnsureApplied()
+    public DriftCheck? Check()
     {
         if (store.LoadTransaction() is not null)
         {
@@ -59,25 +56,82 @@ public sealed class WindowsApplier(
         }
 
         var (status, snap) = store.TryLoad();
+        if (status == AppliedRulesStore.LoadStatus.Corrupted)
+        {
+            return new DriftCheck(DriftStates.Error, 0) { Error = "хранилище правил повреждено" };
+        }
+
+        if (snap.Version <= 0 || snap.WindowsFilters.Count == 0)
+        {
+            return new DriftCheck(DriftStates.NoSet, 0);
+        }
+
+        try
+        {
+            var now = filter.List();
+            var wanted = snap.WindowsFilters.Select((f, i) => (Key: f.Key(i), Filter: f)).ToList();
+            var keys = wanted.Select(w => w.Key).ToHashSet();
+            var missing = wanted.Where(w => !now.ContainsKey(w.Key)).ToList();
+            var extra = now.Where(n => !keys.Contains(n.Key)).ToList();
+            if (missing.Count == 0 && extra.Count == 0)
+            {
+                return new DriftCheck(DriftStates.Ok, snap.Version);
+            }
+
+            return new DriftCheck(DriftStates.Drift, snap.Version)
+            {
+                Missing = missing.Select(m => Monitoring.WindowsFirewallReader.Describe(m.Filter)).ToList(),
+                Extra = extra.Select(e => Monitoring.WindowsFirewallReader.Describe(e.Value)).ToList(),
+                Fingerprint = DriftCheck.Hash(
+                    missing.Select(m => "-" + m.Key).Concat(extra.Select(e => "+" + e.Key).Order(StringComparer.Ordinal))),
+            };
+        }
+        catch (Exception ex)
+        {
+            return new DriftCheck(DriftStates.Error, snap.Version) { Error = Describe(ex) };
+        }
+    }
+
+    public ApplyOutcome? RestoreConfirmed(ServerAccessGuard.ServerEndpoint server)
+    {
+        var (status, snap) = store.TryLoad();
         if (status != AppliedRulesStore.LoadStatus.Ok || snap.Version <= 0 || snap.WindowsFilters.Count == 0)
         {
             return null;
         }
 
+        if (!server.Addresses.Any(ip => snap.WindowsFilters.Any(f =>
+                f is { Allow: true, Protocol: null, PortFrom: null } && f.Remote == ip.ToString())))
+        {
+            return new ApplyOutcome(nameof(ApplyResultStatus.Rejected), ServerAccessGuard.StaleSetError, snap.Version);
+        }
+
         try
         {
-            if (!IsInstalled(snap.WindowsFilters))
-            {
-                Install(snap.WindowsFilters);
-                logger?.LogWarning("Фильтры MK FW были сняты с хоста — набор v{Version} возвращён", snap.Version);
-            }
-
+            Install(snap.WindowsFilters);
             return new ApplyOutcome(nameof(ApplyResultStatus.Applied), null, snap.Version);
         }
         catch (Exception ex)
         {
-            logger?.LogWarning(ex, "Правила MK FW не действуют");
+            logger?.LogWarning(ex, "Не удалось вернуть фильтры WFP");
             return new ApplyOutcome(nameof(ApplyResultStatus.Rejected), Describe(ex), snap.Version);
+        }
+    }
+
+    public void RestoreAtStartup()
+    {
+        if (Check()?.State != DriftStates.Drift)
+        {
+            return;
+        }
+
+        try
+        {
+            Install(store.Load().WindowsFilters);
+        }
+        catch (Exception ex)
+        {
+            logger?.LogWarning(ex, "Не удалось вернуть фильтры WFP при старте");
         }
     }
 

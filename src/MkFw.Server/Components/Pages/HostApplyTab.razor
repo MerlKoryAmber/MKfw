@@ -28,6 +28,8 @@
     <p class="form-error">Адреса управления не заданы: порты управления будут открыты отовсюду. Укажите подсети в «Настройки → Применение».</p>
 }
 
+<HostDriftSection Host="@Host" Actor="@Actor" OnChanged="OnChanged" />
+
 <div class="field">
     <span class="label">Режим</span>
     <div class="field-check" style="display:flex;flex-direction:column;gap:6px;margin-top:8px;">

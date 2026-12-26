@@ -160,6 +160,7 @@ builder.Services.AddScoped<NetStatsService>();
 builder.Services.AddScoped<MkFw.Server.Agents.Apply.HostGroupMembershipService>();
 builder.Services.AddScoped<MkFw.Server.Agents.Apply.EffectiveHostConfigService>();
 builder.Services.AddScoped<MkFw.Server.Agents.Apply.HostApplyService>();
+builder.Services.AddScoped<MkFw.Server.Agents.Apply.HostRuleStatusService>();
 builder.Services.AddScoped<MkFw.Server.Agents.Apply.HostGroupService>();
 builder.Services.AddScoped<MkFw.Server.Agents.Apply.NetObjectService>();
 builder.Services.AddScoped<MkFw.Server.Agents.Apply.PolicyService>();

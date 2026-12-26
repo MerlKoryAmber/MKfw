@@ -284,14 +284,19 @@ public sealed partial class HostApplyService(
         var state = await db.HostStates.AsNoTracking()
             .FirstOrDefaultAsync(s => s.HostId == hostId, ct)
             .ConfigureAwait(false);
-        if (state is null || string.IsNullOrWhiteSpace(state.InterfacesJson))
+        return ParseOwnSubnets(state?.InterfacesJson);
+    }
+
+    internal static IReadOnlyList<string> ParseOwnSubnets(string? interfacesJson)
+    {
+        if (string.IsNullOrWhiteSpace(interfacesJson))
         {
             return [];
         }
 
         try
         {
-            var ifaces = JsonSerializer.Deserialize<List<HostInterfaceDto>>(state.InterfacesJson, JsonOptions) ?? [];
+            var ifaces = JsonSerializer.Deserialize<List<HostInterfaceDto>>(interfacesJson, JsonOptions) ?? [];
             var raw = ifaces
                 .Where(i => !ContainerBridgeNames.IsContainerBridge(i.Name))
                 .Select(i => $"{i.Address}/{i.PrefixLength}")

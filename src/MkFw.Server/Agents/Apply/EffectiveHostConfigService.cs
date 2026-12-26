@@ -58,11 +58,7 @@ public sealed class EffectiveHostConfigService(
             .ToDictionary(g => g.Key, g => (IReadOnlyList<HostRule>)g.ToList());
 
         // Глобальные настройки — один раз на батч (иначе N×GetBool).
-        var netGlobal = await settings.GetBoolAsync(SettingRegistry.NetStatsEnabledKey, ct)
-            .ConfigureAwait(false);
-        var hostRulesGlobal = await settings.GetBoolAsync(SettingRegistry.PolicyHostRulesEnabledKey, ct)
-            .ConfigureAwait(false);
-        var globals = new ResolveGlobals(netGlobal, hostRulesGlobal);
+        var globals = await LoadGlobalsAsync(ct).ConfigureAwait(false);
 
         foreach (var host in hosts)
         {
@@ -79,14 +75,14 @@ public sealed class EffectiveHostConfigService(
         IReadOnlyList<HostGroup> allGroups,
         IReadOnlyDictionary<Guid, NetObject> objects,
         IReadOnlyList<HostRule> hostRules,
-        CancellationToken ct)
-    {
-        var netGlobal = await settings.GetBoolAsync(SettingRegistry.NetStatsEnabledKey, ct)
-            .ConfigureAwait(false);
-        var hostRulesGlobal = await settings.GetBoolAsync(SettingRegistry.PolicyHostRulesEnabledKey, ct)
-            .ConfigureAwait(false);
-        return ResolveCore(host, allGroups, objects, hostRules, new ResolveGlobals(netGlobal, hostRulesGlobal));
-    }
+        CancellationToken ct) =>
+        ResolveCore(host, allGroups, objects, hostRules, await LoadGlobalsAsync(ct).ConfigureAwait(false));
+
+    private async Task<ResolveGlobals> LoadGlobalsAsync(CancellationToken ct) => new(
+        await settings.GetBoolAsync(SettingRegistry.NetStatsEnabledKey, ct).ConfigureAwait(false),
+        await settings.GetBoolAsync(SettingRegistry.PolicyHostRulesEnabledKey, ct).ConfigureAwait(false),
+        Enum.Parse<DriftAction>(await settings.GetStringAsync(SettingRegistry.DriftActionKey, ct).ConfigureAwait(false)),
+        Enum.Parse<DriftOfflineAction>(await settings.GetStringAsync(SettingRegistry.DriftOfflineActionKey, ct).ConfigureAwait(false)));
 
     private EffectiveHostConfig ResolveCore(
         HostEntity host,
@@ -106,6 +102,10 @@ public sealed class EffectiveHostConfigService(
         var (netOn, netSrc) = ResolveNetStats(host, groups, globals.NetStatsGlobal);
         var (hostRulesOn, hostRulesSrc) = ResolveHostRulesEnabled(groups, globals.HostRulesGlobal);
 
+        var (drift, driftSrc) = ResolveNullable(host.DriftAction, groups, g => g.DriftAction, globals.Drift);
+        var (driftOffline, driftOfflineSrc) =
+            ResolveNullable(host.DriftOfflineAction, groups, g => g.DriftOfflineAction, globals.DriftOffline);
+
         var rules = BuildRulesFrom(host, groups, hostRulesOn, objects, hostRules);
 
         return new EffectiveHostConfig
@@ -119,6 +119,10 @@ public sealed class EffectiveHostConfigService(
             NetStatsSourceRu = netSrc,
             HostRulesEnabled = hostRulesOn,
             HostRulesEnabledSourceRu = hostRulesSrc,
+            DriftAction = drift,
+            DriftActionSourceRu = driftSrc,
+            DriftOfflineAction = driftOffline,
+            DriftOfflineActionSourceRu = driftOfflineSrc,
             Groups = groups.Select(g => new HostGroupMembershipInfo
             {
                 GroupId = g.Group.Id,
@@ -130,7 +134,8 @@ public sealed class EffectiveHostConfigService(
         };
     }
 
-    private readonly record struct ResolveGlobals(bool NetStatsGlobal, bool HostRulesGlobal);
+    private readonly record struct ResolveGlobals(
+        bool NetStatsGlobal, bool HostRulesGlobal, DriftAction Drift, DriftOfflineAction DriftOffline);
 
     public async Task<IReadOnlyList<AffectedHostDiff>> DiffPolicyImpactAsync(
         Guid policyId,
@@ -303,6 +308,27 @@ public sealed class EffectiveHostConfigService(
             if (m.Group.NetStatsOverride is NetStatsOverride.Disabled)
             {
                 return (false, $"из группы «{m.Group.Name}»");
+            }
+        }
+
+        return (global, "из общих настроек");
+    }
+
+    /// <summary>Хост → первая группа, где задано → общая настройка.</summary>
+    private static (T Value, string SourceRu) ResolveNullable<T>(
+        T? onHost, List<HostGroupMembership> groups, Func<HostGroup, T?> onGroup, T global)
+        where T : struct
+    {
+        if (onHost is { } own)
+        {
+            return (own, "задано на хосте");
+        }
+
+        foreach (var m in groups)
+        {
+            if (onGroup(m.Group) is { } v)
+            {
+                return (v, $"из группы «{m.Group.Name}»");
             }
         }
 

@@ -15,6 +15,12 @@ public sealed class AppliedRulesStore(string dataDir)
         /// <summary>Подтверждённый текст nft (ADR-0005).</summary>
         public string? NftRuleset { get; set; }
 
+        /// <summary>Эталон сверки: таблица, прочитанная сразу после записи (ADR-0009).</summary>
+        public List<string> NftBaseline { get; set; } = [];
+
+        /// <summary>Версия nft, которой прочитан эталон.</summary>
+        public string? NftVersion { get; set; }
+
         /// <summary>Фильтры WFP в порядке срабатывания (ADR-0008).</summary>
         public List<WfpFilterSpec> WindowsFilters { get; set; } = [];
 
@@ -122,6 +128,7 @@ public sealed class AppliedRulesStore(string dataDir)
         snap.ForwardRichRules ??= [];
         snap.PolicyRichRules ??= [];
         snap.WindowsFilters ??= [];
+        snap.NftBaseline ??= [];
     }
 
     /// <summary>Есть наследие rich rules / mkfw-forward.</summary>

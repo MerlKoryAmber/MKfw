@@ -36,5 +36,17 @@ public sealed class PollResponse
 
     /// <summary>Поручение обновиться; null — обновлять нечего. Старые агенты поле игнорируют.</summary>
     public AgentUpdateDto? AgentUpdate { get; init; }
+
+    /// <summary>Что делать при расхождении (<see cref="DriftActions"/>). Эффективно для хоста.</summary>
+    public string? DriftAction { get; init; }
+
+    /// <summary>То же, пока связи с сервером нет.</summary>
+    public string? DriftOfflineAction { get; init; }
+
+    /// <summary>Как часто агент сверяет правила, с. 0 — сервер не умеет.</summary>
+    public int DriftCheckSeconds { get; init; }
+
+    /// <summary>Поручение «Вернуть» подтверждённый набор; null — нет.</summary>
+    public Guid? RestoreRequestId { get; init; }
 }
 

@@ -6,6 +6,7 @@
 @using MkFw.Server.Configuration
 @inject IOptions<MkFwOptions> Options
 @inject HostAdminService HostAdmin
+@inject MkFw.Server.Agents.Apply.HostRuleStatusService RuleStatus
 @rendermode InteractiveServer
 
 <PageTitle>Главная — MK FW</PageTitle>
@@ -57,6 +58,14 @@
             </span>
         </div>
         <div class="stat-item">
+            <span class="label">Расхождение правил</span>
+            <span class="value">@Counter(_drift, "/hosts?rules=drift")</span>
+        </div>
+        <div class="stat-item">
+            <span class="label">Правила не применены</span>
+            <span class="value">@Counter(_notApplied, "/hosts?rules=notapplied")</span>
+        </div>
+        <div class="stat-item">
             <span class="label">Память сервера</span>
             <span class="value">@_workingSetMb МБ</span>
         </div>
@@ -68,6 +77,12 @@
     private string _version = "0.0.0";
     private HostDashboardStats _stats = new(0, 0, 0, 0);
     private long _workingSetMb;
+    private int _drift;
+    private int _notApplied;
+
+    private static RenderFragment Counter(int n, string href) => n == 0
+        ? @<text>0</text>
+        : @<a class="btn btn-secondary btn-sm" href="@href">@n — открыть</a>;
 
     protected override async Task OnInitializedAsync()
     {
@@ -78,6 +93,9 @@
             ?.Split('+')[0]
             ?? "0.0.0";
         _stats = await HostAdmin.GetDashboardStatsAsync();
+        var rules = await RuleStatus.GetAllAsync();
+        _drift = rules.Values.Count(r => r.Drift);
+        _notApplied = rules.Values.Count(r => r.NotApplied);
         _workingSetMb = Process.GetCurrentProcess().WorkingSet64 / (1024 * 1024);
     }
 }

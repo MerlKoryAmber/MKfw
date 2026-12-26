@@ -1,3 +1,4 @@
+using MkFw.Contracts.Agent;
 using MkFw.Contracts.Apply;
 
 namespace MkFw.Agent.Apply;
@@ -51,6 +52,7 @@ public sealed class NftApplier : IHostApplier
             if (!string.IsNullOrWhiteSpace(tx.Pending?.NftRuleset))
             {
                 ApplyScript(tx.Pending!.NftRuleset!);
+                RememberBaseline(tx.Pending);
                 _store.Save(StripLegacy(tx.Pending));
             }
 
@@ -72,7 +74,7 @@ public sealed class NftApplier : IHostApplier
     /// <summary>
     /// Старт: восстановить подтверждённую таблицу (без разбора tx — его делает poll + apply-result).
     /// </summary>
-    public void RestoreConfirmedAtStartup()
+    public void RestoreAtStartup()
     {
         // незавершённая tx — не трогаем здесь (RecoverIncompleteTransaction в poll)
         if (_store.LoadTransaction() is not null)
@@ -102,6 +104,7 @@ public sealed class NftApplier : IHostApplier
             try
             {
                 ApplyScript(snap.NftRuleset);
+                RememberBaseline(snap);
                 _store.Save(snap);
                 _logger?.LogInformation(
                     "Таблица inet mkfw восстановлена из хранилища (v{Version})", snap.Version);
@@ -118,6 +121,81 @@ public sealed class NftApplier : IHostApplier
         {
             // rich-only после уборки — пустое хранилище
             _store.Clear();
+        }
+    }
+
+    public DriftCheck? Check()
+    {
+        if (_store.LoadTransaction() is not null)
+        {
+            return null;
+        }
+
+        var (status, snap) = _store.TryLoad();
+        if (status == AppliedRulesStore.LoadStatus.Corrupted)
+        {
+            return new DriftCheck(DriftStates.Error, 0) { Error = "хранилище правил повреждено" };
+        }
+
+        if (snap.Version <= 0 || string.IsNullOrWhiteSpace(snap.NftRuleset))
+        {
+            return new DriftCheck(DriftStates.NoSet, 0);
+        }
+
+        try
+        {
+            var check = NftTableState.Compare(
+                snap.Version, snap.NftBaseline, NftTableState.Parse(_nft.ListMkFwTableJson(CmdTimeout)));
+            return check.State == DriftStates.Drift && check.Fingerprint != "no-table" && _nft.Version() != (snap.NftVersion ?? "")
+                ? check with { Note = ((check.Note ?? "") + " На хосте сменилась версия nft: отличие может быть только в виде записи.").Trim() }
+                : check;
+        }
+        catch (Exception ex)
+        {
+            return new DriftCheck(DriftStates.Error, snap.Version) { Error = Truncate("nft: " + ex.Message, 500) };
+        }
+    }
+
+    public ApplyOutcome? RestoreConfirmed(ServerAccessGuard.ServerEndpoint server)
+    {
+        var (status, snap) = _store.TryLoad();
+        if (status != AppliedRulesStore.LoadStatus.Ok || snap.Version <= 0 || string.IsNullOrWhiteSpace(snap.NftRuleset))
+        {
+            return null;
+        }
+
+        var serverLines = snap.NftRuleset.Split('\n').Where(l => l.Contains("\"mkfw:server:", StringComparison.Ordinal)).ToList();
+        if (!server.Addresses.Any(ip => serverLines.Any(l => l.Contains($" saddr {ip} ", StringComparison.Ordinal))))
+        {
+            return new ApplyOutcome(nameof(ApplyResultStatus.Rejected), ServerAccessGuard.StaleSetError, snap.Version);
+        }
+
+        try
+        {
+            ApplyScript(snap.NftRuleset);
+            RememberBaseline(snap);
+            _store.Save(snap);
+            return new ApplyOutcome(nameof(ApplyResultStatus.Applied), null, snap.Version);
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogWarning(ex, "Не удалось вернуть inet mkfw");
+            return new ApplyOutcome(nameof(ApplyResultStatus.Rejected), Truncate("nft: " + ex.Message, 500), snap.Version);
+        }
+    }
+
+    /// <summary>Эталон для сверки. Не прочитался — набор всё равно стоит, сверяется только наличие таблицы.</summary>
+    private void RememberBaseline(AppliedRulesStore.Snapshot snap)
+    {
+        try
+        {
+            snap.NftBaseline = NftTableState.Parse(_nft.ListMkFwTableJson(CmdTimeout)) ?? [];
+            snap.NftVersion = _nft.Version();
+        }
+        catch (Exception ex)
+        {
+            snap.NftBaseline = [];
+            _logger?.LogWarning(ex, "Таблица inet mkfw записана, но не прочитана обратно");
         }
     }
 
@@ -251,6 +329,7 @@ public sealed class NftApplier : IHostApplier
         try
         {
             ApplyScript(nftText);
+            RememberBaseline(pending);
 
             using var confirmCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             confirmCts.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(desired.ConfirmWindowSeconds, 15, 600)));
@@ -314,6 +393,8 @@ public sealed class NftApplier : IHostApplier
             Version = snap.Version,
             Hash = snap.Hash,
             NftRuleset = snap.NftRuleset,
+            NftBaseline = snap.NftBaseline,
+            NftVersion = snap.NftVersion,
             ZoneRichRules = [],
             ForwardRichRules = [],
             PolicyRichRules = [],

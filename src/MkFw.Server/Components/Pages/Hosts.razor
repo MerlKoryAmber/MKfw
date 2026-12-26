@@ -7,6 +7,7 @@
 @using MkFw.Server.Users
 @inject HostAdminService HostAdmin
 @inject HostApprovalService Approval
+@inject MkFw.Server.Agents.Apply.HostRuleStatusService RuleStatus
 @inject AuthenticationStateProvider AuthState
 @inject NavigationManager Nav
 @inject IJSRuntime Js
@@ -71,6 +72,15 @@
                 }
             </select>
         </div>
+        <div class="field" style="margin:0;">
+            <label for="f-rules">Правила</label>
+            <select id="f-rules" class="input" @bind="_filterRules" @bind:after="() => _page = 0">
+                <option value="">Все</option>
+                <option value="drift">Расхождение</option>
+                <option value="notapplied">Не применено</option>
+                <option value="failed">Отказ, откат, сбой проверки</option>
+            </select>
+        </div>
         @if (_isAdmin && _listMode == "pending")
         {
             <button type="button" class="btn btn-sm btn-primary" @onclick="ApproveSelectedAsync">Принять выбранных</button>
@@ -117,6 +127,7 @@
                     <th>Теги</th>
                     <th>IP</th>
                     <th>Режим</th>
+                    <th>Правила</th>
                     <th>Состояние</th>
                     <th>@( _listMode == "pending" ? "Последний опрос заявки" : "Последний контакт")</th>
                 </tr>
@@ -124,7 +135,7 @@
             <tbody>
             @if (rows.Count == 0)
             {
-                <tr><td colspan="14" class="muted">@(_items.Count == 0 ? "Хостов пока нет. Добавьте через токен регистрации." : "Под фильтр ничего не подошло.")</td></tr>
+                <tr><td colspan="15" class="muted">@(_items.Count == 0 ? "Хостов пока нет. Добавьте через токен регистрации." : "Под фильтр ничего не подошло.")</td></tr>
             }
             @foreach (var row in rows.Skip(page * _pageSize).Take(_pageSize))
             {
@@ -177,6 +188,7 @@
                     <td>@(h.Tags is { Count: > 0 } ? string.Join(", ", h.Tags) : "—")</td>
                     <td>@string.Join(", ", h.IpAddresses)</td>
                     <td>@ModeLabel(h.Mode)</td>
+                    <td>@(_rules.GetValueOrDefault(h.Id)?.TextFor(h.Status, h.LastSeenAtUtc) ?? "—")</td>
                     <td>@(app is null ? StatusLabel(h) : StatusLabel(app.PollStatus, h.DuplicateSuspected))</td>
                     <td>@FormatMsk(app is null ? h.LastSeenAtUtc : app.LastPolledAtUtc)</td>
                 </tr>
@@ -241,6 +253,9 @@
     private string _actor = "";
     private string _filterGroup = "";
     private string _filterTag = "";
+    private string _filterRules = "";
+    private IReadOnlyDictionary<Guid, MkFw.Server.Agents.Apply.HostRuleStatus> _rules =
+        new Dictionary<Guid, MkFw.Server.Agents.Apply.HostRuleStatus>();
     private static readonly int[] PageSizes = [25, 50, 100, 250];
     private string _search = "";
     private int _pageSize = 50;
@@ -260,6 +275,8 @@
         .Where(MatchesSearch)
         .Where(h => string.IsNullOrEmpty(_filterGroup) || (h.Groups?.Contains(_filterGroup) ?? false))
         .Where(h => string.IsNullOrEmpty(_filterTag) || (h.Tags?.Any(t => string.Equals(t, _filterTag, StringComparison.OrdinalIgnoreCase)) ?? false))
+        .Where(h => _filterRules == "" || _rules.GetValueOrDefault(h.Id) is { } r
+            && (_filterRules switch { "drift" => r.Drift, "notapplied" => r.NotApplied, _ => r.Failed }))
         .ToList();
 
     private bool MatchesSearch(HostListItem h)
@@ -330,9 +347,15 @@
         _showMachineId = _actorRole == UserRole.Admin;
         _canUpdateAgents = PanelPermissions.Has(_actorRole, PanelPermissions.AgentUpdateStart);
         var uri = Nav.ToAbsoluteUri(Nav.Uri);
-        if (Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(uri.Query).ContainsKey("pending"))
+        var query = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(uri.Query);
+        if (query.ContainsKey("pending"))
         {
             _listMode = "pending";
+        }
+
+        if (query.TryGetValue("rules", out var rules) && rules.ToString() is "drift" or "notapplied" or "failed")
+        {
+            _filterRules = query["rules"].ToString();
         }
 
         await ReloadAsync();
@@ -399,6 +422,7 @@
     private async Task ReloadAsync()
     {
         _items = (await HostAdmin.ListAsync()).ToList();
+        _rules = await RuleStatus.GetAllAsync();
         _pendingCount = _items.Sum(h => (h.PendingApplications ?? []).Count);
         if (_pendingCount == 0)
         {

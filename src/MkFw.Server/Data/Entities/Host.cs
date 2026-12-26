@@ -42,6 +42,22 @@ public sealed class Host
 
     public string? ApplyError { get; set; }
 
+    /// <summary>null — как в группе / общих настройках.</summary>
+    public DriftAction? DriftAction { get; set; }
+
+    /// <summary>null — как в группе / общих настройках.</summary>
+    public DriftOfflineAction? DriftOfflineAction { get; set; }
+
+    public DriftState DriftState { get; set; } = DriftState.None;
+
+    public DateTimeOffset? DriftSinceUtc { get; set; }
+
+    /// <summary>Список отличий (<see cref="Agents.Apply.DriftDetails"/>), JSON.</summary>
+    public string? DriftJson { get; set; }
+
+    /// <summary>Поручение «Вернуть», пока агент его не выполнил.</summary>
+    public Guid? RestoreRequestId { get; set; }
+
     public string? Comment { get; set; }
 
     public DateTimeOffset EnrolledAtUtc { get; set; }

@@ -24,8 +24,11 @@ public sealed class Worker(
     private AgentUpdater? _updater;
     /// <summary>1 — идёт подготовка/скачивание обновления (опрос и apply не блокируются).</summary>
     private int _updateBusy;
-    /// <summary>Последнее доставленное состояние правил: серверу — первое после старта и перемены.</summary>
-    private (bool Sent, string? Error) _reported;
+    /// <summary>Применение, откат, снятие и сверка правил — строго по одному.</summary>
+    private readonly SemaphoreSlim _rulesGate = new(1, 1);
+    private Apply.DriftMonitor? _drift;
+    /// <summary>Последний опрос удался. До первого ответа считаем, что связь есть.</summary>
+    private volatile bool _online = true;
     /// <summary>Итог отката при старте — до первого удачного опроса.</summary>
     private Apply.ApplyOutcome? _startupOutcome;
 
@@ -59,19 +62,18 @@ public sealed class Worker(
         // восстановить подтверждённый набор до первого опроса
         try
         {
-            var store = new Apply.AppliedRulesStore(dataDir);
-            if (OperatingSystem.IsLinux())
+            if (CreateApplier(dataDir) is { } applier)
             {
-                var applier = new Apply.NftApplier(new Apply.ProcessNftCmd(), store, logger: logger);
-                applier.RestoreConfirmedAtStartup();
-            }
-            else if (OperatingSystem.IsWindows())
-            {
-                var applier = CreateWindowsApplier(store, dataDir);
-                // фильтры постоянные: неподтверждённый набор откатить сразу, не дожидаясь связи с сервером
+                // неподтверждённый набор откатить сразу, не дожидаясь связи с сервером: иначе хост остался бы с ним или без правил
                 _startupOutcome = applier.RecoverIncompleteTransaction();
-                _ = applier.EnsureApplied();
-                TurnOffWindowsFirewall(dataDir);
+
+                _drift = new Apply.DriftMonitor(
+                    applier, () => Apply.ServerAccessGuard.ResolveServer(opts.ServerUrl, dataDir), dataDir, logger);
+                _drift.Start(BootId());
+                if (OperatingSystem.IsWindows())
+                {
+                    TurnOffWindowsFirewall(dataDir);
+                }
             }
         }
         catch (Exception ex)
@@ -80,6 +82,7 @@ public sealed class Worker(
         }
 
         logger.LogInformation("Агент MK FW: сервер {Url}, данные {DataDir}", opts.ServerUrl, dataDir);
+        var driftLoop = DriftLoopAsync(stoppingToken);
 
         try
         {
@@ -96,11 +99,13 @@ public sealed class Worker(
                         .ConfigureAwait(false);
                     await EnsureEnrolledAsync(opts, dataDir, stoppingToken).ConfigureAwait(false);
                     await PollOnceAsync(opts, dataDir, stoppingToken).ConfigureAwait(false);
+                    _online = true;
                     _errorBackoff = TimeSpan.FromSeconds(5);
                     _revokedLogged = false;
                 }
                 catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.Forbidden)
                 {
+                    _online = true; // сервер ответил
                     if (!_revokedLogged)
                     {
                         logger.LogError("Агент отозван сервером (403). Дальше — тихие повторы.");
@@ -110,8 +115,9 @@ public sealed class Worker(
                     await DelayPollAsync(stoppingToken).ConfigureAwait(false);
                     continue;
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException)
+                catch (Exception ex) when (ex is not OperationCanceledException || !stoppingToken.IsCancellationRequested)
                 {
+                    _online = false;
                     logger.LogWarning(ex, "Сбой цикла агента; пауза {Seconds} с", _errorBackoff.TotalSeconds);
                     try
                     {
@@ -132,6 +138,7 @@ public sealed class Worker(
         }
         finally
         {
+            await driftLoop.ConfigureAwait(false);
             _monitoring?.Dispose();
         }
     }
@@ -310,7 +317,16 @@ public sealed class Worker(
             await _monitoring.DrainNetStatsAsync(http, ct).ConfigureAwait(false);
         }
 
-        await TryApplyAsync(opts, dataDir, http, poll, ct).ConfigureAwait(false);
+        await _rulesGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await TryApplyAsync(opts, dataDir, http, poll, ct).ConfigureAwait(false);
+            await ReportDriftAsync(http, poll, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            _rulesGate.Release();
+        }
 
         // самообновление — фоном: скачивание не блокирует опрос, apply и продление сертификата
         TryStartUpdateInBackground(opts, dataDir, updater, poll.AgentUpdate, ct);
@@ -390,17 +406,7 @@ public sealed class Worker(
         PollResponse poll,
         CancellationToken ct)
     {
-        Apply.IHostApplier? applier = null;
-        var store = new Apply.AppliedRulesStore(dataDir);
-        if (OperatingSystem.IsLinux())
-        {
-            applier = new Apply.NftApplier(new Apply.ProcessNftCmd(), store, logger: logger);
-        }
-        else if (OperatingSystem.IsWindows())
-        {
-            applier = CreateWindowsApplier(store, dataDir);
-        }
-
+        var applier = CreateApplier(dataDir);
         if (applier is null)
         {
             return;
@@ -423,16 +429,6 @@ public sealed class Worker(
             var cleared = applier.ClearAll();
             await PostApplyResultAsync(http, cleared, ct).ConfigureAwait(false);
             return;
-        }
-
-        if (applier is Apply.WindowsApplier windows && windows.EnsureApplied() is { } state
-            && state.Version == poll.DesiredVersion && (true, state.ErrorRu) != _reported)
-        {
-            // правила перестали действовать или снова действуют — «Применено» в панели не должно врать
-            if (await PostApplyResultAsync(http, state, ct).ConfigureAwait(false))
-            {
-                _reported = (true, state.ErrorRu);
-            }
         }
 
         if (poll.DesiredVersion <= 0
@@ -490,10 +486,90 @@ public sealed class Worker(
         await PostApplyResultAsync(http, outcome, ct).ConfigureAwait(false);
     }
 
-    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
-    private Apply.WindowsApplier CreateWindowsApplier(Apply.AppliedRulesStore store, string dataDir) =>
-        new(new Apply.WfpPacketFilter(), new Apply.WindowsFirewallPolicy(dataDir), store, Apply.LegacyWindowsRules.Remove, logger);
+    private Apply.IHostApplier? CreateApplier(string dataDir)
+    {
+        var store = new Apply.AppliedRulesStore(dataDir);
+        if (OperatingSystem.IsLinux())
+        {
+            return new Apply.NftApplier(new Apply.ProcessNftCmd(), store, logger: logger);
+        }
 
+        return OperatingSystem.IsWindows()
+            ? new Apply.WindowsApplier(
+                new Apply.WfpPacketFilter(), new Apply.WindowsFirewallPolicy(dataDir), store, Apply.LegacyWindowsRules.Remove, logger)
+            : null;
+    }
+
+    /// <summary>Метка загрузки ОС; null — правила переживают перезагрузку (Windows) или метки нет.</summary>
+    private static string? BootId()
+    {
+        const string path = "/proc/sys/kernel/random/boot_id";
+        return OperatingSystem.IsLinux() && File.Exists(path) ? File.ReadAllText(path).Trim() : null;
+    }
+
+    /// <summary>Сверка по своему таймеру — связь с сервером не нужна (ADR-0009).</summary>
+    private async Task DriftLoopAsync(CancellationToken ct)
+    {
+        while (_drift is { } drift && !ct.IsCancellationRequested)
+        {
+            try
+            {
+                await Task.Delay(drift.CheckEvery, ct).ConfigureAwait(false);
+                await _rulesGate.WaitAsync(ct).ConfigureAwait(false);
+                try
+                {
+                    drift.Tick(_online);
+                }
+                finally
+                {
+                    _rulesGate.Release();
+                }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "Сбой сверки правил MK FW");
+            }
+        }
+    }
+
+    private async Task ReportDriftAsync(HttpClient http, PollResponse poll, CancellationToken ct)
+    {
+        if (_drift is not { } drift)
+        {
+            return;
+        }
+
+        drift.ApplySettings(poll);
+        // поручение снять важнее поручения вернуть
+        var restore = poll.ClearRules ? null : poll.RestoreRequestId;
+        if (restore is null)
+        {
+            drift.Tick(online: true);
+        }
+        else
+        {
+            drift.RestoreByRequest();
+        }
+
+        if (drift.BuildReport(restore) is not { } report)
+        {
+            return;
+        }
+
+        using var response = await AgentJson.PostApiAsync(http, "api/agent/drift", report, ct).ConfigureAwait(false);
+        if (response.IsSuccessStatusCode)
+        {
+            drift.Delivered();
+        }
+        else
+        {
+            logger.LogWarning("drift HTTP {Code}", (int)response.StatusCode);
+        }
+    }
     /// <summary>Сразу при установке и при каждом старте (решение владельца 25.12.2026, ADR-0008).</summary>
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
     private void TurnOffWindowsFirewall(string dataDir)

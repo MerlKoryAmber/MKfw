@@ -235,6 +235,27 @@ namespace MkFw.Server.Data.Migrations
                     b.Property<long>("DesiredVersion")
                         .HasColumnType("INTEGER");
 
+                    b.Property<string>("DriftAction")
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("DriftJson")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("DriftOfflineAction")
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT");
+
+                    b.Property<long?>("DriftSinceUtc")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("DriftState")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT")
+                        .HasDefaultValue("None");
+
                     b.Property<bool>("DuplicateSuspected")
                         .HasColumnType("INTEGER");
 
@@ -311,6 +332,9 @@ namespace MkFw.Server.Data.Migrations
 
                     b.Property<string>("PackageFormat")
                         .HasMaxLength(8)
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid?>("RestoreRequestId")
                         .HasColumnType("TEXT");
 
                     b.Property<long?>("RevokedAtUtc")
@@ -403,6 +427,14 @@ namespace MkFw.Server.Data.Migrations
 
                     b.Property<string>("Description")
                         .HasMaxLength(512)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("DriftAction")
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("DriftOfflineAction")
+                        .HasMaxLength(32)
                         .HasColumnType("TEXT");
 
                     b.Property<bool?>("HostRulesEnabled")
