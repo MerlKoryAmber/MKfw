@@ -195,6 +195,37 @@ public class Stage5aPoliciesTests : IClassFixture<MkFwWebApplicationFactory>
     }
 
     [Fact]
+    public async Task Rules_without_order_go_to_the_end_and_edit_keeps_place()
+    {
+        using var scope = _factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<MkFwDbContext>();
+        var policies = scope.ServiceProvider.GetRequiredService<PolicyService>();
+        var apply = scope.ServiceProvider.GetRequiredService<HostApplyService>();
+
+        // так черновик приходит из формы политики, из сводки и с карты: номер не задан
+        static HostRuleDraft Draft(string ports, RuleAction action) => new()
+        {
+            Direction = RuleDirection.In, Action = action, Protocol = RuleProtocol.Tcp, Ports = ports, Enabled = true,
+        };
+
+        var p = await policies.CreateAsync("Order-" + Guid.NewGuid().ToString("N")[..6], null, null, "admin", UserRole.Admin);
+        await policies.AddRuleAsync(p.Id, Draft("1001", RuleAction.Allow), "admin", UserRole.Admin);
+        await policies.AddRuleAsync(p.Id, Draft("1002", RuleAction.Deny), "admin", UserRole.Admin);
+        await policies.AddRuleAsync(p.Id, Draft("1003", RuleAction.Deny), "admin", UserRole.Admin);
+        var last = await db.PolicyRules.AsNoTracking().SingleAsync(r => r.PolicyId == p.Id && r.Ports == "1003");
+        await policies.UpdateRuleAsync(p.Id, last.Id, Draft("1004", RuleAction.Deny), "admin", UserRole.Admin);
+        var inPolicy = await db.PolicyRules.AsNoTracking().Where(r => r.PolicyId == p.Id).OrderBy(r => r.Order).ToListAsync();
+        Assert.Equal(["0:1001", "1:1002", "2:1004"], inPolicy.Select(r => $"{r.Order}:{r.Ports}"));
+
+        var host = await AddHostAsync(db, "order-host", OsFamily.Linux);
+        await apply.AddRuleAsync(host.Id, Draft("1001", RuleAction.Allow), "admin", UserRole.Admin);
+        var second = await apply.AddRuleAsync(host.Id, Draft("1002", RuleAction.Deny), "admin", UserRole.Admin);
+        await apply.UpdateRuleAsync(host.Id, second.Id, Draft("1005", RuleAction.Deny), "admin", UserRole.Admin);
+        var onHost = await db.HostRules.AsNoTracking().Where(r => r.HostId == host.Id).OrderBy(r => r.Order).ToListAsync();
+        Assert.Equal(["0:1001", "1:1005"], onHost.Select(r => $"{r.Order}:{r.Ports}"));
+    }
+
+    [Fact]
     public async Task Affected_hosts_diff_and_apply_only_enforce()
     {
         using var scope = _factory.Services.CreateScope();

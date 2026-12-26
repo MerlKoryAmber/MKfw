@@ -90,7 +90,7 @@ public sealed partial class HostApplyService(
             .ConfigureAwait(false)
             ?? throw new InvalidOperationException("Правило не найдено.");
         var before = AuditDisplay.HostRuleRu(rule);
-        rule.Order = draft.Order;
+        rule.Order = draft.Order >= 0 ? draft.Order : rule.Order;
         rule.Direction = MapDir(draft.Direction);
         rule.Action = MapAct(draft.Action);
         rule.Protocol = MapProto(draft.Protocol);

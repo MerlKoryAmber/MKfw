@@ -66,7 +66,8 @@ public sealed class ConfirmRequest
 
 public sealed class HostRuleDraft
 {
-    public int Order { get; init; }
+    /// <summary>Место в списке, сверху вниз. Меньше нуля — не задано: новое правило в конец, при правке номер прежний.</summary>
+    public int Order { get; init; } = -1;
 
     public RuleDirection Direction { get; init; }
 
