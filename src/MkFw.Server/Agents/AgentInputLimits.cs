@@ -43,26 +43,12 @@ public static class AgentInputLimits
     public static void EnsureDrift(DriftReportRequest r)
     {
         if (r.Missing is null || r.Extra is null || r.Events is null
+            || r.Missing.Contains(null!) || r.Extra.Contains(null!) || r.Events.Contains(null!)
             || r.Missing.Count > DriftReportRequest.MaxRules
             || r.Extra.Count > DriftReportRequest.MaxRules
             || r.Events.Count > DriftReportRequest.MaxEvents)
         {
             throw new AgentProtocolException("Слишком длинный отчёт о правилах.");
-        }
-
-        Check(r.Note, 1024, "note");
-        Check(r.Error, 1024, "error");
-        foreach (var e in r.Events)
-        {
-            Check(e.Detail, 1024, "detail");
-        }
-
-        foreach (var x in r.Missing.Concat(r.Extra))
-        {
-            Check(x.Name, 1024, "name");
-            Check(x.Extra, 1024, "extra");
-            Check(x.LocalPorts, 1024, "localPorts");
-            Check(x.RemoteAddresses, 1024, "remoteAddresses");
         }
     }
 

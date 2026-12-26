@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using MkFw.Contracts.Agent;
 
 namespace MkFw.Agent.Apply;
@@ -8,7 +9,7 @@ namespace MkFw.Agent.Apply;
 /// Таблица <c>inet mkfw</c>, как её печатает nft: по строке на цепочку и правило, без номеров и счётчиков.
 /// Сверять можно только с тем, что прочитано сразу после записи: nft печатает не так, как записано (ADR-0009).
 /// </summary>
-public static class NftTableState
+public static partial class NftTableState
 {
     /// <summary>null — таблицы нет.</summary>
     public static List<string>? Parse(string json)
@@ -94,7 +95,35 @@ public static class NftTableState
     private static bool IsRule(string item) => item.StartsWith("{\"rule\":", StringComparison.Ordinal);
 
     private static IReadOnlyList<FirewallRuleDto> Describe(IEnumerable<string> items) =>
-        Monitoring.NftJsonParser.Parse("{\"nftables\":[" + string.Join(',', items.Where(IsRule)) + "]}").Rules ?? [];
+        items.Where(IsRule)
+            .Select(x => (Rule: (Monitoring.NftJsonParser.Parse("{\"nftables\":[" + x + "]}").Rules ?? []).FirstOrDefault(), Json: x))
+            .Where(x => x.Rule is not null)
+            .Select(x => new FirewallRuleDto
+            {
+                Name = x.Rule!.Name,
+                Direction = x.Rule.Direction,
+                Action = x.Rule.Action,
+                Protocol = x.Rule.Protocol,
+                LocalPorts = Short(x.Rule.LocalPorts),
+                RemoteAddresses = Source(x.Json),
+                ProfileOrZone = x.Rule.ProfileOrZone,
+                Extra = x.Rule.Extra,
+            })
+            .ToList();
+
+    /// <summary>Одно правило контейнеров может нести сотни портов: для показа хватит начала.</summary>
+    private static string? Short(string? ports) => ports is { Length: > 200 } ? ports[..ports.LastIndexOf(',', 200)] + "…" : ports;
+
+    private static string? Source(string json)
+    {
+        var m = SourcePattern().Match(json);
+        return m.Success ? m.Groups[1].Value + (m.Groups[2].Success ? "/" + m.Groups[2].Value : "")
+            : json.Contains("\"nfproto\"}},\"right\":\"ipv6\"", StringComparison.Ordinal) ? "::/0"
+            : null;
+    }
+
+    [GeneratedRegex("\"saddr\"\\}\\},\"right\":(?:\\{\"prefix\":\\{\"addr\":)?\"([^\"]+)\"(?:,\"len\":(\\d+))?")]
+    private static partial Regex SourcePattern();
 
     private static string Normalize(JsonElement item)
     {

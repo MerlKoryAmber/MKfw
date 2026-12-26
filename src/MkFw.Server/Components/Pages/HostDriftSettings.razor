@@ -1,0 +1,65 @@
+@using MkFw.Server.Agents
+@using MkFw.Server.Agents.Apply
+@using MkFw.Server.Data.Entities
+@using MkFw.Server.Users
+@inject HostApplyService Apply
+@inject HostRuleStatusService Status
+
+@if (_status is not { } s)
+{
+    return;
+}
+<div class="field" style="margin-top:16px;">
+    <label for="drift-action">Если правила на хосте сняли или изменили</label>
+    <select id="drift-action" class="input" value="@(s.OwnAction?.ToString() ?? "")" @onchange="e => SetAsync(e.Value as string, s.OwnOfflineAction?.ToString())">
+        <option value="">Как в группе / общих</option>
+        <option value="@nameof(DriftAction.Mark)">Только отметить в панели</option>
+        <option value="@nameof(DriftAction.Restore)">Возвращать сразу</option>
+    </select>
+    <p class="field-hint">Сейчас: @DriftText.ActionRu(s.Effective.DriftAction) — @s.Effective.DriftActionSourceRu.</p>
+</div>
+<div class="field">
+    <label for="drift-offline">То же, пока нет связи с сервером</label>
+    <select id="drift-offline" class="input" value="@(s.OwnOfflineAction?.ToString() ?? "")" @onchange="e => SetAsync(s.OwnAction?.ToString(), e.Value as string)">
+        <option value="">Как в группе / общих</option>
+        <option value="@nameof(DriftOfflineAction.Same)">Как при связи</option>
+        <option value="@nameof(DriftOfflineAction.Mark)">Только запомнить и сообщить</option>
+        <option value="@nameof(DriftOfflineAction.Restore)">Возвращать сразу</option>
+    </select>
+    <p class="field-hint">Сейчас: @DriftText.OfflineRu(s.Effective.DriftOfflineAction) — @s.Effective.DriftOfflineActionSourceRu. Агент получает настройку при опросе и без связи действует по последней полученной.</p>
+</div>
+@if (!string.IsNullOrEmpty(_error)) { <p class="form-error">@_error</p> }
+@if (!string.IsNullOrEmpty(_ok)) { <p class="form-ok">@_ok</p> }
+
+@code {
+    [Parameter, EditorRequired] public HostListItem Host { get; set; } = null!;
+    [Parameter] public string Actor { get; set; } = "";
+    [Parameter] public EventCallback OnChanged { get; set; }
+
+    private HostRuleStatus? _status;
+    private string? _error;
+    private string? _ok;
+
+    protected override async Task OnParametersSetAsync() => _status = await Status.GetAsync(Host.Id);
+
+    private async Task SetAsync(string? action, string? offline)
+    {
+        try
+        {
+            await Apply.SetDriftActionsAsync(
+                Host.Id,
+                Enum.TryParse<DriftAction>(action, out var a) ? a : null,
+                Enum.TryParse<DriftOfflineAction>(offline, out var o) ? o : null,
+                Actor,
+                UserRole.Admin);
+            (_ok, _error) = ("Сохранено. Агент получит настройку на следующем опросе.", null);
+        }
+        catch (Exception ex)
+        {
+            (_ok, _error) = (null, ex.Message);
+        }
+
+        _status = await Status.GetAsync(Host.Id);
+        await OnChanged.InvokeAsync();
+    }
+}

@@ -186,7 +186,7 @@ public static partial class AuditDisplay
             Contracts.Agent.DriftEventKinds.Resolved => "Правила снова на месте, вернул не агент",
             _ => "Событие с правилами",
         };
-        var detail = string.IsNullOrWhiteSpace(e.Detail) ? "" : ": " + e.Detail.Trim().TrimEnd('.');
+        var detail = string.IsNullOrWhiteSpace(e.Detail) ? "" : ": " + Agents.Apply.DriftText.Clip(e.Detail.Trim(), 1000).TrimEnd('.');
         var when = e.Count > 1 ? $"{Msk(first)} – {Msk(last)} МСК, раз: {e.Count}" : $"{Msk(first)} МСК";
         return $"{what}{detail}. {when}{(e.Offline ? ", без связи с сервером" : "")}";
     }

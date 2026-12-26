@@ -70,9 +70,9 @@ public sealed class DriftStore(string dataDir)
                 return memory;
             }
         }
-        catch (Exception ex) when (ex is System.Text.Json.JsonException or IOException)
+        catch (Exception ex) when (ex is System.Text.Json.JsonException or IOException or UnauthorizedAccessException)
         {
-            // испорченный файл — начинаем с умолчаний, следующий опрос пришлёт настройки
+            // файл не читается — начинаем с умолчаний, следующий опрос пришлёт настройки
         }
 
         return new DriftMemory();
@@ -86,7 +86,20 @@ public sealed class DriftStore(string dataDir)
         }
     }
 
+    /// <summary>Сбой записи не мешает правилам: память остаётся в процессе, следующая сверка запишет снова.</summary>
     public void Save(DriftMemory memory)
+    {
+        try
+        {
+            Write(memory);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _saved = null;
+        }
+    }
+
+    private void Write(DriftMemory memory)
     {
         var json = AgentJson.SerializeStore(memory);
         Directory.CreateDirectory(dataDir);

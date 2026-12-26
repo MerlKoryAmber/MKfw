@@ -16,6 +16,8 @@ public sealed class HostRuleStatus
     /// <summary>В панели набор новее, чем на хосте, либо набора на хосте нет: действие — «Применить».</summary>
     public bool NotApplied { get; init; }
 
+    public string? NotAppliedHintRu { get; init; }
+
     /// <summary>Отказ, откат или неудачная проверка.</summary>
     public bool Failed { get; init; }
 
@@ -82,20 +84,22 @@ public sealed class HostRuleStatusService(
         {
             var cfg = configs[h.Id];
             var changed = false;
+            string? compileError = null;
             if (cfg.Mode == HostMode.Enforce)
             {
                 var compiled = apply.CompileCoverageWithParts(
                     h, cfg, HostApplyService.ParseOwnSubnets(interfaces.GetValueOrDefault(h.Id)), addresses, linuxPorts, windowsPorts);
+                compileError = compiled.Ok ? null : compiled.ErrorRu;
                 changed = !compiled.Ok || !string.Equals(compiled.Hash, h.DesiredHash, StringComparison.OrdinalIgnoreCase);
             }
 
-            result[h.Id] = Build(h, cfg, changed);
+            result[h.Id] = Build(h, cfg, changed, compileError);
         }
 
         return result;
     }
 
-    internal static HostRuleStatus Build(HostEntity h, EffectiveHostConfig cfg, bool changed)
+    internal static HostRuleStatus Build(HostEntity h, EffectiveHostConfig cfg, bool changed, string? compileError)
     {
         var parts = new List<string>();
         var enforce = cfg.Mode == HostMode.Enforce;
@@ -163,6 +167,9 @@ public sealed class HostRuleStatusService(
             OwnAction = h.DriftAction,
             OwnOfflineAction = h.DriftOfflineAction,
             Effective = cfg,
+            NotAppliedHintRu = compileError is not null ? $"Набор из панели собрать нельзя: {compileError}"
+                : noSet ? "Агент не хранит ни одного набора, например его переустановили. Нажмите «Применить» внизу вкладки."
+                : "В панели набор новее, чем на хосте. Чтобы он встал, нажмите «Применить» внизу вкладки.",
             TextRu = parts.Count == 0 ? HostRuleStatus.NoRules : string.Join(" · ", parts),
         };
     }

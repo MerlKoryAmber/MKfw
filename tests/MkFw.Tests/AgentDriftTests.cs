@@ -254,6 +254,78 @@ public sealed class AgentDriftTests : IDisposable
         Assert.Empty(report.Events);
     }
 
+    [Fact]
+    public void Поручение_вернуть_при_незавершённом_откате_не_закрывается_молча()
+    {
+        var host = new FakeHost();
+        var m = Monitor(host);
+        host.Lose();
+        m.Tick(online: true);
+        Send(m);
+        host.Unfinished = true;
+        m.RestoreByRequest();
+        var report = Send(m, Guid.NewGuid())!;
+        Assert.Equal((0, DriftStates.Error), (host.Restores, report.State));
+        Assert.Contains("не завершён откат", report.Error, StringComparison.Ordinal);
+
+        host.Unfinished = false;
+        m.Tick(online: true);
+        Assert.Equal(DriftStates.Drift, Send(m)!.State);
+    }
+
+    [Fact]
+    public void Откат_агента_не_выдаётся_за_чужой_возврат()
+    {
+        var host = new FakeHost();
+        var m = Monitor(host);
+        host.Lose();
+        m.Tick(online: true);
+        Send(m);
+        host.Lost = null; // новый набор не подтвердился, агент вернул прежний
+        m.RolledBack();
+        m.Tick(online: true);
+        var report = Send(m)!;
+        Assert.Equal(DriftStates.Ok, report.State);
+        Assert.Empty(report.Events);
+    }
+
+    [Fact]
+    public void Перезапуск_не_повторяет_уже_записанное_расхождение()
+    {
+        var host = new FakeHost();
+        var m = Monitor(host);
+        host.Lose();
+        m.Tick(online: true);
+        Send(m);
+        var after = Monitor(host);
+        after.Tick(online: true);
+        Assert.Equal(DriftEventKinds.Restored, Assert.Single(Send(after)!.Events).Kind);
+    }
+
+    [Fact]
+    public void Недоступный_файл_памяти_не_мешает_поставить_правила()
+    {
+        Directory.CreateDirectory(Path.Combine(_dir, "drift-state.json")); // ни прочитать, ни записать
+        var host = new FakeHost();
+        host.Lose();
+        var m = Monitor(host);
+        Assert.Null(host.Lost);
+        m.Tick(online: true);
+        Assert.Equal(DriftStates.Ok, Send(m)!.State);
+    }
+
+    [Fact]
+    public void Источник_виден_и_в_длинном_правиле_контейнеров()
+    {
+        var ports = string.Join(", ", Enumerable.Range(10000, 300));
+        var names = string.Join(", ", Enumerable.Range(1, 9).Select(i => """{"match": {"op": "!=", "left": {"meta": {"key": "iifname"}}, "right": "br-#aaaaaaaaaa*"}}""".Replace("#", i.ToString(), StringComparison.Ordinal)));
+        var rule = """{"rule": {"family": "inet", "table": "mkfw", "chain": "prerouting", "handle": 9, "comment": "mkfw:host:9", "expr": [@N, {"match": {"op": "==", "left": {"payload": {"protocol": "ip", "field": "saddr"}}, "right": "192.0.2.7"}}, {"match": {"op": "==", "left": {"payload": {"protocol": "tcp", "field": "dport"}}, "right": {"set": [@P]}}}, {"accept": null}]}}"""
+            .Replace("@N", names, StringComparison.Ordinal).Replace("@P", ports, StringComparison.Ordinal);
+        var missing = Assert.Single(Compare(Table(Chain, rule), Table(Chain)).Missing);
+        Assert.InRange(missing.LocalPorts!.Length, 100, 201);
+        Assert.Contains("из 192.0.2.7", DriftText.RuleRu(missing), StringComparison.Ordinal);
+    }
+
     private DriftMonitor Monitor(FakeHost host, string? boot = "boot-1")
     {
         var m = new DriftMonitor(host, () => At("192.0.2.10"), _dir, now: () => _now);
@@ -283,10 +355,11 @@ public sealed class AgentDriftTests : IDisposable
         public int Restores { get; private set; }
         public string? RestoreFails { get; set; }
         public bool Unreadable { get; set; }
+        public bool Unfinished { get; set; }
 
         public void Lose() => Lost = "x";
 
-        public DriftCheck? Check() => Unreadable
+        public DriftCheck? Check() => Unfinished ? null : Unreadable
             ? new DriftCheck(DriftStates.Error, Version) { Error = "не читается" }
             : Lost is null
                 ? new DriftCheck(DriftStates.Ok, Version)

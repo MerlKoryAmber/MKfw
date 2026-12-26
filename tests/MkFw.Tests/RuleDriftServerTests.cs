@@ -123,10 +123,40 @@ public sealed class RuleDriftServerTests(MkFwWebApplicationFactory factory) : IC
 
         await Assert.ThrowsAsync<AgentProtocolException>(() => ReportAsync(id, new DriftReportRequest { Version = 1, State = "None" }));
         await Assert.ThrowsAsync<AgentProtocolException>(() => ReportAsync(id, new DriftReportRequest { Version = 1, State = "7" }));
+        await Assert.ThrowsAsync<AgentProtocolException>(() => ReportAsync(id, new DriftReportRequest { Version = 1, State = DriftStates.Ok, Events = [null!] }));
+        await Assert.ThrowsAsync<AgentProtocolException>(() => ReportAsync(id, new DriftReportRequest { Version = 1, State = DriftStates.Drift, Missing = [null!] }));
         await Assert.ThrowsAsync<AgentProtocolException>(() => ReportAsync(id, new DriftReportRequest
         {
             Version = 1, State = DriftStates.Drift, Missing = Enumerable.Repeat(new FirewallRuleDto { Name = "x", Direction = "In", Action = "Allow" }, 101).ToList(),
         }));
+    }
+
+    /// <summary>Одно длинное описание не должно скрывать само расхождение.</summary>
+    [Fact]
+    public async Task Длинные_поля_укорачиваются_а_расхождение_принимается()
+    {
+        var id = await AppliedHostAsync();
+        var big = new string('1', 200_000);
+        await ReportAsync(id, new DriftReportRequest
+        {
+            Version = 1, State = DriftStates.Drift, MissingCount = 1, Note = big, Error = big,
+            Missing = [new FirewallRuleDto { Name = big, Direction = "In", Action = big, Protocol = big, LocalPorts = big, RemoteAddresses = big }],
+            Events = [new DriftEventDto { Kind = DriftEventKinds.Removed, FirstAtUtc = DateTimeOffset.UtcNow, LastAtUtc = DateTimeOffset.UtcNow, Missing = 1, Detail = big }],
+        });
+        Assert.True((await StatusAsync(id)).Drift);
+        Assert.InRange((await HostAsync(id)).DriftJson!.Length, 500, 4000);
+        Assert.InRange((await LastAuditAsync(id, AuditActions.HostDriftEvent)).Length, 500, 1200);
+    }
+
+    [Fact]
+    public async Task Старое_поручение_вернуть_не_срабатывает_после_смены_режима()
+    {
+        var id = await AppliedHostAsync();
+        await ReportAsync(id, new DriftReportRequest { Version = 1, State = DriftStates.Drift, MissingCount = 1 });
+        await RestoreAsync(id);
+        await On<HostApplyService>(a => a.SetModeInheritedAsync(id, true, "admin", UserRole.Admin)); // общий режим — наблюдение
+        await On<PollService>(p => p.PollAsync(id, "D" + id.ToString("N"), new PollRequest { Hostname = "h", IpAddresses = [], OsName = "L", OsVersion = "1", AgentVersion = "0.17.1" }, default));
+        Assert.Null((await HostAsync(id)).RestoreRequestId);
     }
 
     private async Task<Guid> AppliedHostAsync()
@@ -139,6 +169,11 @@ public sealed class RuleDriftServerTests(MkFwWebApplicationFactory factory) : IC
                 Id = id, MachineId = "d-" + id.ToString("N"), Hostname = "drift-" + id.ToString("N")[..6],
                 OsFamily = OsFamily.Linux, OsName = "Linux", OsVersion = "1", IpAddresses = "[\"10.0.0.9\"]",
                 AgentVersion = "0.17.0", EnrolledAtUtc = DateTimeOffset.UtcNow, LastSeenAtUtc = DateTimeOffset.UtcNow,
+            });
+            db.Set<AgentCertificate>().Add(new AgentCertificate
+            {
+                Thumbprint = "D" + id.ToString("N").ToUpperInvariant(), HostId = id, SerialNumber = "1", IssuedAtUtc = DateTimeOffset.UtcNow,
+                NotBeforeUtc = DateTimeOffset.UtcNow.AddDays(-1), NotAfterUtc = DateTimeOffset.UtcNow.AddDays(20),
             });
             await db.SaveChangesAsync();
         });

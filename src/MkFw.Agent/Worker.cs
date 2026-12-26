@@ -70,15 +70,16 @@ public sealed class Worker(
                 _drift = new Apply.DriftMonitor(
                     applier, () => Apply.ServerAccessGuard.ResolveServer(opts.ServerUrl, dataDir), dataDir, logger);
                 _drift.Start(BootId());
-                if (OperatingSystem.IsWindows())
-                {
-                    TurnOffWindowsFirewall(dataDir);
-                }
             }
         }
         catch (Exception ex)
         {
             logger.LogWarning(ex, "Восстановление правил MK FW при старте");
+        }
+
+        if (OperatingSystem.IsWindows())
+        {
+            TurnOffWindowsFirewall(dataDir);
         }
 
         logger.LogInformation("Агент MK FW: сервер {Url}, данные {DataDir}", opts.ServerUrl, dataDir);
@@ -421,6 +422,7 @@ public sealed class Worker(
         var recovered = applier.RecoverIncompleteTransaction();
         if (recovered is not null)
         {
+            NoteRollback(recovered);
             await PostApplyResultAsync(http, recovered, ct).ConfigureAwait(false);
         }
 
@@ -483,7 +485,16 @@ public sealed class Worker(
                 desired, poll.Mode, opts.ServerUrl, dataDir, CreateConfirmClient, ct)
             .ConfigureAwait(false);
         _startupOutcome = null; // итог отката при старте уже устарел
+        NoteRollback(outcome);
         await PostApplyResultAsync(http, outcome, ct).ConfigureAwait(false);
+    }
+
+    private void NoteRollback(Apply.ApplyOutcome outcome)
+    {
+        if (outcome.Status == nameof(MkFw.Contracts.Apply.ApplyResultStatus.RolledBack))
+        {
+            _drift?.RolledBack();
+        }
     }
 
     private Apply.IHostApplier? CreateApplier(string dataDir)
@@ -555,7 +566,8 @@ public sealed class Worker(
             drift.RestoreByRequest();
         }
 
-        if (drift.BuildReport(restore) is not { } report)
+        // сервер старше 0.17 расхождений не принимает
+        if (poll.DriftCheckSeconds <= 0 || drift.BuildReport(restore) is not { } report)
         {
             return;
         }

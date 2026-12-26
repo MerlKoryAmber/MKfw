@@ -50,7 +50,11 @@ public sealed class DriftMonitor
         _applier.RestoreAtStartup();
         if (before is { State: DriftStates.Drift } && lostSameBoot)
         {
-            Record(DriftEventKinds.Removed, before, offline: false);
+            if (_memory.State != DriftStates.Drift || _memory.Fingerprint != before.Fingerprint)
+            {
+                Record(DriftEventKinds.Removed, before, offline: false);
+            }
+
             if (_applier.Check()?.State == DriftStates.Ok)
             {
                 Record(DriftEventKinds.Restored, before, offline: false, "при запуске агента");
@@ -83,6 +87,14 @@ public sealed class DriftMonitor
         _store.Save(_memory);
     }
 
+    /// <summary>Откат вернул прежний набор: расхождение закрыл он, а не кто-то на хосте.</summary>
+    public void RolledBack()
+    {
+        _memory.State = DriftStates.Ok;
+        _memory.Fingerprint = string.Empty;
+        _memory.SinceUtc = null;
+    }
+
     /// <summary>Одна сверка; возвращает правила, если так велит настройка.</summary>
     public void Tick(bool online)
     {
@@ -98,6 +110,15 @@ public sealed class DriftMonitor
         var check = _applier.Check();
         if (check is null)
         {
+            if (detail is not null)
+            {
+                // поручение нельзя закрыть молча: в панели должна остаться причина
+                _last = new DriftCheck(DriftStates.Error, _memory.Version)
+                {
+                    Error = "Вернуть нельзя: на хосте не завершён откат прошлого применения. Агент повторит откат сам.",
+                };
+            }
+
             return;
         }
 
@@ -217,7 +238,7 @@ public sealed class DriftMonitor
 
         _logger?.LogWarning(
             "Правила MK FW: {Kind}, нет {Missing}, лишних {Extra}. {Detail}",
-            kind, check.Missing.Count, check.Extra.Count, detail ?? check.Note);
+            kind, check.Missing.Count, check.Extra.Count, detail ?? check.Note ?? "");
         _memory.Events.Add(new DriftMemory.Event
         {
             Key = key,

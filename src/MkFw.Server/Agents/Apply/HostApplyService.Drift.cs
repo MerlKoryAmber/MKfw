@@ -49,7 +49,7 @@ public sealed partial class HostApplyService
             ? JsonSerializer.Serialize(
                 new DriftDetails(
                     Describe(request.Missing), request.MissingCount, Describe(request.Extra), request.ExtraCount,
-                    request.Note, request.Error),
+                    ClipOrNull(request.Note), ClipOrNull(request.Error)),
                 JsonOptions)
             : null;
         if (request.RestoreRequestId is not null && request.RestoreRequestId == host.RestoreRequestId)
@@ -57,6 +57,8 @@ public sealed partial class HostApplyService
             host.RestoreRequestId = null;
         }
 
+        // состояние и журнал — вместе: иначе обрыв посередине дал бы повтор событий
+        await using var tx = await db.Database.BeginTransactionAsync(ct).ConfigureAwait(false);
         await db.SaveChangesAsync(ct).ConfigureAwait(false);
 
         if (lost)
@@ -70,8 +72,12 @@ public sealed partial class HostApplyService
                 .ConfigureAwait(false);
         }
 
+        await tx.CommitAsync(ct).ConfigureAwait(false);
+
         Task WriteAsync(string text) => audit.WriteAsync(
             "agent", AuditActions.HostDriftEvent, hostId.ToString("D"), after: text, cancellationToken: ct);
+
+        static string? ClipOrNull(string? text) => text is null ? null : DriftText.Clip(text, 1000);
 
         // часы хоста могут спешить: время события — не позже получения
         static DateTimeOffset? NotFuture(DateTimeOffset? at) => at > DateTimeOffset.UtcNow ? DateTimeOffset.UtcNow : at;
@@ -165,9 +171,6 @@ public static partial class DriftText
     {
         var extra = r.Extra ?? "";
         var nft = r.ProfileOrZone == "mkfw";
-        var remote = nft
-            ? NftSource().Match(extra) is { Success: true } m ? m.Groups[1].Value + (m.Groups[2].Success ? "/" + m.Groups[2].Value : "") : null
-            : r.RemoteAddresses;
         var what = nft
             ? NftKind().Match(extra).Groups[1].Value switch
             {
@@ -181,15 +184,17 @@ public static partial class DriftText
             }
             : r.Name;
         var parts = new List<string> { r.Action switch { "Allow" => "Разрешить", "Block" or "Reject" => "Запретить", _ => "Правило" } };
-        if (!string.IsNullOrWhiteSpace(r.Protocol)) parts.Add(r.Protocol);
-        if (!string.IsNullOrWhiteSpace(r.LocalPorts)) parts.Add(r.LocalPorts);
-        if (!string.IsNullOrWhiteSpace(remote)) parts.Add("из " + remote);
+        if (r.Protocol == "Any") parts.Add("всё");
+        else if (!string.IsNullOrWhiteSpace(r.Protocol)) parts.Add(Clip(r.Protocol, 20));
+        if (!string.IsNullOrWhiteSpace(r.LocalPorts)) parts.Add(Clip(r.LocalPorts, 220));
+        if (r.RemoteAddresses == "::/0") parts.Add("по IPv6");
+        else if (r.RemoteAddresses is { Length: > 0 } remote && remote != "0.0.0.0/0") parts.Add("из " + Clip(remote, 100));
         if (nft && r.Name?.EndsWith("/prerouting", StringComparison.Ordinal) == true) parts.Add("к контейнерам");
-        return string.Join(' ', parts) + (string.IsNullOrWhiteSpace(what) ? "" : $" ({what})");
+        return string.Join(' ', parts) + (string.IsNullOrWhiteSpace(what) ? "" : $" ({Clip(what, 200)})");
     }
 
-    [GeneratedRegex("\"saddr\"\\}\\},\"right\":(?:\\{\"prefix\":\\{\"addr\":)?\"([^\"]+)\"(?:,\"len\":(\\d+))?")]
-    private static partial Regex NftSource();
+    /// <summary>Длинное поле агента укорачиваем, а не отвергаем отчёт: иначе панель не узнала бы о самом расхождении.</summary>
+    internal static string Clip(string text, int max) => text.Length <= max ? text : text[..max] + "…";
 
     [GeneratedRegex("^mkfw:(base:\\w+|[\\w-]+)")]
     private static partial Regex NftKind();
